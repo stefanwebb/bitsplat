@@ -114,7 +114,8 @@ final class Renderer {
         static let trackDepth = RasterFeatures(rawValue: 1 << 1)    // TRACK_DEPTH
         static let occlusion = RasterFeatures(rawValue: 1 << 2)     // WRITE_OCCLUSION
         static let hardEdges = RasterFeatures(rawValue: 1 << 3)     // HARD_EDGES
-        static let count = 4
+        static let ownerTakesAll = RasterFeatures(rawValue: 1 << 4) // OWNER_TAKES_ALL
+        static let count = 5
     }
 
     private var depthPasses: Int { options.depthBits / 8 }      // the sort takes 8 bits a pass
@@ -748,6 +749,7 @@ final class Renderer {
         if options.show == .sortError { features.insert(.trackDepth) }
         if recordOcclusion { features.insert(.occlusion) }
         if pixel.hardEdges { features.insert(.hardEdges) }
+        if pixel.ownerTakesAll { features.insert(.ownerTakesAll) }
         guard let rasterKernel = try? rasterKernel(features) else {
             encoder.endEncoding()
             return nil

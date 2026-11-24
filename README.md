@@ -63,6 +63,7 @@ A second set of options turns the render into pixel art. Each is separate, so th
 | --- | --- | --- | --- |
 | `--pixel-size N` | `Z` `X` | 1 | Art grid: the scene is drawn on a grid N times coarser than the window and enlarged without smoothing. Rasterising work falls with the square of N. |
 | `--hard-edges` | `E` | off | Each splat is a flat disc with a crisp rim instead of a soft blob, at full opacity however small it is. Splats cover less and pixels turn opaque sooner, so it is also faster. |
+| `--winner-takes-all` | `T` | off | No blending: the nearest splat that is at least half opaque and whose disc covers the pixel is the pixel's colour, whole. Every pixel then comes straight from one splat, so an image has only the model's own few colours. For opaque models; anything translucent disappears. |
 | `--palette NAME` | `C` | none | Palette: every pixel becomes the nearest colour (in OKLab) of a small palette. `model` fits one to the model's own colours (`--palette-size N`, default 16, including the background); `pico8`, `sweetie16` and `gameboy` are fixed. A palette that is a single ramp, like `gameboy`, is matched by lightness alone. |
 | `--dither A` | `D` | 0.5 | Ordered dithering, 0 to 1: a colour between its two nearest palette entries becomes a 4 x 4 pattern of both. Lower values mix only colours near the midpoint; 0 turns it off. |
 
