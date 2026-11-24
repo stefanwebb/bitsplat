@@ -20,7 +20,11 @@ struct Uniforms {
     var depthNear: Float
     var depthFar: Float
     var instanceCount: UInt32
-    var pad: UInt32 = 0
+    var pad0: UInt32 = 0
+    var keyMax: UInt32
+    var pad3: UInt32 = 0
+    var pad1: UInt32 = 0
+    var pad2: UInt32 = 0
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -95,10 +99,10 @@ final class Renderer {
     private let splitScanTotalsKernel: MTLComputePipelineState
     private let splitWriteKernel: MTLComputePipelineState
     private let tileClearKernel: MTLComputePipelineState
-    private let rasterKernel: MTLComputePipelineState
+    private let library: MTLLibrary
+    private var rasterKernels: [UInt32: MTLComputePipelineState] = [:]    // by whether the window is on and depth is tracked
 
-    private static let depthPasses = 2          // 8 bits each over a 16-bit depth key
-    private static let depthKeyMax: Float = 65_535
+    private var depthPasses: Int { options.depthBits / 8 }      // the sort takes 8 bits a pass
     private static let tileSide = 256           // most tiles across or down; must match TILE_SIDE
     private static let smallestTile = 4         // pixels; doubled until the tile lists fit
     private static let splitRounds = 4          // each divides a region 4 x 4, so 256 x 256 in all
@@ -148,7 +152,7 @@ final class Renderer {
     private var boxBuffer: MTLBuffer?
     private var keyBuffers: [MTLBuffer] = []
     private var seedBuffers: [MTLBuffer] = []
-    private var sortedSeeds: MTLBuffer { seedBuffers[Renderer.depthPasses % 2] }
+    private var sortedSeeds: MTLBuffer { seedBuffers[depthPasses % 2] }
     private var visibleState: MTLBuffer?        // CountState: visible splats
     private var visibleScratch: RadixSorter.Scratch?
 
@@ -182,6 +186,7 @@ final class Renderer {
 
         // Shaders.metal is compiled to default.metallib at build time.
         let library = try device.makeDefaultLibrary(bundle: Bundle.module)
+        self.library = library
         func kernel(_ name: String) throws -> MTLComputePipelineState {
             guard let function = library.makeFunction(name: name) else {
                 throw LoadError("Shader function \(name) is missing.")
@@ -201,7 +206,6 @@ final class Renderer {
         splitScanTotalsKernel = try kernel("splitScanTotals")
         splitWriteKernel = try kernel("splitWrite")
         tileClearKernel = try kernel("tileClear")
-        rasterKernel = try kernel("rasterTiles")
         guard cullKernel.maxTotalThreadsPerThreadgroup >= RadixSorter.group else {
             throw LoadError("This GPU cannot run thread groups of \(RadixSorter.group) for culling.")
         }
@@ -218,6 +222,23 @@ final class Renderer {
             throw LoadError("Could not create the G-buffer textures.")
         }
         noGBuffer = none
+        _ = try rasterKernel(window: options.sortWindow, trackDepth: options.sortWindow)
+    }
+
+    /// The rasteriser compiled with or without the reorder window and with or
+    /// without working out each blended splat's depth. Compiled on first use
+    /// and kept.
+    private func rasterKernel(window: Bool, trackDepth: Bool) throws -> MTLComputePipelineState {
+        let key: UInt32 = (window ? 2 : 0) | (trackDepth ? 1 : 0)
+        if let kernel = rasterKernels[key] { return kernel }
+        var use = window, track = trackDepth
+        let constants = MTLFunctionConstantValues()
+        constants.setConstantValue(&use, type: .bool, index: 0)
+        constants.setConstantValue(&track, type: .bool, index: 1)
+        let kernel = try device.makeComputePipelineState(
+            function: try library.makeFunction(name: "rasterTiles", constantValues: constants))
+        rasterKernels[key] = kernel
+        return kernel
     }
 
     /// Depth and normal textures the rasteriser can write into.
@@ -442,7 +463,7 @@ final class Renderer {
                         near: near,
                         background: Renderer.background,
                         light: SIMD4(simd_normalize(SIMD3(light.x, light.y, light.z)), Renderer.ambient),
-                        keyScale: Renderer.depthKeyMax / depthRange,
+                        keyScale: Float((1 << options.depthBits) - 1) / depthRange,
                         count: UInt32(count),
                         minTileSize: UInt32(Renderer.minTileSize(for: size)),
                         entryCapacity: UInt32(entryCapacity),
@@ -452,7 +473,8 @@ final class Renderer {
                         show: options.show.rawValue,
                         depthNear: nearest,
                         depthFar: nearest + depthRange,
-                        instanceCount: UInt32(instances.count))
+                        instanceCount: UInt32(instances.count),
+                        keyMax: UInt32((1 << options.depthBits) - 1))
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -485,6 +507,11 @@ final class Renderer {
         }
 
         if gBuffer != nil { uniforms.flags |= 16 }      // FLAG_GBUFFER
+        guard let rasterKernel = try? rasterKernel(window: options.sortWindow,
+                                                   trackDepth: options.sortWindow || options.show == .sortError) else {
+            encoder.endEncoding()
+            return nil
+        }
         encoder.setComputePipelineState(rasterKernel)
         encoder.setTexture(target, index: 0)
         encoder.setTexture((gBuffer ?? noGBuffer).depth, index: 1)
@@ -571,7 +598,7 @@ final class Renderer {
         encoder.setBuffer(gridBuffer, offset: 0, index: 3)
         runGroups(splitSeedKernel, of: visibleState)
         sorter.encodeSort(encoder, keys: keyBuffers, values: seedBuffers,
-                          state: visibleState, scratch: visibleScratch, passes: Renderer.depthPasses)
+                          state: visibleState, scratch: visibleScratch, passes: depthPasses)
 
         // 4. Split every region 4 x 4, four times over, down to single tiles.
         //    The last round fills in each tile's range of entries.
@@ -643,6 +670,23 @@ final class Renderer {
         commands.commit()
         commands.waitUntilCompleted()
         return (texture, commands.gpuEndTime - commands.gpuStartTime)
+    }
+
+    /// Renders offscreen and measures the depth-order error left in the
+    /// image: per pixel, how far out of order consecutive splats were
+    /// blended, weighted by how much each shows, as a share of the scene's
+    /// depth range. Returns the mean over all pixels and the share of pixels
+    /// whose error exceeds 0.01% of the range.
+    func sortError(camera: Camera, width: Int, height: Int) -> (mean: Double, affected: Double)? {
+        let shown = options.show
+        options.show = .sortError
+        defer { options.show = shown }
+        guard count > 0, let gBuffer = Renderer.makeGBuffer(device: device, width: width, height: height),
+              renderOffscreen(camera: camera, width: width, height: height, gBuffer: gBuffer) != nil else { return nil }
+        var errors = [Float](repeating: 0, count: width * height)
+        gBuffer.depth.getBytes(&errors, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        let total = errors.reduce(0.0) { $0 + Double($1) }
+        return (total / Double(errors.count), Double(errors.filter { $0 > 1e-4 }.count) / Double(errors.count))
     }
 
     /// Renders offscreen with a G-buffer and checks it against the model:
@@ -721,7 +765,7 @@ final class Renderer {
         let placed = gpuInstances(view: view)
         let projected = projectedBuffer.contents().bindMemory(to: ProjectedSplat.self, capacity: count)
         let seeds = sortedSeeds.contents().bindMemory(to: SIMD2<UInt32>.self, capacity: count)
-        let keys = keyBuffers[Renderer.depthPasses % 2].contents().bindMemory(to: UInt32.self, capacity: count)
+        let keys = keyBuffers[depthPasses % 2].contents().bindMemory(to: UInt32.self, capacity: count)
         let visible = Int(visibleState.contents().load(as: CountState.self).count)
         let boxes = boxBuffer.contents().bindMemory(to: SIMD4<UInt16>.self, capacity: count)
         let entryCounts = entryState.contents().load(as: CountState.self)

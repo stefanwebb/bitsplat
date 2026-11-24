@@ -35,7 +35,7 @@ struct Uniforms {
     float near;
     float4 background;
     float4 light;         // xyz: direction towards the light in view space, w: ambient level
-    float keyScale;       // maps the depth range onto 0 ... KEY_MAX
+    float keyScale;       // maps the depth range onto 0 ... keyMax
     uint count;           // splats in the scene, over all instances
     uint minTileSize;     // smallest tile edge in pixels: at most 256 tiles across and down
     uint entryCapacity;   // most (tile, splat) entries the buffers can hold
@@ -46,7 +46,11 @@ struct Uniforms {
     float depthNear;      // the scene's depth range, for sort keys and the depth view
     float depthFar;
     uint instanceCount;
-    uint pad;
+    uint pad0;
+    uint keyMax;          // largest depth key: 2^16 - 1 or 2^24 - 1
+    uint pad3;
+    uint pad1;
+    uint pad2;
 };
 
 // One placement of a model. Must match `GPUInstance` in Scene.swift.
@@ -72,6 +76,12 @@ struct Instance {
 #define SHOW_COLOR 0u
 #define SHOW_DEPTH 1u
 #define SHOW_NORMALS 2u
+#define SHOW_SORT_ERROR 3u
+
+// The rasteriser is compiled once per combination of these, so that a
+// feature that is off costs nothing.
+constant bool USE_WINDOW [[function_constant(0)]];    // each pixel holds back four splats to put them in exact depth order
+constant bool TRACK_DEPTH [[function_constant(1)]];   // work out each blended splat's depth at the pixel
 
 // The piece of surface a visible splat stands for: a plane through its
 // centre. Along a pixel's ray, 1 / depth is linear in the pixel position, so
@@ -107,7 +117,6 @@ struct Projected {
 #define SORT_WORDS (SORT_GROUP / 32u)
 #define CHUNK_WIDTH 32u    // threads per thread group when each thread takes a whole group
 #define SPLIT_FAN 16u      // children a region is split into: 4 x 4
-#define KEY_MAX 65535u     // depth keys are 16 bits: two sort passes
 
 // MARK: Counts
 //
@@ -403,7 +412,7 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
         Splat s = splats[instance.splat + (id - instance.first)];
         if (projectSplat(s, instance, u, p, box, surface, depth)) {
             uint slot = atomic_fetch_add_explicit(visible, 1, memory_order_relaxed);
-            keys[slot] = uint(clamp((depth - u.depthNear) * u.keyScale, 0.0f, float(KEY_MAX)));
+            keys[slot] = uint(clamp((depth - u.depthNear) * u.keyScale, 0.0f, float(u.keyMax)));
             projected[slot] = p;
             boxes[slot] = box;
             surfaces[slot] = surface;
@@ -708,9 +717,47 @@ kernel void tileClear(uint tile [[thread_position_in_grid]],
 
 // MARK: Rasterisation
 
+// What a pixel has accumulated so far.
+struct Blend {
+    float3 color;
+    float remaining;   // how much of what lies behind still shows through
+    uint front;        // the last splat blended while more than half still showed through
+    float depth;       // depth of the splat blended last
+    float error;       // visible depth-order error: see SHOW_SORT_ERROR
+};
+
+// A splat's contribution to one pixel.
+struct Fragment {
+    float4 color;      // a = alpha at this pixel
+    float depth;       // where the pixel's ray meets the splat's surface
+    uint slot;
+};
+
+static inline void blendOver(thread Blend &blend, const Fragment f) {
+    if (blend.remaining > 0.5) blend.front = f.slot;
+    float weight = blend.remaining * f.color.a;
+    if (TRACK_DEPTH) {
+        // A splat nearer than the one before it was blended out of order.
+        blend.error += weight * max(blend.depth - f.depth, 0.0);
+        blend.depth = f.depth;
+    }
+    blend.color += weight * f.color.rgb;
+    blend.remaining *= 1.0 - f.color.a;
+}
+
 // Per pixel: blends the splats in its tile front to back, and stops as soon
 // as the pixel is opaque. That early exit is what the hardware rasteriser
 // cannot do for blended geometry.
+//
+// A tile's list is in order of the splats' centres, which is not always the
+// order in which a given pixel's ray meets them: big or slanted splats that
+// overlap can be the other way round, and as the camera turns their order
+// flips, which shows as popping. With the window, the pixel holds back four
+// splats, sorted, and each new one pushes out whichever is nearest along the
+// pixel's own ray, so nearby splats are blended in their exact order (a
+// small k-buffer, as StopThePop evaluates). The four are kept as vectors,
+// one per attribute, so that inserting is a few selects with no memory
+// traffic.
 //
 // The surface a pixel shows is taken to be the splat that carries it past
 // half opacity. Its depth and normal are what the depth and normal views
@@ -735,36 +782,75 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
     // The pixel's sample point, relative to the viewport centre, y up.
     float2 point = float2(float(pixel.x) + 0.5 - 0.5 * u.viewport.x,
                           0.5 * u.viewport.y - float(pixel.y) - 0.5);
-    float3 color = float3(0);
-    float remaining = 1;           // how much of what lies behind still shows through
-    uint front = 0;                // the last splat blended while more than half still showed through
+    Blend blend = { float3(0), 1.0, 0u, 0.0, 0.0 };
+
+    // The window: always full, nearest first in x. It starts out holding
+    // empty fragments nearer than anything, which blend as nothing when
+    // pushed out.
+    float4 heldDepth = float4(-1e30);
+    float4 heldR = float4(0), heldG = float4(0), heldB = float4(0), heldA = float4(0);
+    uint4 heldSlot = uint4(0);
+
     for (uint i = range.x; i < range.y; i++) {
         uint slot = entrySlots[i];
         Projected p = projected[slot];
         float2 d = point - p.centre;
         float r2 = footprintR2(p, d);
         if (r2 > p.cut) continue;
-        if (remaining > 0.5) front = slot;
-        float alpha = float(p.color.a) * exp(-r2);
-        color += remaining * alpha * float3(p.color.rgb);
-        remaining *= 1.0 - alpha;
-        if (remaining < 1.0 / 255.0) break;
+        Fragment f = { float4(float3(p.color.rgb), float(p.color.a) * exp(-r2)), 0.0, slot };
+        if (TRACK_DEPTH) f.depth = 1.0 / max(dot(float3(surfaces[slot].plane), float3(point, 1)), 1e-12);
+        if (USE_WINDOW && f.depth > heldDepth.x) {
+            // The window's nearest goes next and the newcomer takes its
+            // place in order: each position gets the fragment after it if
+            // that one is nearer than the newcomer, otherwise the newcomer
+            // if the position before it moved up, otherwise what it had.
+            Fragment next = { float4(heldR.x, heldG.x, heldB.x, heldA.x), heldDepth.x, heldSlot.x };
+            float4 after = float4(heldDepth.yzw, INFINITY);
+            bool4 up = after < f.depth;
+            bool4 here = bool4(true, up.xyz);
+            heldDepth = select(select(heldDepth, float4(f.depth), here), after, up);
+            heldR = select(select(heldR, float4(f.color.r), here), float4(heldR.yzw, 0), up);
+            heldG = select(select(heldG, float4(f.color.g), here), float4(heldG.yzw, 0), up);
+            heldB = select(select(heldB, float4(f.color.b), here), float4(heldB.yzw, 0), up);
+            heldA = select(select(heldA, float4(f.color.a), here), float4(heldA.yzw, 0), up);
+            heldSlot = select(select(heldSlot, uint4(f.slot), here), uint4(heldSlot.yzw, 0), up);
+            f = next;
+        }
+        blendOver(blend, f);
+        if (blend.remaining < 1.0 / 255.0) break;
     }
-    color += remaining * u.background.rgb;
+    if (USE_WINDOW) {
+        for (uint k = 0; k < 4; k++) {
+            if (blend.remaining < 1.0 / 255.0) break;
+            blendOver(blend, Fragment { float4(heldR[k], heldG[k], heldB[k], heldA[k]), heldDepth[k], heldSlot[k] });
+        }
+    }
+
+    float3 color = blend.color + blend.remaining * u.background.rgb;
+    // The depth-order error, as a share of the scene's depth range.
+    float error = blend.error / (u.depthFar - u.depthNear);
     if (u.show != SHOW_COLOR || (u.flags & FLAG_GBUFFER)) {
-        bool solid = remaining < 0.5;
+        bool solid = blend.remaining < 0.5;
         float depth = INFINITY;
         float3 normal = float3(0);
         if (solid) {
-            Surface surface = surfaces[front];
+            Surface surface = surfaces[blend.front];
             depth = 1.0 / max(dot(float3(surface.plane), float3(point, 1)), 1e-12);
             normal = unpackNormal(surface.normal);
         }
         if (u.flags & FLAG_GBUFFER) {
-            depthTarget.write(float4(depth), pixel);
+            // Measuring sort error borrows the depth texture for the raw figure.
+            depthTarget.write(float4(TRACK_DEPTH && u.show == SHOW_SORT_ERROR ? error : depth), pixel);
             normalTarget.write(float4(normal, solid ? 1 : 0), pixel);
         }
-        if (solid && u.show == SHOW_DEPTH) {
+        if (TRACK_DEPTH && u.show == SHOW_SORT_ERROR) {
+            // The image, dimmed, with the error over it: red from 0.01% of
+            // the depth range, through yellow at 0.1%, to white at 1%.
+            float level = saturate((log10(max(error, 1e-9)) + 4.0) / 2.0);
+            float3 heat = level < 0.5 ? mix(float3(1, 0, 0), float3(1, 1, 0), level * 2.0)
+                                      : mix(float3(1, 1, 0), float3(1), level * 2.0 - 1.0);
+            color = error > 1e-4 ? heat : color * 0.35;
+        } else if (solid && u.show == SHOW_DEPTH) {
             color = float3(1.0 - 0.9 * saturate((depth - u.depthNear) / (u.depthFar - u.depthNear)));
         } else if (solid && u.show == SHOW_NORMALS) {
             color = normal * 0.5 + 0.5;

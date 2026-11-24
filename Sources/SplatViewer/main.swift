@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 //   SplatViewer model.ply --verify-sort                         (check the GPU culling, depth sort and tile lists)
 //   SplatViewer model.ply --benchmark [--size 1920x1440]        (GPU frame times at several zoom levels)
 //   SplatViewer model.ply --verify-gbuffer                      (check the depth and normal output)
+//   SplatViewer model.ply --sort-error                          (measure the depth-order error left in the image)
 // In place of a model file, --demo anemone shows a built-in animated model.
 // Any of these also takes render options; see RenderOptions.swift.
 
@@ -23,6 +24,7 @@ var snapshotZoom: Float = 1         // camera distance multiplier; below 1 moves
 var verifySort = false
 var benchmark = false
 var verifyGBuffer = false
+var measureSortError = false
 var gridSide = 1                    // show the model as a grid of this many instances a side
 var spin = false                    // keep the instances turning
 var demo: String?                   // a built-in animated model instead of a file
@@ -47,6 +49,8 @@ while let argument = arguments.popFirst() {
         benchmark = true
     case "--verify-gbuffer":
         verifyGBuffer = true
+    case "--sort-error":
+        measureSortError = true
     case "--grid":
         guard let side = Int(arguments.popFirst() ?? ""), (1...64).contains(side) else { fail("--grid expects a number from 1 to 64") }
         gridSide = side
@@ -143,6 +147,33 @@ if verifyGBuffer {
                          step, result.coverage * 100, result.depths.lowerBound, result.depths.upperBound, camera.distance))
         }
         print("\(cloud.name): depths and normals are consistent")
+        exit(0)
+    } catch {
+        fail(error.localizedDescription)
+    }
+}
+
+// MARK: Sort error
+
+if measureSortError {
+    do {
+        let scene = try loadScene(for: "--sort-error")
+        var camera = Camera()
+        camera.frame(center: renderer.sceneBounds().center, radius: renderer.sceneBounds().radius)
+        camera.distance *= snapshotZoom
+        var mean = 0.0, affected = 0.0
+        let views = 8
+        for step in 0..<views {
+            camera.yaw = Float(step) * 0.8
+            camera.pitch = Float(step % 3 - 1) * 0.6
+            guard let result = renderer.sortError(camera: camera, width: snapshotSize.width, height: snapshotSize.height) else {
+                fail("the measurement did not run")
+            }
+            mean += result.mean / Double(views)
+            affected += result.affected / Double(views)
+        }
+        print(String(format: "%@: window %@, %d-bit keys: mean depth-order error %.5f%% of the depth range, %.2f%% of pixels above 0.01%%",
+                     scene.name, renderer.options.sortWindow ? "on" : "off", renderer.options.depthBits, mean * 100, affected * 100))
         exit(0)
     } catch {
         fail(error.localizedDescription)

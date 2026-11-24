@@ -29,8 +29,17 @@ struct RenderOptions: Equatable {
     var show = Show.color
 
     enum Show: UInt32, CaseIterable {
-        case color, depth, normals
+        case color, depth, normals, sortError
     }
+
+    /// Each pixel holds back four splats so that it can blend them in the
+    /// exact order its own ray meets them, which reduces overlapping splats
+    /// popping as the camera turns. Off, splats are blended in order of
+    /// their centres, as sorted.
+    var sortWindow = false
+    /// Bits in the depth sort's key, 16 or 24. 24 takes one more sorting
+    /// pass and separates splats that are very close in depth.
+    var depthBits = 16
 
     /// Bit flags as the shaders read them. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 {
@@ -45,7 +54,9 @@ struct RenderOptions: Equatable {
          "3  opacity-aware cut-off \(opacityCutoff ? "on" : "off")",
          "- =  cut-off r² \(String(format: "%.2f", cutoff))",
          "L  lighting \(lit ? "on" : "off")",
-         "V  view: \(show)"]
+         "V  view: \(show)",
+         "W  reorder window \(sortWindow ? "on" : "off")",
+         "B  depth key \(depthBits) bits"]
     }
 
     /// Handles a command-line flag. Returns false if it is not a render option.
@@ -60,6 +71,10 @@ struct RenderOptions: Equatable {
                 throw LoadError("--view expects one of: \(Show.allCases.map { "\($0)" }.joined(separator: ", "))")
             }
             show = choice
+        case "--window": sortWindow = true
+        case "--depth-bits":
+            guard let bits = Int(value() ?? ""), bits == 16 || bits == 24 else { throw LoadError("--depth-bits expects 16 or 24") }
+            depthBits = bits
         case "--cutoff":
             guard let v = Float(value() ?? ""), (1...9).contains(v) else {
                 throw LoadError("--cutoff expects an r² between 1 and 9")
@@ -75,7 +90,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--view color|depth|normals]"
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24]"
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
@@ -84,6 +99,8 @@ struct RenderOptions: Equatable {
         case "2": exactTileTest.toggle()
         case "3": opacityCutoff.toggle()
         case "l": lit.toggle()
+        case "w": sortWindow.toggle()
+        case "b": depthBits = depthBits == 16 ? 24 : 16
         case "v": show = Show(rawValue: (show.rawValue + 1) % UInt32(Show.allCases.count))!
         case "-": cutoff = cutoff > 4.5 ? 4 : cutoff
         case "=": cutoff = cutoff < 4.5 ? 5.54 : cutoff

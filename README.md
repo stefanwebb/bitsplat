@@ -29,6 +29,7 @@ Render a PNG without opening a window:
 swift run -c release SplatViewer Samples/toadstool.spz --snapshot out.png --size 960x720
 swift run -c release SplatViewer Samples/toadstool.ply --verify-sort   # check the GPU culling, depth sort and tile lists
 swift run -c release SplatViewer Samples/toadstool.ply --benchmark     # GPU frame times at several zoom levels
+swift run -c release SplatViewer Samples/toadstool.ply --sort-error    # how far out of depth order splats are blended
 ```
 
 ## Render options
@@ -43,7 +44,9 @@ Features can be switched on and off. On the command line they work with `--snaps
 | `--no-opacity-cutoff` | `3` | on | Opacity-aware cut-off: a faint splat's footprint ends where its alpha falls below 1/255, the least an 8-bit image can show, so it covers fewer pixels and tiles. Splats fainter than 1/255 everywhere are culled. |
 | `--cutoff R2` | `-` `=` | 4 | The r² at which every footprint ends at the latest. 4 cuts an opaque splat where its alpha is still 4.7/255; 5.54 cuts it at 1/255, for softer edges at 38% more area. |
 | `--lit` | `L` | off | Lighting: shade each splat by its normal with one directional light. Only meaningful for models made of flat, surface-aligned splats. |
-| `--view color\|depth\|normals` | `V` | color | Show the depth or the normal of the surface each pixel shows instead of the colours. |
+| `--view color\|depth\|normals\|sortError` | `V` | color | Show the depth or the normal of the surface each pixel shows instead of the colours, or highlight pixels where splats were blended out of depth order (red from 0.01% of the scene's depth range, to white at 1%). |
+| `--window` | `W` | off | Reorder window: each pixel holds back four splats and blends them in the exact order its own ray meets them, instead of in order of their centres. This cuts depth-order error 4 to 10 times and with it the popping of overlapping splats as the camera turns, but roughly doubles rasterising time, and on curved surfaces of flat splats it turns soft colour boundaries into the hard lines where neighbouring splats' planes cross. |
+| `--depth-bits 16\|24` | `B` | 16 | Width of the depth sort's key. 24 takes a third sorting pass (about 1 ms on 3 million splats) and removes the frame-to-frame flicker between splats too close in depth for 16 bits to separate. |
 
 Each splat stands for a small piece of surface: its normal is its thinnest axis, and a plane through its centre gives its exact depth at every pixel it covers. The surface a pixel shows is the splat that carries it past half opacity. `Renderer.draw` can fill a `GBuffer` (view-space depth and normal textures) alongside the image, for an engine to light, shadow or composite with; `--verify-gbuffer` checks that output.
 
