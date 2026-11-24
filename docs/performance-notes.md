@@ -50,6 +50,10 @@ Testing each tile entry against its splat's ellipse costs a footprint fetch per 
 
 An eight-entry window cut depth-order error further than four (graveyard: 0.0084% of the depth range with none, 0.0028% with four, 0.0012% with eight, in the array version) but rasterising took 10 to 20 times as long. The four-entry window held in vector registers costs about twice the plain rasteriser. An eight-entry register version was not tried.
 
+### Keeping the depth plane in the footprint record for the window
+
+The reorder window needs each blended splat's depth at the pixel, which comes from a plane stored in a separate per-splat record, so it looked as if a second scattered read per blended splat was what made the window expensive. Moving the plane into the footprint record the rasteriser already reads (32 bytes growing to 48) changed the window's cost by nothing measurable (galaxy still frames 4.4 to 12.6 ms either way; graveyard 3.4 to 8.5 ms) and made the cull pass, which writes that record, about 1.2 ms slower per moving frame on the galaxy. The window's cost is the work per blended splat (the depth, and re-sorting four held fragments), not the read. Not kept.
+
 ### 24-bit depth keys for ordering accuracy
 
 24-bit keys leave the measured depth-order error unchanged: the error comes from sorting by centre depth, not from key precision. They are still worth having for another reason: they remove the run-to-run differences between renders that 16-bit ties cause.
