@@ -14,6 +14,7 @@ final class ViewerView: MTKView, MTKViewDelegate {
     private var splatCount = 0
     private var fpsFrames = 0
     private var fpsStart = CACurrentMediaTime()
+    private var showOptions = false
 
     init(renderer: Renderer) {
         self.renderer = renderer
@@ -40,7 +41,8 @@ final class ViewerView: MTKView, MTKViewDelegate {
     private func updateStats() {
         let rate = fps.map { String(format: "%.0f fps", $0) } ?? "– fps"
         let visible = renderer.statistics.visible
-        statsLabel.stringValue = "\(rate)\n\(splatCount.formatted()) splats\n\(visible.formatted()) on screen"
+        let lines = ["\(rate)", "\(splatCount.formatted()) splats", "\(visible.formatted()) on screen"]
+        statsLabel.stringValue = (lines + (showOptions ? [""] + renderer.options.summary : ["H  options"])).joined(separator: "\n")
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -132,6 +134,16 @@ final class ViewerView: MTKView, MTKViewDelegate {
             camera = Camera()
             camera.flipped = flipped
             camera.frame(center: bounds3D.center, radius: bounds3D.radius)
+        case "h":                          // show or hide the render options
+            showOptions.toggle()
+            updateStats()
+        case let key?:
+            guard renderer.options.handleKey(key) else {
+                super.keyDown(with: event)
+                return
+            }
+            showOptions = true
+            updateStats()
         default:
             super.keyDown(with: event)
             return

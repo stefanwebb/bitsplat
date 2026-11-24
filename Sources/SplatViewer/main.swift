@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 //   SplatViewer model.ply --snapshot out.png [--size 960x720] [--zoom 0.25]   (headless render)
 //   SplatViewer model.ply --verify-sort                         (check the GPU culling, depth sort and tile lists)
 //   SplatViewer model.ply --benchmark [--size 1920x1440]        (GPU frame times at several zoom levels)
+// Any of these also takes render options; see RenderOptions.swift.
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("error: \(message)\n".utf8))
@@ -19,6 +20,7 @@ var snapshotSize = (width: 960, height: 720)
 var snapshotZoom: Float = 1         // camera distance multiplier; below 1 moves closer
 var verifySort = false
 var benchmark = false
+var renderOptions = RenderOptions()
 var arguments = CommandLine.arguments.dropFirst()
 while let argument = arguments.popFirst() {
     switch argument {
@@ -38,15 +40,22 @@ while let argument = arguments.popFirst() {
         benchmark = true
     case "-h", "--help":
         print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z]] [--verify-sort] [--benchmark]")
+        print("render options: \(RenderOptions.usage)")
         exit(0)
     default:
-        modelPath = argument
+        do {
+            if try !renderOptions.parse(argument, value: { arguments.popFirst() }) {
+                guard !argument.hasPrefix("--") else { fail("unknown option \(argument)") }
+                modelPath = argument
+            }
+        } catch { fail(error.localizedDescription) }
     }
 }
 
 guard let device = MTLCreateSystemDefaultDevice() else { fail("Metal is not available on this Mac") }
 let renderer: Renderer
 do { renderer = try Renderer(device: device) } catch { fail("\(error.localizedDescription)") }
+renderer.options = renderOptions
 
 // MARK: Sort check
 

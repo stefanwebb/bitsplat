@@ -35,7 +35,14 @@ struct Uniforms {
     uint count;        // splats in the model
     uint minTileSize;     // smallest tile edge in pixels: at most 256 tiles across and down
     uint entryCapacity;   // most (tile, splat) entries the buffers can hold
+    uint flags;           // FLAG_ bits: features that are switched on
+    float filterVariance; // low-pass filter added to every footprint, in square pixels
+    float pad0;
+    float pad1;
 };
+
+// Must match `RenderOptions.flags` in RenderOptions.swift.
+#define FLAG_COMPENSATE 1u     // scale opacity so the low-pass filter conserves a splat's light
 
 // A visible splat's footprint on screen, computed once per camera move.
 // Must match `ProjectedSplat` in Renderer.swift.
@@ -116,9 +123,19 @@ static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Proj
     float f = u.focal / depth;
     float3 t0 = float3(f, 0, f * v.x / depth) * W;   // rows of J * W
     float3 t1 = float3(0, f, f * v.y / depth) * W;
-    float a = dot(t0, sigma * t0) + 0.3;             // +0.3px low-pass filter
+    float a = dot(t0, sigma * t0);
     float b = dot(t0, sigma * t1);
-    float c = dot(t1, sigma * t1) + 0.3;
+    float c = dot(t1, sigma * t1);
+
+    // Low-pass filter: widen the footprint by a small screen-space Gaussian,
+    // so that splats narrower than a pixel are still sampled. Widening alone
+    // adds light, which makes distant models brighter and fatter; scaling
+    // the opacity by the ratio of the areas keeps the total the same.
+    float sharp = max(a * c - b * b, 0.0);
+    a += u.filterVariance;
+    c += u.filterVariance;
+    float opacity = s.color.a;
+    if (u.flags & FLAG_COMPENSATE) opacity *= clamp(sqrt(sharp / (a * c - b * b)), 0.005, 1.0);
 
     // Eigen-decompose to get the ellipse axes; each is sqrt(2) sigma long,
     // so a pixel offset d has r^2 = (d.axis1 / major)^2 + (d.axis2 / minor)^2
@@ -126,7 +143,7 @@ static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Proj
     float mid = 0.5 * (a + c);
     float radius = length(float2(0.5 * (a - c), b));
     float lambda1 = mid + radius;
-    float lambda2 = max(mid - radius, 0.1);
+    float lambda2 = max(mid - radius, 0.01);
     float2 e = float2(b, lambda1 - a);
     float2 axis1 = dot(e, e) > 1e-12 ? normalize(e)
                                      : (a >= c ? float2(1, 0) : float2(0, 1));
@@ -145,7 +162,7 @@ static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Proj
     out.conic = float3(q1.x * q1.x + q2.x * q2.x,
                        q1.x * q1.y + q2.x * q2.y,
                        q1.y * q1.y + q2.y * q2.y);
-    out.color = half4(s.color);
+    out.color = half4(float4(s.color.rgb, opacity));
     float2 pixel = float2(centre.x + 0.5 * u.viewport.x, 0.5 * u.viewport.y - centre.y);
     float2 last = u.viewport - 1.0;
     float2 lo = clamp(pixel - reach, float2(0), last), hi = clamp(pixel + reach, float2(0), last);

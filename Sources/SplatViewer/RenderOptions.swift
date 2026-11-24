@@ -1,0 +1,50 @@
+import Foundation
+
+/// Renderer features that can be switched on and off, from the command line
+/// or with keys in the viewer.
+struct RenderOptions: Equatable {
+    /// Scale each splat's opacity so the low-pass filter spreads its light
+    /// instead of adding to it (the 2D filter of Mip-Splatting).
+    var compensateOpacity = true
+    /// Variance, in square pixels, of the low-pass filter added to every
+    /// footprint. 0.3 is the classic value; 0.1 is crisper.
+    var filterVariance: Float = 0.3
+
+    /// Bit flags as the shaders read them. Must match the FLAG_ constants in Shaders.metal.
+    var flags: UInt32 {
+        (compensateOpacity ? 1 : 0)
+    }
+
+    /// One line per option, for the viewer's overlay.
+    var summary: [String] {
+        ["1  opacity compensation \(compensateOpacity ? "on" : "off")",
+         "[ ]  filter \(String(format: "%.2f", filterVariance)) px²"]
+    }
+
+    /// Handles a command-line flag. Returns false if it is not a render option.
+    mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
+        switch flag {
+        case "--no-compensation": compensateOpacity = false
+        case "--filter":
+            guard let v = Float(value() ?? ""), (0.05...2).contains(v) else {
+                throw LoadError("--filter expects a variance between 0.05 and 2 square pixels")
+            }
+            filterVariance = v
+        default: return false
+        }
+        return true
+    }
+
+    static let usage = "[--no-compensation] [--filter VARIANCE]"
+
+    /// Handles a key press in the viewer. Returns false if the key is not bound.
+    mutating func handleKey(_ key: String) -> Bool {
+        switch key {
+        case "1": compensateOpacity.toggle()
+        case "[": filterVariance = max(0.1, filterVariance - 0.1)
+        case "]": filterVariance = min(1.0, filterVariance + 0.1)
+        default: return false
+        }
+        return true
+    }
+}

@@ -31,6 +31,15 @@ swift run -c release SplatViewer Samples/toadstool.ply --verify-sort   # check t
 swift run -c release SplatViewer Samples/toadstool.ply --benchmark     # GPU frame times at several zoom levels
 ```
 
+## Render options
+
+Features can be switched on and off. On the command line they work with `--snapshot`, `--benchmark` and `--verify-sort` as well as the window; in the window, press `H` to list them with their keys.
+
+| Option | Key | Default | Effect |
+| --- | --- | --- | --- |
+| `--no-compensation` | `1` | on | Opacity compensation: every footprint is widened by a small low-pass filter so sub-pixel splats are still sampled, and its opacity is scaled down to match, so distant models do not get brighter and fatter (the 2D filter of Mip-Splatting). |
+| `--filter V` | `[` `]` | 0.3 | Variance of that filter in square pixels. 0.1 is crisper, 0.3 steadier in motion. |
+
 ## Formats
 
 | Format | Supported |

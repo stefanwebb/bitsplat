@@ -14,6 +14,10 @@ struct Uniforms {
     var count: UInt32
     var minTileSize: UInt32
     var entryCapacity: UInt32
+    var flags: UInt32
+    var filterVariance: Float
+    var pad0: Float = 0
+    var pad1: Float = 0
 }
 
 /// The start of `TileGrid` in Shaders.metal: the tile size the GPU chose. The
@@ -52,6 +56,9 @@ final class Renderer {
     static let background = SIMD4<Float>(0.07, 0.08, 0.10, 1)
 
     let device: MTLDevice
+    /// Features that can be switched on and off. Changing them takes effect
+    /// on the next frame.
+    var options = RenderOptions()
     private let queue: MTLCommandQueue
     private let sorter: RadixSorter
     private let cullKernel: MTLComputePipelineState
@@ -108,7 +115,7 @@ final class Renderer {
     private let gridBuffer: MTLBuffer           // TileGrid: the tile size in use
     private let rangeBuffer: MTLBuffer          // per tile: a TileRange
 
-    private var preparedFor: (view: simd_float4x4, size: SIMD2<Float>)?
+    private var preparedFor: (view: simd_float4x4, size: SIMD2<Float>, options: RenderOptions)?
 
     init(device: MTLDevice) throws {
         self.device = device
@@ -216,7 +223,9 @@ final class Renderer {
                         keyScale: Renderer.depthKeyMax / depthRange,
                         count: UInt32(count),
                         minTileSize: UInt32(Renderer.minTileSize(for: size)),
-                        entryCapacity: UInt32(entryCapacity))
+                        entryCapacity: UInt32(entryCapacity),
+                        flags: options.flags,
+                        filterVariance: options.filterVariance)
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -236,9 +245,9 @@ final class Renderer {
         // The tile lists only change with the camera or the target size.
         // Command buffers run in the order they are committed, so reusing
         // the buffers from frame to frame is safe.
-        if count > 0, preparedFor?.view != uniforms.view || preparedFor?.size != size {
+        if count > 0, preparedFor?.view != uniforms.view || preparedFor?.size != size || preparedFor?.options != options {
             encodePrepare(encoder, uniforms: &uniforms)
-            preparedFor = (uniforms.view, size)
+            preparedFor = (uniforms.view, size, options)
         }
 
         encoder.setComputePipelineState(rasterKernel)
@@ -409,7 +418,7 @@ final class Renderer {
         encoder.endEncoding()
         commands.commit()
         commands.waitUntilCompleted()
-        preparedFor = (uniforms.view, size)
+        preparedFor = (uniforms.view, size, options)
 
         let splats = splatBuffer.contents().bindMemory(to: GPUSplat.self, capacity: count)
         let projected = projectedBuffer.contents().bindMemory(to: ProjectedSplat.self, capacity: count)
