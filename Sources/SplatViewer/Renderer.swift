@@ -151,6 +151,8 @@ final class Renderer {
         let triangles: MTLBuffer                // three vertex indices and a spare word
         let bound: MTLBuffer                    // BoundSplat
         let posed: MTLBuffer                    // the vertices where the bones have carried them
+        let posedNormals: MTLBuffer             // and the surface normals there
+        var smooth = true                       // whether its splats were last rebuilt with smooth normals
         let vertexCount: Int
         let boneCount: Int
         var pose: [simd_float4x4]               // one matrix per bone
@@ -518,8 +520,10 @@ final class Renderer {
                   mesh.bones.allSatisfy({ $0.max() < UInt32(mesh.boneCount) }),
                   mesh.triangles.allSatisfy({ $0.max() < UInt32(mesh.positions.count) }),
                   !mesh.positions.isEmpty, !model.splats.isEmpty else { throw LoadError("A mesh-bound model is malformed or empty.") }
+            let normals = mesh.vertexNormals
             let vertices = (0..<mesh.positions.count).map {
-                SkinVertex(position: SIMD4(mesh.positions[$0], 1), bones: mesh.bones[$0], weights: mesh.weights[$0])
+                SkinVertex(position: SIMD4(mesh.positions[$0], 1), normal: SIMD4(normals[$0], 0),
+                           bones: mesh.bones[$0], weights: mesh.weights[$0])
             }
             let triangles = mesh.triangles.map { SIMD4($0, 0) }
             func upload<T>(_ values: [T]) throws -> MTLBuffer {
@@ -531,6 +535,7 @@ final class Renderer {
             posable.append(Skinned(model: described.count,
                                    vertices: try upload(vertices), triangles: try upload(triangles), bound: try upload(model.splats),
                                    posed: try makeBuffer(vertices.count * MemoryLayout<SIMD4<Float>>.stride),
+                                   posedNormals: try makeBuffer(vertices.count * MemoryLayout<SIMD4<Float>>.stride),
                                    vertexCount: vertices.count, boneCount: mesh.boneCount,
                                    pose: [simd_float4x4](repeating: matrix_identity_float4x4, count: mesh.boneCount)))
             let bounds = model.bounds
@@ -620,7 +625,7 @@ final class Renderer {
     /// Encodes the passes that bring every re-posed model's splats up to
     /// date: move the mesh's vertices, then rebuild the splats bound to it.
     private func encodePoses(_ encoder: MTLComputeCommandEncoder) {
-        for index in skinned.indices where skinned[index].stale {
+        for index in skinned.indices where skinned[index].stale || skinned[index].smooth != options.smoothNormals {
             let item = skinned[index], model = models[item.model]
             // A fresh buffer per pose, as for instances: earlier frames may still be waiting to read theirs.
             guard let bones = item.pose.withUnsafeBytes({
@@ -637,6 +642,7 @@ final class Renderer {
             encoder.setBuffer(bones, offset: 0, index: 1)
             encoder.setBuffer(item.posed, offset: 0, index: 2)
             encoder.setBytes(&vertexCount, length: MemoryLayout<UInt32>.stride, index: 3)
+            encoder.setBuffer(item.posedNormals, offset: 0, index: 4)
             run(skinKernel, threads: item.vertexCount)
 
             encoder.setBuffer(item.bound, offset: 0, index: 0)
@@ -644,8 +650,12 @@ final class Renderer {
             encoder.setBuffer(item.posed, offset: 0, index: 2)
             encoder.setBuffer(splatBuffer, offset: model.first * MemoryLayout<GPUSplat>.stride, index: 3)
             encoder.setBytes(&splatCount, length: MemoryLayout<UInt32>.stride, index: 4)
+            encoder.setBuffer(item.posedNormals, offset: 0, index: 5)
+            var smooth: UInt32 = options.smoothNormals ? 1 : 0
+            encoder.setBytes(&smooth, length: MemoryLayout<UInt32>.stride, index: 6)
             run(rebuildKernel, threads: model.count)
             skinned[index].stale = false
+            skinned[index].smooth = options.smoothNormals
         }
     }
 

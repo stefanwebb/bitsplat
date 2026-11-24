@@ -10,6 +10,20 @@ struct SkinnedMesh {
     var triangles: [SIMD3<UInt32>] = []         // counter-clockwise seen from outside
     var boneCount = 1
 
+    /// The surface normal at each vertex: the normals of the triangles that
+    /// meet there, averaged with each triangle's area as its weight.
+    var vertexNormals: [SIMD3<Float>] {
+        var normals = [SIMD3<Float>](repeating: .zero, count: positions.count)
+        for triangle in triangles {
+            let a = positions[Int(triangle.x)], b = positions[Int(triangle.y)], c = positions[Int(triangle.z)]
+            let weighted = simd_cross(b - a, c - a)        // its length is twice the triangle's area
+            normals[Int(triangle.x)] += weighted
+            normals[Int(triangle.y)] += weighted
+            normals[Int(triangle.z)] += weighted
+        }
+        return normals.map { simd_length($0) > 0 ? simd_normalize($0) : SIMD3(0, 1, 0) }
+    }
+
     mutating func addVertex(_ position: SIMD3<Float>, color: SIMD3<Float>,
                             bones: SIMD4<UInt32> = .zero, weights: SIMD4<Float> = SIMD4(1, 0, 0, 0)) -> UInt32 {
         positions.append(position)
@@ -40,6 +54,7 @@ struct BoundSplat {
 /// Must match `SkinVertex` in Shaders.metal.
 struct SkinVertex {
     var position: SIMD4<Float>
+    var normal: SIMD4<Float>
     var bones: SIMD4<UInt32>
     var weights: SIMD4<Float>
 }

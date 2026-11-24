@@ -230,6 +230,7 @@ kernel void countPrepare(uint id [[thread_position_in_grid]],
 // Must match `SkinVertex` in MeshSplats.swift.
 struct SkinVertex {
     float4 position;
+    float4 normal;       // of the surface at the vertex, averaged over the triangles that meet there
     uint4 bones;
     float4 weights;
 };
@@ -248,14 +249,19 @@ kernel void skinVertices(uint id [[thread_position_in_grid]],
                          const device SkinVertex *vertices [[buffer(0)]],
                          const device float4x4 *bones [[buffer(1)]],
                          device float4 *skinned [[buffer(2)]],
-                         constant uint &count [[buffer(3)]]) {
+                         constant uint &count [[buffer(3)]],
+                         device float4 *skinnedNormals [[buffer(4)]]) {
     if (id >= count) return;
     SkinVertex source = vertices[id];
-    float4 p = float4(0);
+    float4 p = float4(0), n = float4(0);
     for (uint i = 0; i < 4; i++) {
-        if (source.weights[i] > 0.0) p += source.weights[i] * (bones[source.bones[i]] * source.position);
+        if (source.weights[i] > 0.0) {
+            p += source.weights[i] * (bones[source.bones[i]] * source.position);
+            n += source.weights[i] * (bones[source.bones[i]] * float4(source.normal.xyz, 0));
+        }
     }
     skinned[id] = p;
+    skinnedNormals[id] = float4(normalize(n.xyz), 0);
 }
 
 // Per bound splat: its centre, covariance and normal from its triangle as it
@@ -266,7 +272,9 @@ kernel void rebuildSplats(uint id [[thread_position_in_grid]],
                           const device uint4 *triangles [[buffer(1)]],
                           const device float4 *skinned [[buffer(2)]],
                           device Splat *splats [[buffer(3)]],
-                          constant uint &count [[buffer(4)]]) {
+                          constant uint &count [[buffer(4)]],
+                          const device float4 *skinnedNormals [[buffer(5)]],
+                          constant uint &smooth [[buffer(6)]]) {
     if (id >= count) return;
     BoundSplat b = bound[id];
     uint4 triangle = triangles[b.face];
@@ -286,6 +294,22 @@ kernel void rebuildSplats(uint id [[thread_position_in_grid]],
     float2 e = float2(q, lambda.x - p);
     float2 axis = dot(e, e) > 1e-30 ? normalize(e) : (p >= r ? float2(1, 0) : float2(0, 1));
     float3 a1 = axis.x * t1 + axis.y * t2, a2 = cross(normal, a1);
+    // A triangle is flat, so lit by its own normal every splat on it gets
+    // the same shade and the mesh shows as facets: bands of shading can only
+    // change along triangle edges, which makes their borders zigzag. With
+    // smooth normals each splat instead faces the way the surface does at
+    // its own spot, blended from the triangle's three corners, and is tilted
+    // to match.
+    if (smooth != 0) {
+        float3 blended = (1.0 - b.u - b.v) * skinnedNormals[triangle.x].xyz
+                       + b.u * skinnedNormals[triangle.y].xyz + b.v * skinnedNormals[triangle.z].xyz;
+        float size = length(blended);
+        if (size > 1e-6 && dot(blended, normal) > 0.2 * size) {
+            normal = blended / size;
+            a1 = normalize(a1 - normal * dot(a1, normal));
+            a2 = cross(normal, a1);
+        }
+    }
     Splat s;
     s.position = origin + b.u * e1 + b.v * e2;
     s.color = b.color;

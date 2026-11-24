@@ -53,6 +53,10 @@ struct RenderOptions: Equatable {
     /// `lodPixels` apart on screen.
     var levelOfDetail = true
     var lodPixels: Float = 3
+    /// On mesh-bound models, light each splat by the surface's direction at
+    /// its own spot, blended across its triangle, instead of the triangle's
+    /// one flat normal. Off, the mesh shows as facets.
+    var smoothNormals = true
     /// Bits in the depth sort's key, 16 or 24. 24 takes one more sorting
     /// pass and separates splats that are very close in depth.
     var depthBits = 16
@@ -79,6 +83,7 @@ struct RenderOptions: Equatable {
          "4  instance culling \(cullInstances ? "on" : "off")",
          "5  back-face culling \(cullBackFaces ? "on" : "off")",
          "6  occlusion culling \(occlusionCulling ? "on" : "off")",
+         "N  smooth normals \(smoothNormals ? "on" : "off")",
          "7  level of detail \(levelOfDetail ? "on, \(String(format: "%.1f", lodPixels)) px" : "off")"] + pixel.summary
     }
 
@@ -99,6 +104,7 @@ struct RenderOptions: Equatable {
         case "--no-instance-culling": cullInstances = false
         case "--no-backface-culling": cullBackFaces = false
         case "--occlusion-culling": occlusionCulling = true
+        case "--flat-normals": smoothNormals = false
         case "--no-lod": levelOfDetail = false
         case "--lod-pixels":
             guard let v = Float(value() ?? ""), (0.1...64).contains(v) else { throw LoadError("--lod-pixels expects a spacing between 0.1 and 64 pixels") }
@@ -121,7 +127,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] " + PixelArtOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] " + PixelArtOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
@@ -136,6 +142,7 @@ struct RenderOptions: Equatable {
         case "5": cullBackFaces.toggle()
         case "6": occlusionCulling.toggle()
         case "7": levelOfDetail.toggle()
+        case "n": smoothNormals.toggle()
         case "b": depthBits = depthBits == 16 ? 24 : 16
         case "v": show = Show(rawValue: (show.rawValue + 1) % UInt32(Show.allCases.count))!
         case "-": cutoff = cutoff > 4.5 ? 4 : cutoff
