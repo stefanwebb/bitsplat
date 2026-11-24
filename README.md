@@ -30,6 +30,7 @@ swift run -c release SplatViewer Samples/toadstool.spz --snapshot out.png --size
 swift run -c release SplatViewer Samples/toadstool.ply --verify-sort   # check the GPU culling, depth sort and tile lists
 swift run -c release SplatViewer Samples/toadstool.ply --benchmark     # GPU frame times at several zoom levels
 swift run -c release SplatViewer Samples/toadstool.ply --sort-error    # how far out of depth order splats are blended
+swift run -c release SplatViewer Samples/toadstool.ply --snapshot out.png --orbit 6   # turn the camera into the view over 6 frames first
 ```
 
 ## Render options
@@ -49,6 +50,7 @@ Features can be switched on and off. On the command line they work with `--snaps
 | `--depth-bits 16\|24` | `B` | 16 | Width of the depth sort's key. 24 takes a third sorting pass (about 1 ms on 3 million splats) and removes the frame-to-frame flicker between splats too close in depth for 16 bits to separate. |
 | `--no-instance-culling` | `4` | on | Instance culling: an instance whose bounding sphere is wholly outside the view is skipped before any of its splats are looked at. Same image. |
 | `--no-backface-culling` | `5` | on | Back-face culling: on mesh-bound models that are closed surfaces, splats facing away from the camera are skipped. Models loaded from files are unaffected, because which way their splats' normals point is not defined. |
+| `--occlusion-culling` | `6` | off | Occlusion culling: the rasteriser records, per 16-pixel block, the depth by which the frame was opaque there, and the next frame drops splats that lie behind it. About 6% faster on the galaxy at the benchmark's turning speed, more when the camera moves slowly; now and then a faint splat uncovered by the camera's movement is missing for one frame. |
 
 Each splat stands for a small piece of surface: its normal is its thinnest axis, and a plane through its centre gives its exact depth at every pixel it covers. The surface a pixel shows is the splat that carries it past half opacity. `Renderer.draw` can fill a `GBuffer` (view-space depth and normal textures) alongside the image, for an engine to light, shadow or composite with; `--verify-gbuffer` checks that output.
 

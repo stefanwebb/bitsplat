@@ -20,11 +20,12 @@ struct Uniforms {
     var depthNear: Float
     var depthFar: Float
     var instanceCount: UInt32
-    var pad0: UInt32 = 0
     var keyMax: UInt32
-    var pad3: UInt32 = 0
-    var pad1: UInt32 = 0
-    var pad2: UInt32 = 0
+    var blocks: SIMD2<UInt32> = .zero
+    var previousViewport: SIMD2<Float> = .zero
+    var previousFocal: Float = 0
+    var pad: Float = 0
+    var reproject: simd_float4x4 = matrix_identity_float4x4
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -100,7 +101,7 @@ final class Renderer {
     private let splitWriteKernel: MTLComputePipelineState
     private let tileClearKernel: MTLComputePipelineState
     private let library: MTLLibrary
-    private var rasterKernels: [UInt32: MTLComputePipelineState] = [:]    // by whether the window is on and depth is tracked
+    private var rasterKernels: [UInt32: MTLComputePipelineState] = [:]    // by which of its optional parts are compiled in
 
     private var depthPasses: Int { options.depthBits / 8 }      // the sort takes 8 bits a pass
     private static let tileSide = 256           // most tiles across or down; must match TILE_SIDE
@@ -144,12 +145,28 @@ final class Renderer {
         var radius: Float
         var margin: Float                       // how far a splat can reach beyond its centre
         var oriented = false                    // its splats' normals point outwards from a closed surface
+        var poseVersion = 0                     // bumped each time it is re-posed
         var framing: (center: SIMD3<Float>, radius: Float)   // a looser sphere that ignores outliers
     }
 
     /// The farthest a splat with this covariance trace can be drawn from its
     /// centre: out to r^2 = 9, the largest cut-off, along its longest axis.
     private static func reach(covarianceTrace: Float) -> Float { (18 * max(covarianceTrace, 0)).squareRoot() }
+
+    // Occlusion culling: per block of pixels, the depth by which the last
+    // frame drawn was opaque there, and what that frame was drawn from.
+    private static let occlusionBlock = 16      // must match OCCLUSION_BLOCK
+    private var occlusionBuffer: MTLBuffer?
+    private var occlusionBlocks = SIMD2<UInt32>.zero
+    private var occlusionFrame: OcclusionFrame?
+
+    private struct OcclusionFrame {
+        var view: simd_float4x4
+        var size: SIMD2<Float>
+        var focal: Float
+        var transforms: [simd_float4x4]         // per instance
+        var poses: [Int]                        // per instance: its model's pose version
+    }
 
     /// Instances drawn and in the scene, as of the last camera move.
     private(set) var instanceCounts = (drawn: 0, total: 0)
@@ -231,19 +248,20 @@ final class Renderer {
             throw LoadError("Could not create the G-buffer textures.")
         }
         noGBuffer = none
-        _ = try rasterKernel(window: options.sortWindow, trackDepth: options.sortWindow)
+        _ = try rasterKernel(window: options.sortWindow, trackDepth: options.sortWindow, writeOcclusion: options.occlusionCulling)
     }
 
-    /// The rasteriser compiled with or without the reorder window and with or
-    /// without working out each blended splat's depth. Compiled on first use
-    /// and kept.
-    private func rasterKernel(window: Bool, trackDepth: Bool) throws -> MTLComputePipelineState {
-        let key: UInt32 = (window ? 2 : 0) | (trackDepth ? 1 : 0)
+    /// The rasteriser compiled with or without the reorder window, working
+    /// out each blended splat's depth, and recording occlusion. Compiled on
+    /// first use and kept.
+    private func rasterKernel(window: Bool, trackDepth: Bool, writeOcclusion: Bool) throws -> MTLComputePipelineState {
+        let key: UInt32 = (writeOcclusion ? 4 : 0) | (window ? 2 : 0) | (trackDepth ? 1 : 0)
         if let kernel = rasterKernels[key] { return kernel }
-        var use = window, track = trackDepth
+        var use = window, track = trackDepth, record = writeOcclusion
         let constants = MTLFunctionConstantValues()
         constants.setConstantValue(&use, type: .bool, index: 0)
         constants.setConstantValue(&track, type: .bool, index: 1)
+        constants.setConstantValue(&record, type: .bool, index: 2)
         let kernel = try device.makeComputePipelineState(
             function: try library.makeFunction(name: "rasterTiles", constantValues: constants))
         rasterKernels[key] = kernel
@@ -364,6 +382,7 @@ final class Renderer {
         splatBuffer = splats
         models = described
         skinned = posable
+        occlusionFrame = nil
         self.instances = instances
         count = total
         sceneVersion += 1
@@ -390,6 +409,7 @@ final class Renderer {
         }
         skinned[index].pose = pose
         skinned[index].stale = true
+        models[skinned[index].model].poseVersion += 1
         sceneVersion += 1
     }
 
@@ -451,8 +471,11 @@ final class Renderer {
         let slant = (1 + slope * slope).squareRoot()
         var placed: [GPUInstance] = []
         var first = 0
-        for instance in instances {
+        for (index, instance) in instances.enumerated() {
             let model = models[instance.model]
+            // An instance that has moved or been re-posed since the occlusion
+            // buffer was filled cannot be tested against it.
+            let moved = occlusionFrame.map { $0.transforms[index] != instance.transform || $0.poses[index] != model.poseVersion } ?? true
             let modelView = view * instance.transform
             if options.cullInstances {
                 let centre = modelView * SIMD4(model.center, 1)
@@ -467,7 +490,7 @@ final class Renderer {
                                       normal2: SIMD4(normal.columns.2, 0),
                                       eye: modelView.inverse.columns.3,
                                       first: UInt32(first), splat: UInt32(model.first), count: UInt32(model.count),
-                                      flags: model.oriented && options.cullBackFaces ? 1 : 0))
+                                      flags: (model.oriented && options.cullBackFaces ? 1 : 0) | (moved ? 2 : 0)))
             first += model.count
         }
         return placed
@@ -532,6 +555,27 @@ final class Renderer {
         // committed, so reusing the buffers from frame to frame is safe.
         let view = camera.viewMatrix
         encodePoses(encoder)
+
+        // The occlusion buffer, sized for this target. If it is fresh, or the
+        // scene has gained or lost instances, there is nothing to test against.
+        let blocks = SIMD2(UInt32((target.width + Renderer.occlusionBlock - 1) / Renderer.occlusionBlock),
+                           UInt32((target.height + Renderer.occlusionBlock - 1) / Renderer.occlusionBlock))
+        if occlusionBuffer == nil || blocks != occlusionBlocks {
+            occlusionBuffer = device.makeBuffer(length: Int(blocks.x * blocks.y) * MemoryLayout<UInt32>.stride, options: .storageModeShared)
+            occlusionBlocks = blocks
+            occlusionFrame = nil
+        }
+        if !options.occlusionCulling || occlusionFrame?.size != size || occlusionFrame?.transforms.count != instances.count {
+            occlusionFrame = nil
+        }
+        uniforms.blocks = blocks
+        if let occlusionFrame {
+            uniforms.flags |= 32                    // FLAG_OCCLUSION
+            uniforms.reproject = occlusionFrame.view * view.inverse
+            uniforms.previousViewport = occlusionFrame.size
+            uniforms.previousFocal = occlusionFrame.focal
+        }
+
         if count > 0, preparedFor?.view != view || preparedFor?.size != size || preparedFor?.options != options
             || preparedFor?.scene != sceneVersion {
             guard encodePrepare(encoder, uniforms: &uniforms, view: view) else {
@@ -542,8 +586,10 @@ final class Renderer {
         }
 
         if gBuffer != nil { uniforms.flags |= 16 }      // FLAG_GBUFFER
+        let recordOcclusion = options.occlusionCulling && count > 0 && occlusionBuffer != nil
         guard let rasterKernel = try? rasterKernel(window: options.sortWindow,
-                                                   trackDepth: options.sortWindow || options.show == .sortError) else {
+                                                   trackDepth: options.sortWindow || options.show == .sortError,
+                                                   writeOcclusion: recordOcclusion) else {
             encoder.endEncoding()
             return nil
         }
@@ -557,11 +603,16 @@ final class Renderer {
         encoder.setBuffer(rangeBuffer, offset: 0, index: 2)
         encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 3)
         encoder.setBuffer(gridBuffer, offset: 0, index: 4)
-        let width = rasterKernel.threadExecutionWidth
+        encoder.setBuffer(occlusionBuffer ?? rangeBuffer, offset: 0, index: 6)
+        // One thread group per occlusion block.
         encoder.dispatchThreads(
             MTLSize(width: target.width, height: target.height, depth: 1),
-            threadsPerThreadgroup: MTLSize(width: width, height: rasterKernel.maxTotalThreadsPerThreadgroup / width, depth: 1))
+            threadsPerThreadgroup: MTLSize(width: Renderer.occlusionBlock, height: Renderer.occlusionBlock, depth: 1))
         encoder.endEncoding()
+        occlusionFrame = recordOcclusion
+            ? OcclusionFrame(view: view, size: size, focal: uniforms.focal, transforms: instances.map(\.transform),
+                             poses: instances.map { models[$0.model].poseVersion })
+            : nil
         return commands
     }
 
@@ -626,6 +677,7 @@ final class Renderer {
         encoder.setBuffer(boxBuffer, offset: 0, index: 6)
         encoder.setBuffer(surfaceBuffer, offset: 0, index: 7)
         encoder.setBuffer(instanceBuffer, offset: 0, index: 8)
+        encoder.setBuffer(occlusionBuffer ?? rangeBuffer, offset: 0, index: 9)
         encoder.dispatchThreadgroups(
             MTLSize(width: (looked + RadixSorter.group - 1) / RadixSorter.group, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: RadixSorter.group, height: 1, depth: 1))

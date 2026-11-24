@@ -62,6 +62,14 @@ Ending a faint splat's footprint where its alpha reaches 1/255 only shortens spl
 
 From the research in `reports/`: 3D Convex Splatting renders 4.6 to 5.4 times slower than standard splatting in its own results; StopThePop's three-level queue kernel depends on NVIDIA warp intrinsics and fixed 16x16 tiles; the 2D Gaussian Splatting ray-splat intersection runs at 40 to 60% of standard speed in third-party measurements. None was ported as is.
 
+### Occlusion culling on by default
+
+The rasteriser records, per 16-pixel block, the depth by which the frame was opaque; the next frame's cull pass drops splats that lay behind that in every block they touched, plus a margin. It is implemented and can be switched on (`--occlusion-culling`), but stays off by default.
+
+With a fixed margin of one block it made the galaxy's moving frames 20% faster (63.2 to 50.6 ms summed over four zoom levels), but a splat uncovered by the camera's own movement could go missing for a frame. Widening the margin with the splat's on-screen motion removed nearly all of those and most of the gain with them: 6% on the galaxy at the benchmark's turning speed (0.02 rad per frame), nothing on the authored models, and one faint blob still differed in one of 48 test images. The gain would be larger for slow camera moves, which nothing here measures.
+
+A side effect worth keeping: making each rasteriser thread group one 16x16 block, which this needed, sped the rasteriser up by about 10% on its own.
+
 ## Smaller findings
 
 - Laying the radix sort's count table out group by group, not digit by digit, saved 0.6 to 1.4 ms per moving frame.

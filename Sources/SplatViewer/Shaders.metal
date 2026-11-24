@@ -46,11 +46,12 @@ struct Uniforms {
     float depthNear;      // the scene's depth range, for sort keys and the depth view
     float depthFar;
     uint instanceCount;
-    uint pad0;
     uint keyMax;          // largest depth key: 2^16 - 1 or 2^24 - 1
-    uint pad3;
-    uint pad1;
-    uint pad2;
+    uint2 blocks;         // occlusion blocks across and down
+    float2 previousViewport;  // the frame the occlusion buffer was filled from: its size,
+    float previousFocal;      // its focal length,
+    float pad;
+    float4x4 reproject;       // and the matrix from this frame's view space to its view space
 };
 
 // One placement of a model. Must match `GPUInstance` in Scene.swift.
@@ -67,6 +68,7 @@ struct Instance {
 };
 
 #define INSTANCE_CULL_BACK 1u  // its splats' normals point outwards, and those facing away are to be dropped
+#define INSTANCE_MOVED 2u      // it has moved since the occlusion buffer was filled
 #define BACK_FACING 0.2        // a splat is dropped when its normal is at least this much along the view ray
 
 // Must match `RenderOptions.flags` in RenderOptions.swift.
@@ -75,6 +77,9 @@ struct Instance {
 #define FLAG_OPACITY_CUT 4u    // end a faint splat's footprint where it stops being visible
 #define FLAG_LIT 8u            // shade each splat by its normal
 #define FLAG_GBUFFER 16u       // write depth and normal textures as well as the image
+#define FLAG_OCCLUSION 32u     // drop splats that the previous frame shows to be hidden
+
+#define OCCLUSION_BLOCK 16u    // pixels along a block's edge; must match Renderer.occlusionBlock
 
 #define SHOW_COLOR 0u
 #define SHOW_DEPTH 1u
@@ -85,6 +90,7 @@ struct Instance {
 // feature that is off costs nothing.
 constant bool USE_WINDOW [[function_constant(0)]];    // each pixel holds back four splats to put them in exact depth order
 constant bool TRACK_DEPTH [[function_constant(1)]];   // work out each blended splat's depth at the pixel
+constant bool WRITE_OCCLUSION [[function_constant(2)]];   // record how deep each block of pixels is opaque
 
 // The piece of surface a visible splat stands for: a plane through its
 // centre. Along a pixel's ray, 1 / depth is linear in the pixel position, so
@@ -232,6 +238,7 @@ kernel void rebuildSplats(uint id [[thread_position_in_grid]],
 // pixels (y down, clamped to the viewport: x0, y0, x1, y1). Returns false if
 // the splat cannot contribute to the image.
 static inline bool projectSplat(const Splat s, const device Instance &instance, constant Uniforms &u,
+                                const device uint *occlusion,
                                 thread Projected &out, thread ushort4 &box, thread Surface &surface,
                                 thread float &viewDepth) {
     float3 v = (instance.modelView * float4(s.position.xyz, 1)).xyz;
@@ -295,6 +302,42 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     float2 m1 = major * axis1, m2 = minor * axis2;
     float2 reach = sqrt(cut * (m1 * m1 + m2 * m2));
     if (any(abs(centre) - reach > u.viewport * 0.5)) return false;
+
+    // Occlusion: was this splat hidden in the previous frame? The rasteriser
+    // left, for every block of pixels, the depth by which all of them had
+    // become opaque (see rasterTiles). The splat is dropped if, placed where
+    // it was in that frame, every block it touches and a margin of blocks
+    // around them was opaque nearer than the splat. The margin is for what
+    // the camera's movement uncovers: one block, plus one and a half times
+    // as far as the splat itself has moved on screen, since whatever hides
+    // it is nearer and has moved further. A fast move makes the margin too
+    // wide to test at all, which leaves the splat in. An instance that has
+    // itself moved is not tested either.
+    if ((u.flags & FLAG_OCCLUSION) && !(instance.flags & INSTANCE_MOVED)) {
+        float3 before = (u.reproject * float4(v, 1)).xyz;
+        float beforeDepth = -before.z;
+        if (beforeDepth > u.near) {
+            float2 at = u.previousFocal * before.xy / beforeDepth;
+            at = float2(at.x + 0.5 * u.previousViewport.x, 0.5 * u.previousViewport.y - at.y);
+            float2 size = reach * (depth / beforeDepth) * (u.previousFocal / u.focal) + 1.0;
+            float2 now = float2(centre.x + 0.5 * u.viewport.x, 0.5 * u.viewport.y - centre.y);
+            int margin = 1 + int(ceil(1.5 * distance(at, now) / float(OCCLUSION_BLOCK)));
+            int2 lo = int2(floor((at - size) / float(OCCLUSION_BLOCK))) - margin;
+            int2 hi = int2(floor((at + size) / float(OCCLUSION_BLOCK))) + margin;
+            int2 span = hi - lo + 1;
+            if (all(lo >= 0) && all(hi < int2(u.blocks)) && span.x * span.y <= 64) {
+                // The nearest any part of the splat can be, with a little to spare.
+                float nearest = (beforeDepth - max(reach.x, reach.y) * depth / u.focal) * 0.98;
+                bool hidden = true;
+                for (int y = lo.y; y <= hi.y; y++) {
+                    for (int x = lo.x; x <= hi.x; x++) {
+                        hidden = hidden && as_type<float>(occlusion[uint(y) * u.blocks.x + uint(x)]) < nearest;
+                    }
+                }
+                if (hidden) return false;
+            }
+        }
+    }
 
     float2 q1 = axis1 / major, q2 = axis2 / minor;
     out.centre = centre;
@@ -398,7 +441,8 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
                        device Projected *projected [[buffer(5)]],
                        device ushort4 *boxes [[buffer(6)]],
                        device Surface *surfaces [[buffer(7)]],
-                       const device Instance *instances [[buffer(8)]]) {
+                       const device Instance *instances [[buffer(8)]],
+                       const device uint *occlusion [[buffer(9)]]) {
     threadgroup atomic_uint sums[TILE_LEVELS];
     if (local < TILE_LEVELS) atomic_store_explicit(&sums[local], 0, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -417,7 +461,7 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
         }
         const device Instance &instance = instances[low];
         Splat s = splats[instance.splat + (id - instance.first)];
-        if (projectSplat(s, instance, u, p, box, surface, depth)) {
+        if (projectSplat(s, instance, u, occlusion, p, box, surface, depth)) {
             uint slot = atomic_fetch_add_explicit(visible, 1, memory_order_relaxed);
             keys[slot] = uint(clamp((depth - u.depthNear) * u.keyScale, 0.0f, float(u.keyMax)));
             projected[slot] = p;
@@ -737,6 +781,7 @@ struct Blend {
     float3 color;
     float remaining;   // how much of what lies behind still shows through
     uint front;        // the last splat blended while more than half still showed through
+    uint last;         // the last splat blended
     float depth;       // depth of the splat blended last
     float error;       // visible depth-order error: see SHOW_SORT_ERROR
 };
@@ -750,6 +795,7 @@ struct Fragment {
 
 static inline void blendOver(thread Blend &blend, const Fragment f) {
     if (blend.remaining > 0.5) blend.front = f.slot;
+    blend.last = f.slot;
     float weight = blend.remaining * f.color.a;
     if (TRACK_DEPTH) {
         // A splat nearer than the one before it was blended out of order.
@@ -778,7 +824,16 @@ static inline void blendOver(thread Blend &blend, const Fragment f) {
 // half opacity. Its depth and normal are what the depth and normal views
 // draw and what the G-buffer textures receive; a pixel that never gets that
 // far has no surface (infinite depth, zero normal).
+//
+// For occlusion culling, each thread group is one OCCLUSION_BLOCK-sized block
+// of pixels, and it records the depth by which every one of its pixels had
+// become opaque: the farthest centre of any splat at which one of them
+// stopped blending, or infinity if any never did. Nothing farther than that
+// can show anywhere in the block.
 kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
+                        uint2 block [[threadgroup_position_in_grid]],
+                        uint local [[thread_index_in_threadgroup]],
+                        device uint *occlusion [[buffer(6)]],
                         texture2d<float, access::write> target [[texture(0)]],
                         texture2d<float, access::write> depthTarget [[texture(1)]],
                         texture2d<float, access::write> normalTarget [[texture(2)]],
@@ -788,7 +843,11 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
                         const device uint *ranges [[buffer(2)]],
                         constant Uniforms &u [[buffer(3)]],
                         const device TileGrid &grid [[buffer(4)]]) {
-    if (pixel.x >= uint(u.viewport.x) || pixel.y >= uint(u.viewport.y)) return;
+    threadgroup atomic_uint opaqueBy;      // a depth, as the bits of a float: for positive floats the order is the same
+    if (WRITE_OCCLUSION) {
+        if (local == 0) atomic_store_explicit(&opaqueBy, 0, memory_order_relaxed);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
     uint2 range = uint2(0);
     if (u.count > 0) {             // otherwise nothing is loaded and the buffers are placeholders
         uint tile = (pixel.y / grid.size) * TILE_SIDE + pixel.x / grid.size;
@@ -797,7 +856,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
     // The pixel's sample point, relative to the viewport centre, y up.
     float2 point = float2(float(pixel.x) + 0.5 - 0.5 * u.viewport.x,
                           0.5 * u.viewport.y - float(pixel.y) - 0.5);
-    Blend blend = { float3(0), 1.0, 0u, 0.0, 0.0 };
+    Blend blend = { float3(0), 1.0, 0u, 0u, 0.0, 0.0 };
 
     // The window: always full, nearest first in x. It starts out holding
     // empty fragments nearer than anything, which blend as nothing when
@@ -838,6 +897,21 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         for (uint k = 0; k < 4; k++) {
             if (blend.remaining < 1.0 / 255.0) break;
             blendOver(blend, Fragment { float4(heldR[k], heldG[k], heldB[k], heldA[k]), heldDepth[k], heldSlot[k] });
+        }
+    }
+
+    if (WRITE_OCCLUSION) {
+        // The depth that counts is that of the last splat's centre: centres
+        // are what the lists are sorted by, so a splat whose centre is
+        // farther comes later in the list and is never reached here.
+        float closed = INFINITY;
+        if (blend.remaining < 1.0 / 255.0) {
+            closed = 1.0 / max(dot(float3(surfaces[blend.last].plane), float3(projected[blend.last].centre, 1)), 1e-12);
+        }
+        atomic_fetch_max_explicit(&opaqueBy, as_type<uint>(closed), memory_order_relaxed);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (local == 0) {
+            occlusion[block.y * u.blocks.x + block.x] = atomic_load_explicit(&opaqueBy, memory_order_relaxed);
         }
     }
 

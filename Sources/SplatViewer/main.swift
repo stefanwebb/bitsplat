@@ -29,6 +29,8 @@ var gridSide = 1                    // show the model as a grid of this many ins
 var spin = false                    // keep the instances turning
 var demo: String?                   // a built-in animated model instead of a file
 var poseTime: Float?                // the moment an animated model is posed for; nil is its rest pose
+var orbitFrames = 0                 // frames of camera movement rendered before a snapshot's view is reached
+var orbitStep: Float = 0.02         // radians the camera turns per such frame
 var renderOptions = RenderOptions()
 var arguments = CommandLine.arguments.dropFirst()
 while let argument = arguments.popFirst() {
@@ -61,12 +63,19 @@ while let argument = arguments.popFirst() {
             fail("--demo expects one of: \(SceneContent.demos.joined(separator: ", "))")
         }
         demo = name
+    case "--orbit":
+        guard let frames = Int(arguments.popFirst() ?? ""), (0...1000).contains(frames) else { fail("--orbit expects a number of frames") }
+        orbitFrames = frames
+    case "--orbit-step":
+        guard let step = Float(arguments.popFirst() ?? "") else { fail("--orbit-step expects radians per frame") }
+        orbitStep = step
     case "--time":
         guard let time = Float(arguments.popFirst() ?? "") else { fail("--time expects a number of seconds") }
         poseTime = time
     case "-h", "--help":
         print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z]] [--verify-sort] [--benchmark]")
         print("scene: [--demo anemone [--time SECONDS]] [--grid N] [--spin]")
+        print("snapshot: [--orbit FRAMES [--orbit-step RADIANS]]   (turn the camera into the view first)")
         print("render options: \(RenderOptions.usage)")
         exit(0)
     default:
@@ -241,6 +250,13 @@ if let snapshotPath {
         camera.frame(center: renderer.sceneBounds().center, radius: renderer.sceneBounds().radius)
         camera.distance *= snapshotZoom
         let (width, height) = snapshotSize
+        // Arrive at the view by turning the camera, as it would in use, so
+        // that anything carried over from frame to frame is exercised.
+        for frame in stride(from: orbitFrames, to: 0, by: -1) {
+            var approaching = camera
+            approaching.yaw -= Float(frame) * orbitStep
+            _ = renderer.snapshot(camera: approaching, width: width, height: height)
+        }
         guard var pixels = renderer.snapshot(camera: camera, width: width, height: height) else {
             fail("offscreen render failed")
         }

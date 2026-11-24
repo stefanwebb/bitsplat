@@ -44,6 +44,10 @@ struct RenderOptions: Equatable {
     /// face away from the camera. Models loaded from files are unaffected:
     /// which way their splats' normals point is not defined.
     var cullBackFaces = true
+    /// Skip splats that the previous frame shows to be hidden behind opaque
+    /// surfaces. Off by default: the gain is modest, and now and then a
+    /// splat that the camera's movement uncovers is missing for one frame.
+    var occlusionCulling = false
     /// Bits in the depth sort's key, 16 or 24. 24 takes one more sorting
     /// pass and separates splats that are very close in depth.
     var depthBits = 16
@@ -65,7 +69,8 @@ struct RenderOptions: Equatable {
          "W  reorder window \(sortWindow ? "on" : "off")",
          "B  depth key \(depthBits) bits",
          "4  instance culling \(cullInstances ? "on" : "off")",
-         "5  back-face culling \(cullBackFaces ? "on" : "off")"]
+         "5  back-face culling \(cullBackFaces ? "on" : "off")",
+         "6  occlusion culling \(occlusionCulling ? "on" : "off")"]
     }
 
     /// Handles a command-line flag. Returns false if it is not a render option.
@@ -83,6 +88,7 @@ struct RenderOptions: Equatable {
         case "--window": sortWindow = true
         case "--no-instance-culling": cullInstances = false
         case "--no-backface-culling": cullBackFaces = false
+        case "--occlusion-culling": occlusionCulling = true
         case "--depth-bits":
             guard let bits = Int(value() ?? ""), bits == 16 || bits == 24 else { throw LoadError("--depth-bits expects 16 or 24") }
             depthBits = bits
@@ -101,7 +107,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling]"
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling]"
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
@@ -113,6 +119,7 @@ struct RenderOptions: Equatable {
         case "w": sortWindow.toggle()
         case "4": cullInstances.toggle()
         case "5": cullBackFaces.toggle()
+        case "6": occlusionCulling.toggle()
         case "b": depthBits = depthBits == 16 ? 24 : 16
         case "v": show = Show(rawValue: (show.rawValue + 1) % UInt32(Show.allCases.count))!
         case "-": cutoff = cutoff > 4.5 ? 4 : cutoff
