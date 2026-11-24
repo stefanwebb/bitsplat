@@ -221,10 +221,18 @@ extension SplatCloud {
             // about 0.29 cells, which would leave gaps between the merged
             // splats of neighbouring cells; widen them until they overlap as
             // the originals did. The opacity below allows for the extra area.
-            let extents = simd_max(eigen.values, SIMD3(repeating: 0)).squareRoot() * 1.6
+            // A cell's only splat needs none of this, and stays as it was.
+            let widen: Float = sum.members == 1 ? 1 : 1.6
+            let extents = simd_max(eigen.values, SIMD3(repeating: 0)).squareRoot() * widen
             let area = extents.x * extents.y * extents.z / max(extents.min(), 1e-20) + 1e-20
             let color = sum.color / sum.weight
-            let opacity = min(sum.coverage / area, 1)
+            // Keeping opacity times area leaves a cell that holds little of
+            // an opaque surface (two splats at its edge, say) with a faint
+            // splat. Blended softly that is right on average, but drawn with
+            // hard edges, where a splat counts only from half opacity up,
+            // such cells vanished and took floors and roofs with them. So a
+            // merged splat is never much fainter than what went into it.
+            let opacity = min(max(sum.coverage / area, 0.7 * color.w), 1)
             var cloud = SplatCloud()
             cloud.append(position: mean, scale: extents, rotation: simd_quatf(eigen.vectors), color: SIMD4(color.x, color.y, color.z, opacity))
             merged.append(cloud.splats[0])
