@@ -433,7 +433,7 @@ enum LowPoly {
     /// with one of a few wind bones, chosen by where it stands, and each
     /// clump of leaves rocks on a bone of its own.
     static func meadow() -> DemoModel {
-        let radius: Float = 3.2, clumps = 5, gusts = 8
+        let half: Float = 2.9, clumps = 5, gusts = 8          // the field is a square, 2 x half on a side
         let leafBone = 1, windBone = 1 + clumps           // bone 0 is the ground and everything stiff
         let wind = simd_normalize(SIMD3<Float>(1, 0, 0.35)), acrossWind = simd_cross(y, wind)
         let treeAt = SIMD2<Float>(-0.8, -0.5)
@@ -443,27 +443,27 @@ enum LowPoly {
 
         // Rolling ground that comes down to a level rim, with a rise under the tree.
         func height(_ p: SIMD2<Float>) -> Float {
-            let rim = 1 - pow(min(simd_length(p) / radius, 1), 6)
+            let rim = 1 - pow(min(simd_reduce_max(simd_abs(p)) / half, 1), 6)
             let rolling = 0.16 * sin(0.9 * p.x + 0.5) * cos(0.7 * p.y) + 0.07 * sin(2.1 * p.x + 1.3 * p.y)
             return (rolling + 0.22 * exp(-simd_length_squared(p - treeAt) / 0.6)) * rim
         }
         func onGround(_ p: SIMD2<Float>) -> SIMD3<Float> { SIMD3(p.x, height(p), p.y) }
         func scatter() -> SIMD2<Float> {
             while true {
-                let p = SIMD2(dice.roll(), dice.roll()) * radius
-                if simd_length(p) < radius - 0.15 { return p }
+                let p = SIMD2(dice.roll(), dice.roll()) * half
+                if simd_reduce_max(simd_abs(p)) < half - 0.15 { return p }
             }
         }
 
         // The field: a jittered grid of flat triangles, its outer corners
-        // drawn in onto a circle. Colour drifts between lush and dry patches.
+        // drawn in onto the square's edge. Colour drifts between lush and dry patches.
         let lush = SIMD3<Float>(0.36, 0.62, 0.26), dry = SIMD3<Float>(0.58, 0.68, 0.30)
-        let cell: Float = 0.36, span = Int((radius / cell).rounded(.up)) + 1
+        let cell: Float = 0.36, span = Int((half / cell).rounded(.up)) + 1
         var corners: [SIMD2<Float>] = []
         for j in -span...span {
             for i in -span...span {
                 var p = (SIMD2(Float(i), Float(j)) + SIMD2(dice.roll(), dice.roll()) * 0.28) * cell
-                if simd_length(p) > radius { p *= radius / simd_length(p) }
+                p = simd_clamp(p, SIMD2(repeating: -half), SIMD2(repeating: half))
                 corners.append(p)
             }
         }
@@ -471,7 +471,7 @@ enum LowPoly {
         for j in 0..<(side - 1) {
             for i in 0..<(side - 1) {
                 let quad = [corners[j * side + i], corners[j * side + i + 1], corners[(j + 1) * side + i + 1], corners[(j + 1) * side + i]]
-                if quad.allSatisfy({ simd_length($0) > radius - 1e-3 }) { continue }
+                if quad.allSatisfy({ simd_reduce_max(simd_abs($0)) > half - 1e-3 }) { continue }
                 let split = (i + j) % 2 == 0 ? [[0, 1, 2], [0, 2, 3]] : [[0, 1, 3], [1, 2, 3]]
                 for triangle in split {
                     let points = triangle.map { quad[$0] }
@@ -484,16 +484,16 @@ enum LowPoly {
         }
         // The earth underneath.
         let soil = SIMD3<Float>(0.42, 0.30, 0.22), deep = SIMD3<Float>(0.30, 0.22, 0.19)
-        mesh.addLoft([ring(.zero, x * radius, z * radius, sides: 20),
-                      ring(y * -0.18, x * radius * 0.97, z * radius * 0.97, sides: 20, phase: 0.5)],
-                     color: lush * 0.85, caps: false, variation: 0.06, dice: &dice)
-        mesh.addLoft([ring(y * -0.18, x * radius * 0.97, z * radius * 0.97, sides: 20, phase: 0.5),
-                      ring(y * -0.7, x * radius * 0.8, z * radius * 0.8, sides: 20)],
-                     color: soil, caps: false, variation: 0.1, dice: &dice)
-        mesh.addLoft([ring(y * -0.7, x * radius * 0.8, z * radius * 0.8, sides: 20),
-                      ring(y * -1.25, x * radius * 0.4, z * radius * 0.4, sides: 20, phase: 0.5),
-                      ring(y * -1.5, .zero, .zero, sides: 20)],
-                     color: deep, caps: false, variation: 0.1, dice: &dice)
+        // A square outline at some depth, several points to a side so its faces stay short.
+        func outline(_ depth: Float, _ size: Float) -> [SIMD3<Float>] {
+            let corners = [SIMD3<Float>(-1, 0, -1), SIMD3(1, 0, -1), SIMD3(1, 0, 1), SIMD3(-1, 0, 1)]
+            return (0..<4).flatMap { corner in
+                (0..<6).map { simd_mix(corners[corner], corners[(corner + 1) % 4], SIMD3(repeating: Float($0) / 6)) * size - y * depth }
+            }
+        }
+        mesh.addLoft([outline(0, half), outline(0.18, half * 0.98)], color: lush * 0.85, caps: false, variation: 0.06, dice: &dice)
+        mesh.addLoft([outline(0.18, half * 0.98), outline(0.7, half * 0.8)], color: soil, caps: false, variation: 0.1, dice: &dice)
+        mesh.addLoft([outline(0.7, half * 0.8), outline(1.25, half * 0.4), outline(1.5, 0)], color: deep, caps: false, variation: 0.1, dice: &dice)
 
         // The tree: a leaning trunk, two boughs, and clumps of leaves.
         let foot = onGround(treeAt) - y * 0.1, bark = SIMD3<Float>(0.45, 0.30, 0.20)
@@ -542,7 +542,7 @@ enum LowPoly {
         }
 
         // Tufts of grass: a few flat blades each, fanned out, in two pieces so they can bend.
-        for _ in 0..<320 {
+        for _ in 0..<560 {
             let at = scatter()
             if simd_distance(at, treeAt) < 0.35 { continue }
             let root = onGround(at) - y * 0.02
@@ -562,7 +562,7 @@ enum LowPoly {
 
         // Flowers: a stem and a head.
         let petals = [SIMD3<Float>(0.98, 0.96, 0.90), SIMD3(0.98, 0.82, 0.25), SIMD3(0.93, 0.42, 0.55), SIMD3(0.80, 0.25, 0.22), SIMD3(0.62, 0.50, 0.92)]
-        for index in 0..<46 {
+        for index in 0..<18 {
             let at = scatter()
             if simd_distance(at, treeAt) < 0.5 { continue }
             let root = onGround(at) - y * 0.02, tall = 0.36 + 0.1 * dice.roll()
