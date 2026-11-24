@@ -529,8 +529,16 @@ static inline float footprintR2(const Projected p, float2 d) {
     return p.conic.x * d.x * d.x + 2.0 * p.conic.y * d.x * d.y + p.conic.z * d.y * d.y;
 }
 
+// The least footprintR2 could really be at an offset, given rounding. For a
+// long thin splat far from its centre the three terms are large and nearly
+// cancel, so the sum is much less exact than its size suggests.
+static inline float footprintR2Floor(const Projected p, float2 d) {
+    float size = p.conic.x * d.x * d.x + 2.0 * abs(p.conic.y * d.x * d.y) + p.conic.z * d.y * d.y;
+    return footprintR2(p, d) - 1e-5 * size;
+}
+
 // The smallest r^2 a footprint has anywhere in a rectangle (lo and hi are
-// offsets from the footprint's centre). If the centre is outside, the
+// offsets from the footprint's centre), erring on the low side. If the centre is outside, the
 // smallest value lies on an edge facing it, where r^2 is a parabola along
 // the edge.
 static inline float nearestR2(const Projected p, float2 lo, float2 hi) {
@@ -538,11 +546,11 @@ static inline float nearestR2(const Projected p, float2 lo, float2 hi) {
     float best = 1e30;
     if (nearest.x != 0) {
         float2 d = float2(nearest.x, clamp(-p.conic.y * nearest.x / p.conic.z, lo.y, hi.y));
-        best = footprintR2(p, d);
+        best = footprintR2Floor(p, d);
     }
     if (nearest.y != 0) {
         float2 d = float2(clamp(-p.conic.y * nearest.y / p.conic.x, lo.x, hi.x), nearest.y);
-        best = min(best, footprintR2(p, d));
+        best = min(best, footprintR2Floor(p, d));
     }
     return all(nearest == 0) ? 0.0 : best;
 }

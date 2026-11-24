@@ -890,6 +890,7 @@ final class Renderer {
         }
         var expectedLength = [UInt32](repeating: 0, count: side * side)
         var certain = [UInt32](repeating: 0, count: visible), possible = [UInt32](repeating: 0, count: visible)
+        var mustList = Set<UInt64>()        // (slot, tile) pairs the ellipse certainly reaches
         var wanted = 0
         for slot in 0..<visible {
             let p = projected[slot], r = reach(p), box = boxes[slot]
@@ -904,8 +905,23 @@ final class Renderer {
                     expectedLength[y * side + x] += 1
                     if exact {
                         let nearest = nearestR2(p, tileX: x, tileY: y)
-                        if nearest < p.cut * 0.9975 { certain[slot] += 1 }
+                        if nearest < p.cut * 0.9975 {
+                            certain[slot] += 1
+                            mustList.insert(UInt64(slot) << 16 | UInt64(y * side + x))
+                        }
                         if nearest < p.cut * 1.0025 { possible[slot] += 1 }
+                        // Where the formula says the splat stays clear of a
+                        // tile, check that against the rasteriser's own
+                        // arithmetic at every pixel of the tile.
+                        if nearest >= p.cut * 1.0025 {
+                            for py in (y * tile)..<min((y + 1) * tile, height) {
+                                for px in (x * tile)..<min((x + 1) * tile, width) {
+                                    let d = SIMD2(Float(px) + 0.5 - half.x, half.y - Float(py) - 0.5) - p.centre
+                                    let r2 = p.conic.0 * d.x * d.x + 2 * p.conic.1 * d.x * d.y + p.conic.2 * d.y * d.y
+                                    guard r2 > p.cut else { return fail("the ellipse test clears a tile that the splat colours") }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -940,6 +956,7 @@ final class Renderer {
                 let slot = Int(entrySlots[i])
                 guard slot < visible else { return fail("an entry names a footprint that does not exist") }
                 listed[slot] += 1
+                mustList.remove(UInt64(slot) << 16 | UInt64(t))
                 let box = boxes[slot]
                 guard (Int(box.x) / tile...Int(box.z) / tile).contains(x), (Int(box.y) / tile...Int(box.w) / tile).contains(y) else {
                     return fail("a tile lists a splat that does not touch it")
@@ -949,6 +966,7 @@ final class Renderer {
             }
         }
         if exact {
+            guard mustList.isEmpty else { return fail("\(mustList.count) tiles lack a splat whose ellipse reaches them") }
             for slot in 0..<visible where listed[slot] < certain[slot] || listed[slot] > possible[slot] {
                 return fail("a splat is listed in \(listed[slot]) tiles; its ellipse reaches \(certain[slot]) to \(possible[slot])")
             }
