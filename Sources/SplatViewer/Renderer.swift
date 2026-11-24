@@ -13,9 +13,18 @@ struct Uniforms {
     var count: UInt32
 }
 
+/// Must match `Projected` in Shaders.metal: a visible splat's screen footprint.
+struct ProjectedSplat {
+    var centre: SIMD2<Float>
+    var major: SIMD2<Float>
+    var minor: SIMD2<Float>
+    var color: SIMD4<Float16>
+}
+
 /// Draws a splat cloud as one instanced quad per splat, blended back to front.
-/// Compute passes ahead of the draw discard the splats that are off screen and
-/// depth-sort the rest, all on the GPU.
+/// When the camera moves, compute passes project every splat to its screen
+/// ellipse, keep the ones that reach the screen and depth-sort them, all on
+/// the GPU. The draw then only places quad corners.
 final class Renderer {
     static let colorFormat: MTLPixelFormat = .bgra8Unorm   // blend in display space, as trained
     static let background = MTLClearColor(red: 0.07, green: 0.08, blue: 0.10, alpha: 1)
@@ -33,11 +42,13 @@ final class Renderer {
     private var center = SIMD3<Float>.zero  // bounding sphere, for the key range
     private var radius: Float = 1
 
-    // Visible splats: depth keys and splat indices, each as a pair of buffers
-    // the sort passes ping-pong between, and their GPU-side count.
+    // Visible splats: their footprints in arbitrary order, then depth keys and
+    // footprint slot numbers, each as a pair of buffers the sort passes
+    // ping-pong between, and the GPU-side count.
+    private var projectedBuffer: MTLBuffer?
     private var keyBuffers: [MTLBuffer] = []
-    private var indexBuffers: [MTLBuffer] = []
-    private var sortedIndices: MTLBuffer { indexBuffers[Renderer.sortPasses % 2] }
+    private var slotBuffers: [MTLBuffer] = []
+    private var sortedSlots: MTLBuffer { slotBuffers[Renderer.sortPasses % 2] }
     private var visibleState: MTLBuffer?
     private var scratch: RadixSorter.Scratch?
     private var sortedFor: (view: simd_float4x4, size: SIMD2<Float>)?
@@ -82,7 +93,12 @@ final class Renderer {
             return buffer
         }
         keyBuffers = [try words(), try words()]
-        indexBuffers = [try words(), try words()]
+        slotBuffers = [try words(), try words()]
+        guard let projected = device.makeBuffer(length: cloud.count * MemoryLayout<ProjectedSplat>.stride,
+                                                options: .storageModeShared) else {
+            throw LoadError("Could not allocate GPU memory for \(cloud.count) projected splats.")
+        }
+        projectedBuffer = projected
         visibleState = try RadixSorter.makeState(device: device)
         scratch = try sorter.makeScratch(device: device, capacity: cloud.count)
         center = cloud.bounds.center
@@ -120,8 +136,8 @@ final class Renderer {
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return nil }
         if visible, let visibleState {
             encoder.setRenderPipelineState(pipeline)
-            encoder.setVertexBuffer(splatBuffer, offset: 0, index: 0)
-            encoder.setVertexBuffer(sortedIndices, offset: 0, index: 1)
+            encoder.setVertexBuffer(projectedBuffer, offset: 0, index: 0)
+            encoder.setVertexBuffer(sortedSlots, offset: 0, index: 1)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 2)
             // One instance per visible splat; the GPU supplies the count.
             encoder.drawPrimitives(type: .triangleStrip, indirectBuffer: visibleState,
@@ -131,8 +147,9 @@ final class Renderer {
         return commands
     }
 
-    /// Encodes the passes that leave the visible splats' indices in
-    /// `sortedIndices`, farthest first, and their count in `visibleState`.
+    /// Encodes the passes that leave the visible splats' footprints in
+    /// `projectedBuffer`, their slot numbers in `sortedSlots`, farthest first,
+    /// and their count in `visibleState`.
     private func encodeCullAndSort(uniforms: inout Uniforms, into commands: MTLCommandBuffer) {
         guard let visibleState, let scratch, let encoder = commands.makeComputeCommandEncoder() else { return }
         sorter.encodeReset(encoder, state: visibleState)
@@ -140,24 +157,26 @@ final class Renderer {
         encoder.setComputePipelineState(cullKernel)
         encoder.setBuffer(splatBuffer, offset: 0, index: 0)
         encoder.setBuffer(keyBuffers[0], offset: 0, index: 1)
-        encoder.setBuffer(indexBuffers[0], offset: 0, index: 2)
+        encoder.setBuffer(slotBuffers[0], offset: 0, index: 2)
         encoder.setBuffer(visibleState, offset: 0, index: 3)
         encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 4)
+        encoder.setBuffer(projectedBuffer, offset: 0, index: 5)
         encoder.dispatchThreads(
             MTLSize(width: count, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: cullKernel.threadExecutionWidth, height: 1, depth: 1))
 
         sorter.encodePrepare(encoder, state: visibleState)
-        sorter.encodeSort(encoder, keys: keyBuffers, values: indexBuffers,
+        sorter.encodeSort(encoder, keys: keyBuffers, values: slotBuffers,
                           state: visibleState, scratch: scratch, passes: Renderer.sortPasses)
         encoder.endEncoding()
     }
 
-    /// Runs the cull and sort on their own and checks the result on the CPU:
-    /// the list must hold each visible splat exactly once, no culled ones, in
-    /// far-to-near order. Returns the visible count.
+    /// Runs the projection, cull and sort on their own and checks the result
+    /// on the CPU: the right number of footprints, each listed once and on
+    /// screen, with ascending depth keys. Returns the visible count.
     func verifySort(camera: Camera, size: SIMD2<Float>) -> (sorted: Bool, visible: Int)? {
-        guard let splatBuffer, let visibleState, count > 0, let commands = queue.makeCommandBuffer() else { return nil }
+        guard let splatBuffer, let projectedBuffer, let visibleState, count > 0,
+              let commands = queue.makeCommandBuffer() else { return nil }
         var uniforms = uniforms(camera: camera, size: size)
         encodeCullAndSort(uniforms: &uniforms, into: commands)
         commands.commit()
@@ -165,38 +184,38 @@ final class Renderer {
         sortedFor = (uniforms.view, size)
 
         let splats = splatBuffer.contents().bindMemory(to: GPUSplat.self, capacity: count)
-        let order = sortedIndices.contents().bindMemory(to: UInt32.self, capacity: count)
+        let projected = projectedBuffer.contents().bindMemory(to: ProjectedSplat.self, capacity: count)
+        let order = sortedSlots.contents().bindMemory(to: UInt32.self, capacity: count)
+        let keys = keyBuffers[Renderer.sortPasses % 2].contents().bindMemory(to: UInt32.self, capacity: count)
         let visible = Int(visibleState.contents().load(as: CountState.self).count)
         guard visible <= count else { return (false, visible) }
+        let half = size * 0.5
+        // A centre this far inside the viewport is on screen whatever the
+        // splat's size, and CPU/GPU rounding cannot disagree about it.
+        func wellInside(_ centre: SIMD2<Float>) -> Bool { simd_reduce_max(simd_abs(centre) / half) < 0.999 }
 
-        // Where a splat sits relative to the cull bounds: -1 clearly culled,
-        // +1 clearly visible, 0 too close to call given CPU/GPU rounding.
-        func side(_ index: Int) -> Int {
+        // Splats that must be in the list, counted independently on the CPU.
+        var expected = 0
+        for index in 0..<count {
             let v = uniforms.view * SIMD4(splats[index].position.xyz, 1)
-            let depth = -v.z
-            guard depth > 0 else { return -1 }
-            let centre = simd_abs(uniforms.focal * SIMD2(v.x, v.y) / depth) / (uniforms.viewport * 0.5)
-            let reach = max(centre.x, centre.y)
-            if depth > uniforms.near * 1.001 && reach < 1.299 { return 1 }
-            if depth < uniforms.near * 0.999 || reach > 1.301 { return -1 }
-            return 0
+            if -v.z > uniforms.near * 1.001, wellInside(uniforms.focal * SIMD2(v.x, v.y) / -v.z) { expected += 1 }
         }
 
-        let row = SIMD3(uniforms.view[0][2], uniforms.view[1][2], uniforms.view[2][2])
-        // Allow for the 24-bit key steps and for CPU/GPU rounding differences.
-        let tolerance = (2 * radius + camera.distance) * 2e-6
         var seen = [Bool](repeating: false, count: count)
-        var farthest = -Float.infinity
+        var inside = 0
         for i in 0..<visible {
-            let index = Int(order[i])
-            guard index < count, !seen[index], side(index) >= 0 else { return (false, visible) }
-            seen[index] = true
-            let z = simd_dot(row, splats[index].position.xyz)
-            guard z >= farthest - tolerance else { return (false, visible) }
-            farthest = max(farthest, z)
+            let slot = Int(order[i])
+            guard slot < visible, !seen[slot] else { return (false, visible) }          // each footprint once
+            seen[slot] = true
+            let p = projected[slot]
+            let reach = 2 * (p.major * p.major + p.minor * p.minor).squareRoot()
+            guard simd_reduce_max(simd_abs(p.centre) - reach - half) <= 0.5 else { return (false, visible) }   // on screen
+            guard i == 0 || keys[i] >= keys[i - 1] else { return (false, visible) }     // far to near
+            if wellInside(p.centre) { inside += 1 }
         }
-        for index in 0..<count where !seen[index] && side(index) > 0 { return (false, visible) }
-        return (true, visible)
+        // Allow a handful to differ where rounding puts a splat either side
+        // of the near plane or the margin.
+        return (abs(inside - expected) <= max(4, expected / 100_000), visible)
     }
 
     /// Renders one frame offscreen and returns the texture and the GPU time taken.

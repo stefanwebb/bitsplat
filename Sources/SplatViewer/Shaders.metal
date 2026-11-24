@@ -20,43 +20,28 @@ struct Uniforms {
     uint count;        // splats in the model
 };
 
-// True if the splat cannot contribute to the image. `v` is its view-space
-// centre; `centre` receives its pixel position relative to the viewport centre.
-static inline bool splatCulled(float3 v, constant Uniforms &u, thread float2 &centre) {
-    float depth = -v.z;
-    if (depth < u.near) return true;
-    centre = u.focal * v.xy / depth;
-    return any(abs(centre) > u.viewport * 0.5 * 1.3);
-}
-
 struct VertexOut {
     float4 position [[position]];
     float4 color;
     float2 uv;         // quad-local coordinate, in units of sqrt(2)*sigma
 };
 
-static VertexOut culled() {
-    VertexOut out;
-    out.position = float4(0, 0, 2, 1);   // outside the clip volume
-    out.color = float4(0);
-    out.uv = float2(0);
-    return out;
-}
+// A visible splat's footprint on screen, computed once per camera move.
+// Must match `ProjectedSplat` in Renderer.swift.
+struct Projected {
+    float2 centre;     // pixels relative to the viewport centre, y up
+    float2 major;      // ellipse axes in pixels, each sqrt(2) sigma long
+    float2 minor;
+    half4 color;       // rgb (display space), a = opacity
+};
 
-vertex VertexOut splatVertex(uint vertexID [[vertex_id]],
-                             uint instanceID [[instance_id]],
-                             const device Splat *splats [[buffer(0)]],
-                             const device uint *order [[buffer(1)]],
-                             constant Uniforms &u [[buffer(2)]]) {
-    Splat s = splats[order[instanceID]];
-
-    // Culled splats never reach here (see cullSplats), but the centre and
-    // depth are needed again.
+// Projects a splat to its screen ellipse. Returns false if it cannot
+// contribute to the image.
+static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Projected &out) {
     float3 v = (u.view * float4(s.position.xyz, 1)).xyz;
     float depth = -v.z;
-    float2 centre;                       // pixels relative to the viewport centre (y up)
-    if (splatCulled(v, u, centre)) return culled();
-    float2 halfSize = u.viewport * 0.5;
+    if (depth < u.near) return false;
+    float2 centre = u.focal * v.xy / depth;
 
     // Project the 3D covariance to a 2D screen-space covariance (EWA):
     // cov2D = J W Sigma W^T J^T, with J the Jacobian of the perspective
@@ -84,13 +69,33 @@ vertex VertexOut splatVertex(uint vertexID [[vertex_id]],
     float2 major = min(sqrt(2.0 * lambda1), 2048.0) * axis1;
     float2 minor = min(sqrt(2.0 * lambda2), 2048.0) * axis2;
 
+    // The splat is drawn out to 2 units along each axis; drop it if the
+    // bounding box of that ellipse misses the viewport.
+    float2 reach = 2.0 * sqrt(major * major + minor * minor);
+    if (any(abs(centre) - reach > u.viewport * 0.5)) return false;
+
+    out.centre = centre;
+    out.major = major;
+    out.minor = minor;
+    out.color = half4(s.color);
+    return true;
+}
+
+// Places one corner of a visible splat's quad. Instances arrive far to near.
+vertex VertexOut splatVertex(uint vertexID [[vertex_id]],
+                             uint instanceID [[instance_id]],
+                             const device Projected *projected [[buffer(0)]],
+                             const device uint *order [[buffer(1)]],
+                             constant Uniforms &u [[buffer(2)]]) {
+    Projected p = projected[order[instanceID]];
+
     // Triangle-strip quad covering +-2 * sqrt(2) sigma along each axis.
     float2 corner = float2(vertexID & 1, vertexID >> 1) * 4.0 - 2.0;
-    float2 pixel = centre + corner.x * major + corner.y * minor;
+    float2 pixel = p.centre + corner.x * p.major + corner.y * p.minor;
 
     VertexOut out;
-    out.position = float4(pixel / halfSize, 0.5, 1);
-    out.color = s.color;
+    out.position = float4(pixel / (u.viewport * 0.5), 0.5, 1);
+    out.color = float4(p.color);
     out.uv = corner;
     return out;
 }
@@ -142,24 +147,27 @@ kernel void countPrepare(uint id [[thread_position_in_grid]],
     state.drawArguments[2] = 0; state.drawArguments[3] = 0;
 }
 
-// Appends every splat that can reach the screen to the list to be sorted:
-// its depth key (ascending from far to near) and its index. The order of the
-// list is arbitrary; the sort fixes it.
+// Projects every splat and appends the ones that reach the screen to the
+// list to be sorted: the footprint goes into the next free slot, and the sort
+// receives the slot number with a depth key (ascending from far to near). The
+// order of the list is arbitrary; the sort fixes it.
 kernel void cullSplats(uint id [[thread_position_in_grid]],
                        const device Splat *splats [[buffer(0)]],
                        device uint *keys [[buffer(1)]],
-                       device uint *indices [[buffer(2)]],
+                       device uint *slots [[buffer(2)]],
                        device atomic_uint *visible [[buffer(3)]],   // CountState.count
-                       constant Uniforms &u [[buffer(4)]]) {
+                       constant Uniforms &u [[buffer(4)]],
+                       device Projected *projected [[buffer(5)]]) {
     if (id >= u.count) return;
-    float3 position = splats[id].position.xyz;
-    float2 centre;
-    if (splatCulled((u.view * float4(position, 1)).xyz, u, centre)) return;
+    Splat s = splats[id];
+    Projected p;
+    if (!projectSplat(s, u, p)) return;
 
     uint slot = atomic_fetch_add_explicit(visible, 1, memory_order_relaxed);
-    float depth = dot(u.depthRow.xyz, position) + u.depthRow.w;
+    float depth = dot(u.depthRow.xyz, s.position.xyz) + u.depthRow.w;
     keys[slot] = uint(clamp(depth * u.keyScale, 0.0f, 16777215.0f));
-    indices[slot] = id;
+    slots[slot] = slot;
+    projected[slot] = p;
 }
 
 // MARK: Radix sort

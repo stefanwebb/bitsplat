@@ -62,7 +62,7 @@ swift run -c release SplatViewer Models/pixel-dino-splats/trex-moss.ply
 ## How it works
 
 - `Loaders/` decode each format into `SplatCloud`, which stores a position, a 3D covariance and a colour per splat (`SplatCloud.swift`). Models are converted to +y up on load.
-- `Renderer.swift` uploads the splats once. When the camera moves, compute passes discard the splats that are off screen and sort the rest back to front (a radix sort on 24-bit view depth, one GPU thread per splat). It then draws a 4-vertex triangle strip instanced once per visible splat, with the instance count supplied by the GPU.
+- `Renderer.swift` uploads the splats once. When the camera moves, compute passes project every splat to its screen-space ellipse, keep the ones that reach the screen, and sort them back to front (a radix sort on 24-bit view depth, one GPU thread per splat). It then draws a 4-vertex triangle strip instanced once per visible splat, with the instance count supplied by the GPU.
 - `GPUSort.swift` wraps the radix sort so it can run on a count that only the GPU knows.
-- `Shaders.metal` projects each 3D covariance to a screen-space ellipse in the vertex shader and evaluates the Gaussian falloff in the fragment shader, blended with premultiplied alpha. The shader is compiled at build time into `default.metallib`.
+- `Shaders.metal` holds the compute kernels (projection and culling, the radix sort) and the draw shaders. Projection turns each 3D covariance into a screen-space ellipse; the vertex shader places the quad corners and the fragment shader evaluates the Gaussian falloff, blended with premultiplied alpha. The shader is compiled at build time into `default.metallib`.
 - `ViewerView.swift` is the `MTKView` with the orbit camera and input; it redraws only when something changes.
