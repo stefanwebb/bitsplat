@@ -27,7 +27,8 @@ struct Uniforms {
     var pad: Float = 0
     var reproject: simd_float4x4 = matrix_identity_float4x4
     var shift: SIMD2<Float> = .zero
-    var pad2: SIMD2<Float> = .zero
+    var rampCount: UInt32 = 1
+    var rampSteps: UInt32 = 1
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -238,6 +239,49 @@ final class Renderer {
     private struct PaletteEntry {
         var rgb: SIMD4<Float>
         var lab: SIMD4<Float>
+    }
+
+    // Colour ramps: a table of shades per base colour, and each splat's
+    // ramp number written into the splat records. Redone when the choice
+    // of ramps or the scene's colours change.
+    private var rampBuffer: MTLBuffer?
+    private var rampsFor: (colors: Int, steps: Int, scene: Int)?
+    private var rampCount = 1
+
+    /// Makes the ramp table, and every splat's ramp number, match the options.
+    private func updateRamps() {
+        let pixel = options.pixel
+        guard pixel.ramps, let splatBuffer else { return }
+        if let rampsFor, rampsFor == (pixel.rampColors, pixel.rampSteps, sceneColorsVersion) { return }
+        let bases = PaletteBuilder.fit(sceneColors, count: pixel.rampColors)
+        let table = bases.flatMap { RampBuilder.shades(of: $0, steps: pixel.rampSteps) }.map { SIMD4($0, 1) }
+        rampBuffer = table.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
+        rampCount = bases.count
+
+        // Each splat belongs to the ramp whose base colour is nearest its own.
+        // Models have few distinct colours, so the answers are remembered.
+        let labs = bases.map(OKLab.from(srgb:))
+        var known: [UInt32: UInt32] = [:]
+        func ramp(for color: UInt32) -> UInt32 {
+            let rgb = color & 0xFFFFFF
+            if let ramp = known[rgb] { return ramp }
+            let lab = OKLab.from(srgb: SIMD3(Float(rgb & 255), Float((rgb >> 8) & 255), Float(rgb >> 16)) / 255)
+            let nearest = labs.indices.min { simd_distance_squared(labs[$0], lab) < simd_distance_squared(labs[$1], lab) } ?? 0
+            known[rgb] = UInt32(nearest)
+            return UInt32(nearest)
+        }
+        let total = models.reduce(0) { $0 + $1.count }
+        let splats = splatBuffer.contents().bindMemory(to: GPUSplat.self, capacity: total)
+        for index in 0..<total { splats[index].scale.w = Float16(Float(ramp(for: splats[index].color))) }
+        // Mesh-bound splats are rebuilt from their own records, which carry the number too.
+        for index in skinned.indices {
+            let count = models[skinned[index].model].count
+            let bound = skinned[index].bound.contents().bindMemory(to: BoundSplat.self, capacity: count)
+            for splat in 0..<count { bound[splat].ramp = ramp(for: bound[splat].color) }
+            skinned[index].stale = true
+        }
+        rampsFor = (pixel.rampColors, pixel.rampSteps, sceneColorsVersion)
+        sceneVersion += 1
     }
 
     /// The colours of the palette in use, dark to light; empty with none.
@@ -674,7 +718,9 @@ final class Renderer {
                         depthNear: nearest,
                         depthFar: nearest + depthRange,
                         instanceCount: UInt32(instances.count),
-                        keyMax: UInt32((1 << options.depthBits) - 1))
+                        keyMax: UInt32((1 << options.depthBits) - 1),
+                        rampCount: UInt32(rampCount),
+                        rampSteps: UInt32(options.pixel.rampSteps))
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -707,6 +753,7 @@ final class Renderer {
         let size = SIMD2(Float(target.width), Float(target.height))
         guard let commands = queue.makeCommandBuffer(),
               let encoder = commands.makeComputeCommandEncoder() else { return nil }
+        updateRamps()
         var uniforms = uniforms(camera: camera, size: size, focal: focal)
         // The tile lists only change with the camera, the target size, the
         // options or the scene. Command buffers run in the order they are
@@ -871,6 +918,7 @@ final class Renderer {
         encoder.setBuffer(surfaceBuffer, offset: 0, index: 7)
         encoder.setBuffer(instanceBuffer, offset: 0, index: 8)
         encoder.setBuffer(occlusionBuffer ?? rangeBuffer, offset: 0, index: 9)
+        encoder.setBuffer(rampBuffer ?? rangeBuffer, offset: 0, index: 10)
         encoder.dispatchThreadgroups(
             MTLSize(width: (looked + RadixSorter.group - 1) / RadixSorter.group, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: RadixSorter.group, height: 1, depth: 1))
@@ -1044,6 +1092,7 @@ final class Renderer {
         guard let splatBuffer, let projectedBuffer, let boxBuffer, let visibleState, let entryState, count > 0,
               let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else { return nil }
         let size = SIMD2(Float(width), Float(height))
+        updateRamps()
         var uniforms = uniforms(camera: camera, size: size)
         let view = camera.viewMatrix
         encodePoses(encoder)

@@ -27,7 +27,7 @@ struct Splat {
     packed_float3 position;
     uint color;              // rgba, 8 bits each, r lowest; rgb in display space, a = opacity
     packed_short4 rotation;  // quaternion x, y, z, w, each scaled by 32767
-    packed_half4 scale;      // extent along each axis; w unused
+    packed_half4 scale;      // extent along each axis; w: the number of the splat's colour ramp
 };
 
 // The rotation matrix of a splat's quaternion: its columns are the axes.
@@ -87,7 +87,8 @@ struct Uniforms {
     float pad;
     float4x4 reproject;       // and the matrix from this frame's view space to its view space
     float2 shift;             // pixels by which every projected point is moved: see the art grid
-    float2 pad2;
+    uint rampCount;           // colour ramps, and
+    uint rampSteps;           // the shades in each, dark to light
 };
 
 // One placement of a model. Must match `GPUInstance` in Scene.swift.
@@ -117,6 +118,7 @@ struct Instance {
 #define FLAG_HARD 64u          // splats are flat discs with a crisp rim, not soft blobs
 #define FLAG_OWNER 128u        // one splat owns each pixel; there is no blending
 #define FLAG_SQUARE 256u       // splats are rectangles along their own axes, not ellipses
+#define FLAG_RAMPS 512u        // a splat's colour is a shade of its ramp, not its own
 
 #define OCCLUSION_BLOCK 16u    // pixels along a block's edge; must match Renderer.occlusionBlock
 
@@ -236,7 +238,7 @@ struct BoundSplat {
     float u, v;            // position in the triangle: v1 + u (v2 - v1) + v (v3 - v1)
     float cuu, cuv, cvv;   // covariance in (u, v) coordinates
     uint color;            // rgba, 8 bits each, r lowest
-    uint pad;
+    uint ramp;             // the number of its colour ramp
 };
 
 // Per vertex: the weighted sum of where each of its bones would carry it.
@@ -286,7 +288,7 @@ kernel void rebuildSplats(uint id [[thread_position_in_grid]],
     s.position = origin + b.u * e1 + b.v * e2;
     s.color = b.color;
     s.rotation = packRotation(float3x3(a1, a2, normal));     // the third axis, of no extent, is the normal
-    s.scale = half4(float4(min(sqrt(lambda), 65000.0), 0, 0));
+    s.scale = half4(float4(min(sqrt(lambda), 65000.0), 0, float(b.ramp)));
     splats[id] = s;
 }
 
@@ -296,7 +298,7 @@ kernel void rebuildSplats(uint id [[thread_position_in_grid]],
 // pixels (y down, clamped to the viewport: x0, y0, x1, y1). Returns false if
 // the splat cannot contribute to the image.
 static inline bool projectSplat(const Splat s, const device Instance &instance, constant Uniforms &u,
-                                const device uint *occlusion,
+                                const device uint *occlusion, const device float4 *ramps,
                                 thread Projected &out, thread ushort4 &box, thread Surface &surface,
                                 thread float &viewDepth) {
     float3 position = float3(s.position);
@@ -421,7 +423,32 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     if (dot(normal, v) > 0.0) normal = -normal;
     surface.normal = packNormal(normal);
     float3 rgb = authored.rgb;
-    if (u.flags & FLAG_LIT) rgb *= u.light.w + (1.0 - u.light.w) * 1.4 * max(dot(normal, u.light.xyz), 0.0);
+    if (u.flags & FLAG_RAMPS) {
+        // The colour is one of the shades of the splat's ramp. Lit, the
+        // light picks the shade: the more a surface faces it, the further
+        // up the ramp, in as many flat bands as the ramp has shades. Unlit,
+        // it is the shade nearest to the splat's own colour.
+        const device float4 *ramp = ramps + min(uint(float(half4(s.scale).w)), u.rampCount - 1) * u.rampSteps;
+        uint shade = 0;
+        if (u.flags & FLAG_LIT) {
+            // Squared, so that the bands are spread evenly over a rounded
+            // form instead of crowding its shadow side.
+            float facing = 0.5 + 0.5 * dot(normal, u.light.xyz);
+            shade = min(uint(facing * facing * float(u.rampSteps)), u.rampSteps - 1);
+        } else {
+            float nearest = INFINITY;
+            for (uint i = 0; i < u.rampSteps; i++) {
+                float3 off = ramp[i].rgb - rgb;
+                if (dot(off, off) < nearest) {
+                    nearest = dot(off, off);
+                    shade = i;
+                }
+            }
+        }
+        rgb = ramp[shade].rgb;
+    } else if (u.flags & FLAG_LIT) {
+        rgb *= u.light.w + (1.0 - u.light.w) * 1.4 * max(dot(normal, u.light.xyz), 0.0);
+    }
 
     // Its plane for depth holds the points where rays near the centre's meet
     // the Gaussian at its densest: the plane through the centre with normal
@@ -510,7 +537,8 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
                        device ushort4 *boxes [[buffer(6)]],
                        device Surface *surfaces [[buffer(7)]],
                        const device Instance *instances [[buffer(8)]],
-                       const device uint *occlusion [[buffer(9)]]) {
+                       const device uint *occlusion [[buffer(9)]],
+                       const device float4 *ramps [[buffer(10)]]) {
     threadgroup atomic_uint sums[TILE_LEVELS];
     if (local < TILE_LEVELS) atomic_store_explicit(&sums[local], 0, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -529,7 +557,7 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
         }
         const device Instance &instance = instances[low];
         Splat s = splats[instance.splat + (id - instance.first)];
-        if (projectSplat(s, instance, u, occlusion, p, box, surface, depth)) {
+        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth)) {
             uint slot = atomic_fetch_add_explicit(visible, 1, memory_order_relaxed);
             keys[slot] = uint(clamp((depth - u.depthNear) * u.keyScale, 0.0f, float(u.keyMax)));
             projected[slot] = p;

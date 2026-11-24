@@ -8,7 +8,7 @@ struct GPUSplat {
     var position: (Float, Float, Float)
     var color: UInt32               // rgba, 8 bits each, r lowest; rgb in display space, a = opacity
     var rotation: SIMD4<Int16>      // quaternion x, y, z, w, each scaled by 32767
-    var scale: SIMD4<Float16>       // standard deviation along each axis; w unused
+    var scale: SIMD4<Float16>       // standard deviation along each axis; w: the number of its colour ramp
 
     static let empty = GPUSplat(position: (0, 0, 0), color: 0, rotation: SIMD4(0, 0, 0, 32767), scale: .zero)
 

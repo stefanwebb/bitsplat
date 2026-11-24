@@ -19,6 +19,14 @@ struct PixelArtOptions: Equatable {
     /// Draw each splat as a rectangle along its own axes instead of an
     /// ellipse; a round splat becomes a square that is square to the screen.
     var squareSplats = false
+    /// Colour ramps: the model's colours are reduced to `rampColors` base
+    /// colours, each with `rampSteps` shades from dark to light, and every
+    /// splat is drawn in a shade of its base colour's ramp. With lighting
+    /// on, the light picks the shade, which gives flat bands that follow
+    /// the light; with it off, the shade nearest the splat's own colour.
+    var ramps = false
+    var rampColors = 8
+    var rampSteps = 4
     /// Snap every pixel to the nearest colour of a small palette.
     var palette = Palette.none
     /// How many colours the palette drawn from the model has.
@@ -59,14 +67,15 @@ struct PixelArtOptions: Equatable {
          "E  hard edges \(hardEdges ? "on" : "off")",
          "T  winner takes all \(ownerTakesAll ? "on" : "off")",
          "Q  square splats \(squareSplats ? "on" : "off")",
+         "M  colour ramps \(ramps ? "\(rampColors) x \(rampSteps) shades" : "off")",
          "C  palette \(palette.rawValue)\(palette == .model ? ", \(paletteSize) colours" : "")",
          "D  dither \(dither > 0 ? String(format: "%.2f", dither) : "off")"]
     }
 
-    static let usage = "[--pixel-size N] [--hard-edges] [--winner-takes-all] [--square-splats] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT]"
+    static let usage = "[--pixel-size N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
-    var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll ? 128 : 0) | (squareSplats ? 256 : 0) }
+    var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
 
     static let mostColors = 64      // must match PALETTE_MAX
 
@@ -78,6 +87,13 @@ struct PixelArtOptions: Equatable {
         case "--hard-edges": hardEdges = true
         case "--winner-takes-all": ownerTakesAll = true
         case "--square-splats": squareSplats = true
+        case "--ramps": ramps = true
+        case "--ramp-colors":
+            guard let n = Int(value() ?? ""), (1...32).contains(n) else { throw LoadError("--ramp-colors expects a number from 1 to 32") }
+            rampColors = n
+        case "--ramp-steps":
+            guard let n = Int(value() ?? ""), (2...8).contains(n) else { throw LoadError("--ramp-steps expects a number from 2 to 8") }
+            rampSteps = n
         case "--palette":
             guard let choice = Palette(rawValue: value() ?? "") else {
                 throw LoadError("--palette expects one of: \(Palette.allCases.map(\.rawValue).joined(separator: ", "))")
@@ -103,6 +119,7 @@ struct PixelArtOptions: Equatable {
         case "e": hardEdges.toggle()
         case "t": ownerTakesAll.toggle()
         case "q": squareSplats.toggle()
+        case "m": ramps.toggle()
         case "c": palette = Palette.allCases[(Palette.allCases.firstIndex(of: palette)! + 1) % Palette.allCases.count]
         case "d": dither = dither > 0 ? 0 : 0.5
         default: return false
@@ -194,5 +211,21 @@ enum PaletteBuilder {
         }
         // Dark to light, so the palette reads as a ramp when listed.
         return centres.sorted { $0.x < $1.x }.map(OKLab.toSRGB)
+    }
+}
+
+enum RampBuilder {
+    /// A ramp of `steps` shades of a colour, dark to light, as display-space
+    /// rgb. The colour itself sits near the top, as the shade a surface has
+    /// in the light; lightness runs from well below it to a little above,
+    /// and the extremes lose some colourfulness, as shadows and highlights do.
+    static func shades(of color: SIMD3<Float>, steps: Int) -> [SIMD3<Float>] {
+        let lab = OKLab.from(srgb: color)
+        return (0..<steps).map { step in
+            let along = (Float(step) + 0.5) / Float(steps) - 0.78      // where the base colour sits
+            let lightness = min(max(lab.x + along * 0.6, 0.04), 0.98)
+            let chroma = 1 - 0.35 * abs(along)
+            return OKLab.toSRGB(SIMD3(lightness, lab.y * chroma, lab.z * chroma))
+        }
     }
 }

@@ -34,7 +34,7 @@ struct BoundSplat {
     var cuv: Float
     var cvv: Float
     var color: UInt32       // rgba, 8 bits each, r lowest
-    var pad: UInt32 = 0
+    var ramp: UInt32 = 0    // the number of its colour ramp; the renderer fills this in
 }
 
 /// Must match `SkinVertex` in Shaders.metal.
