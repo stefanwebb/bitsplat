@@ -23,8 +23,8 @@ final class RadixSorter {
 
     /// Working memory for sorting up to `capacity` elements.
     struct Scratch {
-        let table: MTLBuffer    // per group and digit: counts, then offsets
-        let supers: MTLBuffer   // per run and digit: totals, then offsets
+        let table: MTLBuffer    // per group, a count per digit, then offsets
+        let supers: MTLBuffer   // per run, a total per digit, then offsets
         let totals: MTLBuffer   // per digit: totals, then offsets
     }
 

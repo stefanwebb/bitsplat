@@ -434,7 +434,9 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
 
 static inline uint sortDigit(uint key, uint shift) { return (key >> shift) & (SORT_RADIX - 1); }
 
-// table[digit * groupCount + group] = occurrences of the digit in the group.
+// table[group * SORT_RADIX + digit] = occurrences of the digit in the group.
+// Keeping a group's counts together means the threads of a group read and
+// write one small block of memory.
 kernel void sortHistogram(uint group [[threadgroup_position_in_grid]],
                           uint local [[thread_index_in_threadgroup]],
                           const device uint *keys [[buffer(0)]],
@@ -451,7 +453,7 @@ kernel void sortHistogram(uint group [[threadgroup_position_in_grid]],
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    table[local * state.groupCount + group] = atomic_load_explicit(&counts[local], memory_order_relaxed);
+    table[group * SORT_RADIX + local] = atomic_load_explicit(&counts[local], memory_order_relaxed);
 }
 
 // One thread per (run of SORT_SUPER groups, digit): replaces each count with
@@ -461,15 +463,14 @@ kernel void sortBlockOffsets(uint2 id [[thread_position_in_grid]],
                              device uint *superTable [[buffer(1)]],
                              const device CountState &state [[buffer(2)]]) {
     uint run = id.x, digit = id.y;
-    device uint *column = table + digit * state.groupCount;
     uint end = min((run + 1) * SORT_SUPER, state.groupCount);
     uint sum = 0;
     for (uint group = run * SORT_SUPER; group < end; group++) {
-        uint n = column[group];
-        column[group] = sum;
+        uint n = table[group * SORT_RADIX + digit];
+        table[group * SORT_RADIX + digit] = sum;
         sum += n;
     }
-    superTable[digit * state.superCount + run] = sum;
+    superTable[run * SORT_RADIX + digit] = sum;
 }
 
 // One thread per digit: replaces each run total with the occurrences in
@@ -479,11 +480,10 @@ kernel void sortSuperOffsets(uint digit [[thread_position_in_grid]],
                              device uint *totals [[buffer(1)]],
                              const device CountState &state [[buffer(2)]]) {
     if (digit >= SORT_RADIX) return;
-    device uint *row = superTable + digit * state.superCount;
     uint sum = 0;
     for (uint run = 0; run < state.superCount; run++) {
-        uint n = row[run];
-        row[run] = sum;
+        uint n = superTable[run * SORT_RADIX + digit];
+        superTable[run * SORT_RADIX + digit] = sum;
         sum += n;
     }
     totals[digit] = sum;
@@ -535,8 +535,8 @@ kernel void sortScatter(uint group [[threadgroup_position_in_grid]],
         rank += popcount(atomic_load_explicit(&masks[digit * SORT_WORDS + w], memory_order_relaxed));
     }
     uint slot = totals[digit]
-              + superTable[digit * state.superCount + group / SORT_SUPER]
-              + table[digit * state.groupCount + group]
+              + superTable[(group / SORT_SUPER) * SORT_RADIX + digit]
+              + table[group * SORT_RADIX + digit]
               + rank;
     keysOut[slot] = key;
     valuesOut[slot] = valuesIn[i];
