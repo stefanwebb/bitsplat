@@ -16,7 +16,7 @@ struct Uniforms {
     var entryCapacity: UInt32
     var flags: UInt32
     var filterVariance: Float
-    var pad0: Float = 0
+    var maxCut: Float
     var pad1: Float = 0
 }
 
@@ -42,7 +42,7 @@ struct SplitRound {
 struct ProjectedSplat {
     var centre: SIMD2<Float>
     var conic: (Float, Float, Float)    // xx, xy, yy
-    var pad: Float
+    var cut: Float                      // r^2 at which the footprint ends
     var color: SIMD4<Float16>
 }
 
@@ -227,7 +227,8 @@ final class Renderer {
                         minTileSize: UInt32(Renderer.minTileSize(for: size)),
                         entryCapacity: UInt32(entryCapacity),
                         flags: options.flags,
-                        filterVariance: options.filterVariance)
+                        filterVariance: options.filterVariance,
+                        maxCut: options.cutoff)
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -445,7 +446,7 @@ final class Renderer {
         func wellInside(_ centre: SIMD2<Float>) -> Bool { simd_reduce_max(simd_abs(centre) / half) < 0.999 }
         func reach(_ p: ProjectedSplat) -> SIMD2<Float> {
             let det = p.conic.0 * p.conic.2 - p.conic.1 * p.conic.1
-            return 2 * (SIMD2(p.conic.2, p.conic.0) / det).squareRoot()
+            return (p.cut * SIMD2(p.conic.2, p.conic.0) / det).squareRoot()
         }
 
         // --- Culling and depth sort ---
@@ -512,8 +513,8 @@ final class Renderer {
                     expectedLength[y * side + x] += 1
                     if exact {
                         let nearest = nearestR2(p, tileX: x, tileY: y)
-                        if nearest < 3.99 { certain[slot] += 1 }
-                        if nearest < 4.01 { possible[slot] += 1 }
+                        if nearest < p.cut * 0.9975 { certain[slot] += 1 }
+                        if nearest < p.cut * 1.0025 { possible[slot] += 1 }
                     }
                 }
             }

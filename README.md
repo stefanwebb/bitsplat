@@ -40,6 +40,8 @@ Features can be switched on and off. On the command line they work with `--snaps
 | `--no-compensation` | `1` | on | Opacity compensation: every footprint is widened by a small low-pass filter so sub-pixel splats are still sampled, and its opacity is scaled down to match, so distant models do not get brighter and fatter (the 2D filter of Mip-Splatting). |
 | `--filter V` | `[` `]` | 0.3 | Variance of that filter in square pixels. 0.1 is crisper, 0.3 steadier in motion. |
 | `--no-tile-test` | `2` | on | Exact tile test: a splat is listed only in tiles its ellipse reaches, not every tile its bounding box touches. Same image, shorter lists. The GPU applies it only when splats average 8 or more tile entries, below which it costs more than it saves. |
+| `--no-opacity-cutoff` | `3` | on | Opacity-aware cut-off: a faint splat's footprint ends where its alpha falls below 1/255, the least an 8-bit image can show, so it covers fewer pixels and tiles. Splats fainter than 1/255 everywhere are culled. |
+| `--cutoff R2` | `-` `=` | 4 | The r² at which every footprint ends at the latest. 4 cuts an opaque splat where its alpha is still 4.7/255; 5.54 cuts it at 1/255, for softer edges at 38% more area. |
 
 ## Formats
 

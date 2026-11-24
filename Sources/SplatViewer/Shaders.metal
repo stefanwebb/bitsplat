@@ -37,20 +37,21 @@ struct Uniforms {
     uint entryCapacity;   // most (tile, splat) entries the buffers can hold
     uint flags;           // FLAG_ bits: features that are switched on
     float filterVariance; // low-pass filter added to every footprint, in square pixels
-    float pad0;
+    float maxCut;         // footprints are drawn out to r^2 = maxCut at most
     float pad1;
 };
 
 // Must match `RenderOptions.flags` in RenderOptions.swift.
 #define FLAG_COMPENSATE 1u     // scale opacity so the low-pass filter conserves a splat's light
 #define FLAG_TILE_TEST 2u      // list a splat only in tiles its ellipse reaches, not its whole bounding box
+#define FLAG_OPACITY_CUT 4u    // end a faint splat's footprint where it stops being visible
 
 // A visible splat's footprint on screen, computed once per camera move.
 // Must match `ProjectedSplat` in Renderer.swift.
 struct Projected {
     float2 centre;     // pixels relative to the viewport centre, y up
-    packed_float3 conic;   // xx, xy, yy of the form giving r^2 = d^T Q d; the splat ends at r = 2
-    float pad;
+    packed_float3 conic;   // xx, xy, yy of the form giving r^2 = d^T Q d
+    float cut;             // the footprint ends where r^2 exceeds this
     half4 color;       // rgb (display space), a = opacity
 };
 
@@ -152,10 +153,15 @@ static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Proj
     float major = min(sqrt(2.0 * lambda1), 2048.0);
     float minor = min(sqrt(2.0 * lambda2), 2048.0);
 
-    // The splat is drawn out to r = 2; drop it if the bounding box of that
-    // ellipse misses the viewport.
+    // The footprint is drawn out to r^2 = cut. A faint splat falls below
+    // 1/255, the least an 8-bit image can show, sooner than that: where
+    // opacity * exp(-r^2) = 1/255. Drop the splat if it is invisible
+    // everywhere, or if the bounding box of its ellipse misses the viewport.
+    float cut = u.maxCut;
+    if (u.flags & FLAG_OPACITY_CUT) cut = min(cut, log(255.0 * opacity));
+    if (cut <= 0.0) return false;
     float2 m1 = major * axis1, m2 = minor * axis2;
-    float2 reach = 2.0 * sqrt(m1 * m1 + m2 * m2);
+    float2 reach = sqrt(cut * (m1 * m1 + m2 * m2));
     if (any(abs(centre) - reach > u.viewport * 0.5)) return false;
 
     float2 q1 = axis1 / major, q2 = axis2 / minor;
@@ -163,6 +169,7 @@ static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Proj
     out.conic = float3(q1.x * q1.x + q2.x * q2.x,
                        q1.x * q1.y + q2.x * q2.y,
                        q1.y * q1.y + q2.y * q2.y);
+    out.cut = cut;
     out.color = half4(float4(s.color.rgb, opacity));
     float2 pixel = float2(centre.x + 0.5 * u.viewport.x, 0.5 * u.viewport.y - centre.y);
     float2 last = u.viewport - 1.0;
@@ -371,7 +378,7 @@ static inline bool reachesTile(const Projected p, uint2 tile, uint size, float2 
     float2 first = float2(tile * size), last = min(float2((tile + 1) * size), viewport) - 1.0;
     float2 lo = float2(first.x + 0.5 - 0.5 * viewport.x, 0.5 * viewport.y - last.y - 0.5) - p.centre;
     float2 hi = float2(last.x + 0.5 - 0.5 * viewport.x, 0.5 * viewport.y - first.y - 0.5) - p.centre;
-    return nearestR2(p, lo, hi) <= 4.0005;      // the rasteriser draws out to r^2 = 4
+    return nearestR2(p, lo, hi) <= p.cut * 1.0001;
 }
 
 // Per visible splat: its entry, the value the depth sort carries.
@@ -567,7 +574,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         Projected p = projected[entrySlots[i]];
         float2 d = point - p.centre;
         float r2 = footprintR2(p, d);
-        if (r2 > 4.0) continue;
+        if (r2 > p.cut) continue;
         float alpha = float(p.color.a) * exp(-r2);
         color += remaining * alpha * float3(p.color.rgb);
         remaining *= 1.0 - alpha;

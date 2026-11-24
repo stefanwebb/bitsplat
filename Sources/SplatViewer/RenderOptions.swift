@@ -13,17 +13,26 @@ struct RenderOptions: Equatable {
     /// of every tile its bounding box touches. The image is the same. The
     /// GPU applies it only when splats span enough tiles for it to pay.
     var exactTileTest = true
+    /// End a faint splat's footprint where its alpha falls below 1/255,
+    /// instead of at the fixed `cutoff`.
+    var opacityCutoff = true
+    /// The r² at which every footprint ends at the latest. At 4 an opaque
+    /// splat is cut where its alpha is still 4.7/255; 5.54 cuts it at 1/255,
+    /// for softer edges and 38% more area.
+    var cutoff: Float = 4
 
     /// Bit flags as the shaders read them. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 {
-        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0)
+        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (opacityCutoff ? 4 : 0)
     }
 
     /// One line per option, for the viewer's overlay.
     var summary: [String] {
         ["1  opacity compensation \(compensateOpacity ? "on" : "off")",
          "[ ]  filter \(String(format: "%.2f", filterVariance)) px²",
-         "2  exact tile test \(exactTileTest ? "on" : "off")"]
+         "2  exact tile test \(exactTileTest ? "on" : "off")",
+         "3  opacity-aware cut-off \(opacityCutoff ? "on" : "off")",
+         "- =  cut-off r² \(String(format: "%.2f", cutoff))"]
     }
 
     /// Handles a command-line flag. Returns false if it is not a render option.
@@ -31,6 +40,12 @@ struct RenderOptions: Equatable {
         switch flag {
         case "--no-compensation": compensateOpacity = false
         case "--no-tile-test": exactTileTest = false
+        case "--no-opacity-cutoff": opacityCutoff = false
+        case "--cutoff":
+            guard let v = Float(value() ?? ""), (1...9).contains(v) else {
+                throw LoadError("--cutoff expects an r² between 1 and 9")
+            }
+            cutoff = v
         case "--filter":
             guard let v = Float(value() ?? ""), (0.05...2).contains(v) else {
                 throw LoadError("--filter expects a variance between 0.05 and 2 square pixels")
@@ -41,13 +56,16 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test]"
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2]"
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
         switch key {
         case "1": compensateOpacity.toggle()
         case "2": exactTileTest.toggle()
+        case "3": opacityCutoff.toggle()
+        case "-": cutoff = cutoff > 4.5 ? 4 : cutoff
+        case "=": cutoff = cutoff < 4.5 ? 5.54 : cutoff
         case "[": filterVariance = max(0.1, filterVariance - 0.1)
         case "]": filterVariance = min(1.0, filterVariance + 0.1)
         default: return false
