@@ -1,19 +1,17 @@
 import Metal
 
 /// Must match `CountState` in Shaders.metal: an element count that lives on
-/// the GPU, plus the dispatch and draw arguments derived from it.
+/// the GPU, plus the dispatch arguments derived from it.
 struct CountState {
     var count: UInt32 = 0
     var groupCount: UInt32 = 0
     var superCount: UInt32 = 0
-    var pad0: UInt32 = 0
+    var wanted: UInt32 = 0
     var groupDispatch: (UInt32, UInt32, UInt32, UInt32) = (0, 0, 0, 0)
     var superDispatch: (UInt32, UInt32, UInt32, UInt32) = (0, 0, 0, 0)
-    var drawArguments: (UInt32, UInt32, UInt32, UInt32) = (0, 0, 0, 0)
 
     static let groupDispatchOffset = 16
     static let superDispatchOffset = 32
-    static let drawArgumentsOffset = 48
 }
 
 /// A stable GPU radix sort of (key, value) pairs whose count is only known on

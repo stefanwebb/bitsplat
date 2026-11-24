@@ -8,7 +8,7 @@ final class ViewerView: MTKView, MTKViewDelegate {
     private var camera = Camera()
     private var bounds3D: (center: SIMD3<Float>, radius: Float) = (.zero, 1)
 
-    // Frame rate and splat count readout; the rate is refreshed twice a second.
+    // Frame rate and splat count readout, refreshed twice a second.
     private let statsLabel = OverlayLabel(labelWithString: "")
     private var fps: Double?
     private var splatCount = 0
@@ -19,7 +19,7 @@ final class ViewerView: MTKView, MTKViewDelegate {
         self.renderer = renderer
         super.init(frame: NSRect(x: 0, y: 0, width: 960, height: 720), device: renderer.device)
         colorPixelFormat = Renderer.colorFormat
-        clearColor = Renderer.background
+        framebufferOnly = false            // the compute rasteriser writes straight into the drawable
         preferredFramesPerSecond = NSScreen.main?.maximumFramesPerSecond ?? 60
         delegate = self
 
@@ -39,7 +39,8 @@ final class ViewerView: MTKView, MTKViewDelegate {
 
     private func updateStats() {
         let rate = fps.map { String(format: "%.0f fps", $0) } ?? "– fps"
-        statsLabel.stringValue = "\(rate)\n\(splatCount.formatted()) splats"
+        let visible = renderer.statistics.visible
+        statsLabel.stringValue = "\(rate)\n\(splatCount.formatted()) splats\n\(visible.formatted()) on screen"
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -79,9 +80,8 @@ final class ViewerView: MTKView, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
-        guard let pass = currentRenderPassDescriptor, let drawable = currentDrawable else { return }
-        let size = SIMD2(Float(drawableSize.width), Float(drawableSize.height))
-        guard let commands = renderer.draw(camera: camera, pass: pass, size: size) else { return }
+        guard let drawable = currentDrawable,
+              let commands = renderer.draw(camera: camera, target: drawable.texture) else { return }
         commands.present(drawable)
         commands.commit()
 

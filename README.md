@@ -1,7 +1,7 @@
 # Splat Viewer
 
 A minimal Gaussian splat renderer for macOS, written in Swift directly against Metal.
-It loads a `.ply`, `.splat` or `.spz` model and draws it as one instanced quad per splat with a vertex and a fragment shader.
+It loads a `.ply`, `.splat` or `.spz` model and renders it with a tile-based compute rasteriser. (The earlier instanced-quad renderer is at the `simple-renderer` tag and in the commits before the tile renderer.)
 
 ## Run
 
@@ -21,13 +21,13 @@ With no argument the app opens a file picker. You can also drop a file on the wi
 | `R` | Reset the view |
 | `F` | Flip the model (for files that load upside down) |
 
-The frame rate and the number of splats in the model are shown in the top-left corner. The view redraws every display refresh, so the figure tops out at the display's refresh rate.
+The frame rate, the number of splats in the model and how many of them reach the screen are shown in the top-left corner. The view redraws every display refresh, so the figure tops out at the display's refresh rate.
 
 Render a PNG without opening a window:
 
 ```sh
 swift run -c release SplatViewer Samples/toadstool.spz --snapshot out.png --size 960x720
-swift run -c release SplatViewer Samples/toadstool.ply --verify-sort   # check the GPU cull and depth sort
+swift run -c release SplatViewer Samples/toadstool.ply --verify-sort   # check the GPU culling, depth sort and tile lists
 swift run -c release SplatViewer Samples/toadstool.ply --benchmark     # GPU frame times at several zoom levels
 ```
 
@@ -62,7 +62,8 @@ swift run -c release SplatViewer Models/pixel-dino-splats/trex-moss.ply
 ## How it works
 
 - `Loaders/` decode each format into `SplatCloud`, which stores a position, a 3D covariance and a colour per splat (`SplatCloud.swift`). Models are converted to +y up on load.
-- `Renderer.swift` uploads the splats once. When the camera moves, compute passes project every splat to its screen-space ellipse, keep the ones that reach the screen, and sort them back to front (a radix sort on 24-bit view depth, one GPU thread per splat). It then draws a 4-vertex triangle strip instanced once per visible splat, with the instance count supplied by the GPU.
-- `GPUSort.swift` wraps the radix sort so it can run on a count that only the GPU knows.
-- `Shaders.metal` holds the compute kernels (projection and culling, the radix sort) and the draw shaders. Projection turns each 3D covariance into a screen-space ellipse; the vertex shader places the quad corners and the fragment shader evaluates the Gaussian falloff, blended with premultiplied alpha. The shader is compiled at build time into `default.metallib`.
-- `ViewerView.swift` is the `MTKView` with the orbit camera and input; it redraws only when something changes.
+- `Renderer.swift` uploads the splats once and renders with compute kernels only; nothing goes through the hardware rasteriser. When the camera moves, it projects every splat to its screen-space ellipse, keeps the ones that reach the screen, sorts them nearest first (a radix sort on 24-bit view depth), and bins them into screen tiles. Every frame, each pixel blends the splats in its tile front to back and stops as soon as it is opaque.
+- The tile size is chosen on the GPU each time the camera moves: the smallest of 4, 8, 16 ... pixels whose tile lists fit the buffers. If even the largest does not fit, the farthest splats are dropped.
+- `GPUSort.swift` wraps the radix sort so it can run on a count that only the GPU knows. It sorts the visible splats by depth and the tile entries by tile.
+- `Shaders.metal` holds all the kernels, in the order they run. It is compiled at build time into `default.metallib`.
+- `ViewerView.swift` is the `MTKView` with the orbit camera and input; it redraws every display refresh.

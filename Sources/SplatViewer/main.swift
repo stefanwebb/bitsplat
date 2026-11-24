@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 // Usage:
 //   SplatViewer [model.ply|.splat|.spz]
 //   SplatViewer model.ply --snapshot out.png [--size 960x720] [--zoom 0.25]   (headless render)
-//   SplatViewer model.ply --verify-sort                         (check the GPU cull and depth sort)
+//   SplatViewer model.ply --verify-sort                         (check the GPU culling, depth sort and tile lists)
 //   SplatViewer model.ply --benchmark [--size 1920x1440]        (GPU frame times at several zoom levels)
 
 func fail(_ message: String) -> Never {
@@ -57,19 +57,21 @@ if verifySort {
         try renderer.setCloud(cloud)
         var camera = Camera()
         camera.frame(center: cloud.bounds.center, radius: cloud.bounds.radius)
-        var fewest = Int.max, most = 0
-        let size = SIMD2(Float(snapshotSize.width), Float(snapshotSize.height))
+        var fewest = Int.max, most = 0, mostEntries = 0
         for step in 0..<12 {                // viewpoints around the model, moving closer
             camera.yaw = Float(step) * 0.8
             camera.pitch = Float(step % 3 - 1) * 0.6
             if step >= 4 { camera.distance *= 0.6 }
-            guard let result = renderer.verifySort(camera: camera, size: size) else { fail("the sort did not run") }
-            guard result.sorted else { fail("visible splats are wrong or out of depth order (viewpoint \(step))") }
+            guard let result = renderer.verify(camera: camera, width: snapshotSize.width, height: snapshotSize.height) else {
+                fail("the check did not run")
+            }
+            if let failure = result.failure { fail("viewpoint \(step): \(failure)") }
             fewest = min(fewest, result.visible)
             most = max(most, result.visible)
+            mostEntries = max(mostEntries, result.entries)
         }
-        print(String(format: "%@: %d splats, %d-%d visible, culled and sorted correctly",
-                     (modelPath as NSString).lastPathComponent, cloud.count, fewest, most))
+        print("\((modelPath as NSString).lastPathComponent): \(cloud.count) splats, \(fewest)-\(most) visible, "
+              + "up to \(mostEntries) tile entries; culling, depth order and tile lists are correct")
         exit(0)
     } catch {
         fail(error.localizedDescription)
@@ -86,7 +88,7 @@ if benchmark {
         let (width, height) = snapshotSize
         func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] * 1000 }
         print("\((modelPath as NSString).lastPathComponent): \(cloud.count) splats at \(width)x\(height), median GPU ms per frame")
-        print("  zoom   moving (sort + draw)   still (draw only)")
+        print("  zoom   moving (all passes)    still (raster only)   visible  tile  tile entries")
         var total = 0.0
         for zoom: Float in [1, 0.5, 0.25, 0.1] {
             var camera = Camera()
@@ -103,7 +105,10 @@ if benchmark {
                 still.append(time)
             }
             total += median(moving)
-            print(String(format: "  %4.2fx  %8.2f               %8.2f", zoom, median(moving), median(still)))
+            let stats = renderer.statistics
+            print(String(format: "  %4.2fx  %8.2f               %8.2f        %9d  %4d  %10d%@", zoom, median(moving), median(still),
+                         stats.visible, stats.tileSize, stats.entriesWanted,
+                         stats.entriesWanted > stats.entriesKept ? "  (only \(stats.entriesKept) fit: far splats dropped)" : ""))
         }
         print(String(format: "  total moving: %.2f ms", total))
         exit(0)
