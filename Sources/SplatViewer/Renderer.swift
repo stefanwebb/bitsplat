@@ -239,7 +239,8 @@ final class Renderer {
     // scene's anchor was then, and which palette it was for.
     private var paletteHistory: (turn: Int, anchor: SIMD2<Int32>, palette: PixelArtOptions.Palette, size: Int, colors: Int)?
     private var paletteMatch: (chromaWeight: Float, lightnessScale: Float, lightnessOffset: Float) = (1, 1, 0)
-    private var paletteFor: (palette: PixelArtOptions.Palette, size: Int, colors: Int)?
+    private var paletteFor: (palette: PixelArtOptions.Palette, size: Int, colors: Int, shading: [Float])?
+    private var rampShades: [SIMD3<Float>] = []         // every shade of every ramp in use
     private var sceneColors: [SIMD3<Float>] = []        // a sample of the models' own colours
     private var sceneColorsVersion = 0
 
@@ -262,7 +263,8 @@ final class Renderer {
         guard pixel.ramps, let splatBuffer else { return }
         if let rampsFor, rampsFor == (pixel.rampColors, pixel.rampSteps, pixel.hueShift, sceneColorsVersion) { return }
         let bases = PaletteBuilder.fit(sceneColors, count: pixel.rampColors)
-        let table = bases.flatMap { RampBuilder.shades(of: $0, steps: pixel.rampSteps, hueShift: pixel.hueShift) }.map { SIMD4($0, 1) }
+        rampShades = bases.flatMap { RampBuilder.shades(of: $0, steps: pixel.rampSteps, hueShift: pixel.hueShift) }
+        let table = rampShades.map { SIMD4($0, 1) }
         rampBuffer = table.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
         rampCount = bases.count
 
@@ -298,14 +300,30 @@ final class Renderer {
     /// Makes the palette buffer match the options.
     private func updatePalette() {
         let pixel = options.pixel
-        if let paletteFor, paletteFor == (pixel.palette, pixel.paletteSize, sceneColorsVersion) { return }
-        paletteFor = (pixel.palette, pixel.paletteSize, sceneColorsVersion)
+        // What shading does to the colours decides what the model palette
+        // must hold, so it is part of what the palette was built for.
+        let shading: [Float] = pixel.ramps ? [1, Float(pixel.rampColors), Float(pixel.rampSteps), pixel.hueShift, options.lit ? 1 : 0]
+                                           : [0, options.lit ? 1 : 0]
+        if let paletteFor, paletteFor == (pixel.palette, pixel.paletteSize, sceneColorsVersion, shading) { return }
+        paletteFor = (pixel.palette, pixel.paletteSize, sceneColorsVersion, shading)
         switch pixel.palette {
         case .none: paletteColors = []
         case .model:
             // The background is given an entry of its own, so that it stays as it is.
             let background = SIMD3(Renderer.background.x, Renderer.background.y, Renderer.background.z)
-            paletteColors = [background] + PaletteBuilder.fit(sceneColors, count: pixel.paletteSize - 1)
+            // Fit the palette to the colours that will be drawn, not only the
+            // ones the model was authored with: lighting darkens and
+            // brightens them, and a palette without those shades would send
+            // a shadowed pink, say, to the nearest dark colour it does have.
+            var drawn = sceneColors
+            if pixel.ramps {
+                drawn = rampShades
+            } else if options.lit {
+                // From full shadow to full light, as the cull pass shades.
+                let levels: [Float] = [Renderer.ambient, 0.65, 1, Renderer.ambient + (1 - Renderer.ambient) * 1.4]
+                drawn = sceneColors.flatMap { color in levels.map { simd_min(color * $0, SIMD3(repeating: 1)) } }
+            }
+            paletteColors = [background] + PaletteBuilder.fit(drawn, count: pixel.paletteSize - 1)
         default: paletteColors = PaletteBuilder.colors(hex: pixel.palette.hex ?? [])
         }
         paletteCount = paletteColors.count
