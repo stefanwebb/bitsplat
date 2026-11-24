@@ -2,10 +2,11 @@ import Foundation
 import simd
 
 /// One splat as the shaders read it. Must match `Splat` in Shaders.metal.
+/// The w components of the first three fields hold the splat's normal.
 struct GPUSplat {
-    var position: SIMD4<Float>
-    var covA: SIMD4<Float>     // xx, xy, xz
-    var covB: SIMD4<Float>     // yy, yz, zz
+    var position: SIMD4<Float> // xyz, w = normal.x
+    var covA: SIMD4<Float>     // xx, xy, xz, w = normal.y
+    var covB: SIMD4<Float>     // yy, yz, zz, w = normal.z
     var color: SIMD4<Float>    // rgb in display space, a = opacity
 }
 
@@ -29,10 +30,16 @@ struct SplatCloud {
         let r = simd_float3x3(q)
         let m = r * simd_float3x3(diagonal: scale)
         let sigma = m * m.transpose
+        // The normal is the thinnest axis: for a flat splat, the direction
+        // its surface faces. (Which of the two ways is not defined.)
+        let magnitude = simd_abs(scale)
+        let thinnest = magnitude.x <= magnitude.y ? (magnitude.x <= magnitude.z ? 0 : 2)
+                                                  : (magnitude.y <= magnitude.z ? 1 : 2)
+        let normal = [r.columns.0, r.columns.1, r.columns.2][thinnest]
         splats.append(GPUSplat(
-            position: SIMD4(position, 1),
-            covA: SIMD4(sigma[0][0], sigma[0][1], sigma[0][2], 0),
-            covB: SIMD4(sigma[1][1], sigma[1][2], sigma[2][2], 0),
+            position: SIMD4(position, normal.x),
+            covA: SIMD4(sigma[0][0], sigma[0][1], sigma[0][2], normal.y),
+            covB: SIMD4(sigma[1][1], sigma[1][2], sigma[2][2], normal.z),
             color: simd_clamp(color, SIMD4(repeating: 0), SIMD4(repeating: 1))))
     }
 

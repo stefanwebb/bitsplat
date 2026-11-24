@@ -13,13 +13,14 @@ using namespace metal;
 // and every frame:
 //
 //   rasterTiles     per pixel, blend its tile's splats front to back and
-//                   stop once the pixel is opaque
+//                   stop once the pixel is opaque; optionally report the
+//                   depth and normal of the surface the pixel shows
 
 // Must match `GPUSplat` in SplatCloud.swift.
 struct Splat {
-    float4 position;   // xyz, w unused
-    float4 covA;       // 3D covariance: xx, xy, xz
-    float4 covB;       // 3D covariance: yy, yz, zz
+    float4 position;   // xyz, w = normal.x
+    float4 covA;       // 3D covariance: xx, xy, xz, w = normal.y
+    float4 covB;       // 3D covariance: yy, yz, zz, w = normal.z
     float4 color;      // rgb (display space), a = opacity
 };
 
@@ -38,6 +39,12 @@ struct Uniforms {
     uint flags;           // FLAG_ bits: features that are switched on
     float filterVariance; // low-pass filter added to every footprint, in square pixels
     float maxCut;         // footprints are drawn out to r^2 = maxCut at most
+    uint show;            // SHOW_: what the image shows
+    float4 eye;           // the camera's position in the splats' own space
+    float4 light;         // xyz: direction towards the light in view space, w: ambient level
+    float depthNear;      // the model's depth range, for the depth view
+    float depthFar;
+    float pad0;
     float pad1;
 };
 
@@ -45,6 +52,31 @@ struct Uniforms {
 #define FLAG_COMPENSATE 1u     // scale opacity so the low-pass filter conserves a splat's light
 #define FLAG_TILE_TEST 2u      // list a splat only in tiles its ellipse reaches, not its whole bounding box
 #define FLAG_OPACITY_CUT 4u    // end a faint splat's footprint where it stops being visible
+#define FLAG_LIT 8u            // shade each splat by its normal
+#define FLAG_GBUFFER 16u       // write depth and normal textures as well as the image
+
+#define SHOW_COLOR 0u
+#define SHOW_DEPTH 1u
+#define SHOW_NORMALS 2u
+
+// The piece of surface a visible splat stands for: a plane through its
+// centre. Along a pixel's ray, 1 / depth is linear in the pixel position, so
+// three numbers give the exact depth anywhere on the footprint.
+// Must match `SplatSurface` in Renderer.swift.
+struct Surface {
+    packed_float3 plane;   // 1 / depth = plane.x * x + plane.y * y + plane.z, at a point (x, y) as in Projected.centre
+    uint normal;           // view-space normal facing the camera, 10 bits per axis
+};
+
+static inline uint packNormal(float3 n) {
+    uint3 q = uint3(round(saturate(n * 0.5 + 0.5) * 1023.0));
+    return q.x | q.y << 10 | q.z << 20;
+}
+
+static inline float3 unpackNormal(uint packed) {
+    float3 q = float3(packed & 1023u, (packed >> 10) & 1023u, (packed >> 20) & 1023u);
+    return normalize(q / 1023.0 * 2.0 - 1.0);
+}
 
 // A visible splat's footprint on screen, computed once per camera move.
 // Must match `ProjectedSplat` in Renderer.swift.
@@ -109,7 +141,8 @@ kernel void countPrepare(uint id [[thread_position_in_grid]],
 // Projects a splat to its screen ellipse and that ellipse's bounding box in
 // pixels (y down, clamped to the viewport: x0, y0, x1, y1). Returns false if
 // the splat cannot contribute to the image.
-static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Projected &out, thread ushort4 &box) {
+static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Projected &out, thread ushort4 &box,
+                                thread Surface &surface) {
     float3 v = (u.view * float4(s.position.xyz, 1)).xyz;
     float depth = -v.z;
     if (depth < u.near) return false;
@@ -169,8 +202,41 @@ static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Proj
     out.conic = float3(q1.x * q1.x + q2.x * q2.x,
                        q1.x * q1.y + q2.x * q2.y,
                        q1.y * q1.y + q2.y * q2.y);
+    // The surface. Its normal for shading is the splat's own, turned to face
+    // the camera.
+    float3 normal = W * float3(s.position.w, s.covA.w, s.covB.w);
+    if (dot(normal, v) > 0.0) normal = -normal;
+    surface.normal = packNormal(normal);
+    float3 rgb = s.color.rgb;
+    if (u.flags & FLAG_LIT) rgb *= u.light.w + (1.0 - u.light.w) * 1.4 * max(dot(normal, u.light.xyz), 0.0);
+
+    // Its plane for depth holds the points where rays near the centre's meet
+    // the Gaussian at its densest: the plane through the centre with normal
+    // Sigma^-1 d, d being the ray to the centre. For a flat splat that is the
+    // splat's own plane; for a round one it faces the camera. A little is
+    // added to Sigma so that perfectly flat splats can be inverted, and the
+    // adjugate stands in for the inverse since only the direction matters.
+    float3 d = s.position.xyz - u.eye.xyz;
+    float3x3 thick = sigma;
+    float pad = 1e-4 * (sigma[0][0] + sigma[1][1] + sigma[2][2]) + 1e-20;
+    thick[0][0] += pad; thick[1][1] += pad; thick[2][2] += pad;
+    float3 across = W * float3(dot(cross(thick[1], thick[2]), d),
+                               dot(cross(thick[2], thick[0]), d),
+                               dot(cross(thick[0], thick[1]), d));
+    float through = dot(across, v);                 // positive: d^T Sigma^-1 d, scaled
+    float3 plane = float3(0, 0, 1.0 / depth);
+    if (through > 0.0) {
+        float2 slope = across.xy / (u.focal * through);
+        // Seen nearly edge-on, the plane's depth runs away across the
+        // footprint; keep it within half the centre's depth either way.
+        float steep = dot(abs(slope), reach) * depth;
+        if (steep > 0.5) slope *= 0.5 / steep;
+        plane = float3(slope, 1.0 / depth - dot(slope, centre));
+    }
+    surface.plane = plane;
+
     out.cut = cut;
-    out.color = half4(float4(s.color.rgb, opacity));
+    out.color = half4(float4(rgb, opacity));
     float2 pixel = float2(centre.x + 0.5 * u.viewport.x, 0.5 * u.viewport.y - centre.y);
     float2 last = u.viewport - 1.0;
     float2 lo = clamp(pixel - reach, float2(0), last), hi = clamp(pixel + reach, float2(0), last);
@@ -232,7 +298,8 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
                        device atomic_uint *visible [[buffer(3)]],   // CountState.count
                        constant Uniforms &u [[buffer(4)]],
                        device Projected *projected [[buffer(5)]],
-                       device ushort4 *boxes [[buffer(6)]]) {
+                       device ushort4 *boxes [[buffer(6)]],
+                       device Surface *surfaces [[buffer(7)]]) {
     threadgroup atomic_uint sums[TILE_LEVELS];
     if (local < TILE_LEVELS) atomic_store_explicit(&sums[local], 0, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -240,14 +307,16 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
     uint id = group * SORT_GROUP + local;
     Projected p;
     ushort4 box;
+    Surface surface;
     if (id < u.count) {
         Splat s = splats[id];
-        if (projectSplat(s, u, p, box)) {
+        if (projectSplat(s, u, p, box, surface)) {
             uint slot = atomic_fetch_add_explicit(visible, 1, memory_order_relaxed);
             float depth = dot(u.depthRow.xyz, s.position.xyz) + u.depthRow.w;
             keys[slot] = KEY_MAX - uint(clamp(depth * u.keyScale, 0.0f, float(KEY_MAX)));
             projected[slot] = p;
             boxes[slot] = box;
+            surfaces[slot] = surface;
 
             uint2 bases = tileBases(u.minTileSize);
             uint4 rect[2] = { uint4(box) / bases.x, uint4(box) / bases.y };
@@ -552,8 +621,16 @@ kernel void tileClear(uint tile [[thread_position_in_grid]],
 // Per pixel: blends the splats in its tile front to back, and stops as soon
 // as the pixel is opaque. That early exit is what the hardware rasteriser
 // cannot do for blended geometry.
+//
+// The surface a pixel shows is taken to be the splat that carries it past
+// half opacity. Its depth and normal are what the depth and normal views
+// draw and what the G-buffer textures receive; a pixel that never gets that
+// far has no surface (infinite depth, zero normal).
 kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
                         texture2d<float, access::write> target [[texture(0)]],
+                        texture2d<float, access::write> depthTarget [[texture(1)]],
+                        texture2d<float, access::write> normalTarget [[texture(2)]],
+                        const device Surface *surfaces [[buffer(5)]],
                         const device Projected *projected [[buffer(0)]],
                         const device uint *entrySlots [[buffer(1)]],
                         const device uint *ranges [[buffer(2)]],
@@ -570,17 +647,41 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
                           0.5 * u.viewport.y - float(pixel.y) - 0.5);
     float3 color = float3(0);
     float remaining = 1;           // how much of what lies behind still shows through
+    uint front = 0;                // the last splat blended while more than half still showed through
     for (uint i = range.x; i < range.y; i++) {
-        Projected p = projected[entrySlots[i]];
+        uint slot = entrySlots[i];
+        Projected p = projected[slot];
         float2 d = point - p.centre;
         float r2 = footprintR2(p, d);
         if (r2 > p.cut) continue;
+        if (remaining > 0.5) front = slot;
         float alpha = float(p.color.a) * exp(-r2);
         color += remaining * alpha * float3(p.color.rgb);
         remaining *= 1.0 - alpha;
         if (remaining < 1.0 / 255.0) break;
     }
     color += remaining * u.background.rgb;
+    if (u.show != SHOW_COLOR || (u.flags & FLAG_GBUFFER)) {
+        bool solid = remaining < 0.5;
+        float depth = INFINITY;
+        float3 normal = float3(0);
+        if (solid) {
+            Surface surface = surfaces[front];
+            depth = 1.0 / max(dot(float3(surface.plane), float3(point, 1)), 1e-12);
+            normal = unpackNormal(surface.normal);
+        }
+        if (u.flags & FLAG_GBUFFER) {
+            depthTarget.write(float4(depth), pixel);
+            normalTarget.write(float4(normal, solid ? 1 : 0), pixel);
+        }
+        if (solid && u.show == SHOW_DEPTH) {
+            color = float3(1.0 - 0.9 * saturate((depth - u.depthNear) / (u.depthFar - u.depthNear)));
+        } else if (solid && u.show == SHOW_NORMALS) {
+            color = normal * 0.5 + 0.5;
+        } else if (u.show != SHOW_COLOR) {
+            color = u.background.rgb;
+        }
+    }
     target.write(float4(color, 1), pixel);
 }
 

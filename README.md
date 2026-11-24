@@ -42,6 +42,10 @@ Features can be switched on and off. On the command line they work with `--snaps
 | `--no-tile-test` | `2` | on | Exact tile test: a splat is listed only in tiles its ellipse reaches, not every tile its bounding box touches. Same image, shorter lists. The GPU applies it only when splats average 8 or more tile entries, below which it costs more than it saves. |
 | `--no-opacity-cutoff` | `3` | on | Opacity-aware cut-off: a faint splat's footprint ends where its alpha falls below 1/255, the least an 8-bit image can show, so it covers fewer pixels and tiles. Splats fainter than 1/255 everywhere are culled. |
 | `--cutoff R2` | `-` `=` | 4 | The r² at which every footprint ends at the latest. 4 cuts an opaque splat where its alpha is still 4.7/255; 5.54 cuts it at 1/255, for softer edges at 38% more area. |
+| `--lit` | `L` | off | Lighting: shade each splat by its normal with one directional light. Only meaningful for models made of flat, surface-aligned splats. |
+| `--view color\|depth\|normals` | `V` | color | Show the depth or the normal of the surface each pixel shows instead of the colours. |
+
+Each splat stands for a small piece of surface: its normal is its thinnest axis, and a plane through its centre gives its exact depth at every pixel it covers. The surface a pixel shows is the splat that carries it past half opacity. `Renderer.draw` can fill a `GBuffer` (view-space depth and normal textures) alongside the image, for an engine to light, shadow or composite with; `--verify-gbuffer` checks that output.
 
 ## Formats
 

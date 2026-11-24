@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 //   SplatViewer model.ply --snapshot out.png [--size 960x720] [--zoom 0.25]   (headless render)
 //   SplatViewer model.ply --verify-sort                         (check the GPU culling, depth sort and tile lists)
 //   SplatViewer model.ply --benchmark [--size 1920x1440]        (GPU frame times at several zoom levels)
+//   SplatViewer model.ply --verify-gbuffer                      (check the depth and normal output)
 // Any of these also takes render options; see RenderOptions.swift.
 
 func fail(_ message: String) -> Never {
@@ -20,6 +21,7 @@ var snapshotSize = (width: 960, height: 720)
 var snapshotZoom: Float = 1         // camera distance multiplier; below 1 moves closer
 var verifySort = false
 var benchmark = false
+var verifyGBuffer = false
 var renderOptions = RenderOptions()
 var arguments = CommandLine.arguments.dropFirst()
 while let argument = arguments.popFirst() {
@@ -38,6 +40,8 @@ while let argument = arguments.popFirst() {
         verifySort = true
     case "--benchmark":
         benchmark = true
+    case "--verify-gbuffer":
+        verifyGBuffer = true
     case "-h", "--help":
         print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z]] [--verify-sort] [--benchmark]")
         print("render options: \(RenderOptions.usage)")
@@ -81,6 +85,33 @@ if verifySort {
         }
         print("\((modelPath as NSString).lastPathComponent): \(cloud.count) splats, \(fewest)-\(most) visible, "
               + "up to \(mostEntries) tile entries; culling, depth order and tile lists are correct")
+        exit(0)
+    } catch {
+        fail(error.localizedDescription)
+    }
+}
+
+// MARK: G-buffer check
+
+if verifyGBuffer {
+    guard let modelPath else { fail("--verify-gbuffer needs a model file") }
+    do {
+        let cloud = try loadSplatCloud(url: URL(fileURLWithPath: modelPath))
+        try renderer.setCloud(cloud)
+        var camera = Camera()
+        camera.frame(center: cloud.bounds.center, radius: cloud.bounds.radius)
+        for step in 0..<8 {
+            camera.yaw = Float(step) * 0.8
+            camera.pitch = Float(step % 3 - 1) * 0.6
+            if step >= 4 { camera.distance *= 0.7 }
+            guard let result = renderer.verifyGBuffer(camera: camera, width: snapshotSize.width, height: snapshotSize.height) else {
+                fail("the check did not run")
+            }
+            if let failure = result.failure { fail("viewpoint \(step): \(failure)") }
+            print(String(format: "  viewpoint %d: %2.0f%% of pixels show a surface, depth %.3f to %.3f (camera %.3f from the centre)",
+                         step, result.coverage * 100, result.depths.lowerBound, result.depths.upperBound, camera.distance))
+        }
+        print("\((modelPath as NSString).lastPathComponent): depths and normals are consistent")
         exit(0)
     } catch {
         fail(error.localizedDescription)

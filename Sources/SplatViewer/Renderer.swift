@@ -17,7 +17,30 @@ struct Uniforms {
     var flags: UInt32
     var filterVariance: Float
     var maxCut: Float
+    var show: UInt32
+    var eye: SIMD4<Float>
+    var light: SIMD4<Float>
+    var depthNear: Float
+    var depthFar: Float
+    var pad0: Float = 0
     var pad1: Float = 0
+}
+
+/// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
+struct SplatSurface {
+    var plane: (Float, Float, Float)
+    var normal: UInt32
+}
+
+/// Textures the rasteriser can fill alongside the image, for an engine to
+/// light, shadow or composite with: per pixel, the view-space depth of the
+/// surface it shows (infinite where there is none) and that surface's
+/// view-space normal (w is 1 where there is a surface).
+struct GBuffer {
+    static let depthFormat: MTLPixelFormat = .r32Float
+    static let normalFormat: MTLPixelFormat = .rgba16Float
+    let depth: MTLTexture
+    let normal: MTLTexture
 }
 
 /// The start of `TileGrid` in Shaders.metal: the tile size the GPU chose. The
@@ -115,6 +138,13 @@ final class Renderer {
     private var splitMasks: MTLBuffer?          // last round, per entry: the children its ellipse reaches
     private let gridBuffer: MTLBuffer           // TileGrid: the tile size in use
     private let rangeBuffer: MTLBuffer          // per tile: a TileRange
+    private var surfaceBuffer: MTLBuffer?       // per visible splat: a SplatSurface
+    private let noGBuffer: GBuffer              // bound when no G-buffer is asked for
+
+    /// Direction towards the light, in the model's space, and the share of
+    /// light that reaches surfaces facing away from it.
+    static let lightDirection = simd_normalize(SIMD3<Float>(0.45, 0.8, 0.4))
+    static let ambient: Float = 0.35
 
     private var preparedFor: (view: simd_float4x4, size: SIMD2<Float>, options: RenderOptions)?
 
@@ -155,6 +185,23 @@ final class Renderer {
         memset(ranges.contents(), 0, ranges.length)     // empty ranges, for drawing with nothing loaded
         gridBuffer = grid
         rangeBuffer = ranges
+        guard let none = Renderer.makeGBuffer(device: device, width: 1, height: 1) else {
+            throw LoadError("Could not create the G-buffer textures.")
+        }
+        noGBuffer = none
+    }
+
+    /// Depth and normal textures the rasteriser can write into.
+    static func makeGBuffer(device: MTLDevice, width: Int, height: Int) -> GBuffer? {
+        func texture(_ format: MTLPixelFormat) -> MTLTexture? {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: format, width: width, height: height, mipmapped: false)
+            descriptor.usage = [.shaderWrite, .shaderRead]
+            descriptor.storageMode = .shared
+            return device.makeTexture(descriptor: descriptor)
+        }
+        guard let depth = texture(GBuffer.depthFormat), let normal = texture(GBuffer.normalFormat) else { return nil }
+        return GBuffer(depth: depth, normal: normal)
     }
 
     private func makeBuffer(_ bytes: Int) throws -> MTLBuffer {
@@ -178,6 +225,7 @@ final class Renderer {
         }) else { throw LoadError("Could not allocate GPU memory for \(cloud.count) splats.") }
         projectedBuffer = try makeBuffer(cloud.count * MemoryLayout<ProjectedSplat>.stride)
         boxBuffer = try makeBuffer(cloud.count * MemoryLayout<SIMD4<UInt16>>.stride)
+        surfaceBuffer = try makeBuffer(cloud.count * MemoryLayout<SplatSurface>.stride)
         keyBuffers = [try makeBuffer(cloud.count * word), try makeBuffer(cloud.count * word)]
         seedBuffers = [try makeBuffer(cloud.count * 2 * word), try makeBuffer(cloud.count * 2 * word)]
         visibleState = try RadixSorter.makeState(device: device)
@@ -216,7 +264,9 @@ final class Renderer {
         let row = SIMD3(view[0][2], view[1][2], view[2][2])
         let near = camera.distance * 0.01
         let centreDepth = -(view * SIMD4(center, 1)).z
-        let depthRange = max(centreDepth + radius - max(centreDepth - radius, near), radius * 1e-6)
+        let nearest = max(centreDepth - radius, near)
+        let depthRange = max(centreDepth + radius - nearest, radius * 1e-6)
+        let light = view * SIMD4(Renderer.lightDirection, 0)
         return Uniforms(view: view, viewport: size,
                         focal: size.y / (2 * tan(camera.fovY / 2)),
                         near: near,
@@ -228,7 +278,12 @@ final class Renderer {
                         entryCapacity: UInt32(entryCapacity),
                         flags: options.flags,
                         filterVariance: options.filterVariance,
-                        maxCut: options.cutoff)
+                        maxCut: options.cutoff,
+                        show: options.show.rawValue,
+                        eye: view.inverse.columns.3,
+                        light: SIMD4(simd_normalize(SIMD3(light.x, light.y, light.z)), Renderer.ambient),
+                        depthNear: nearest,
+                        depthFar: nearest + depthRange)
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -239,8 +294,9 @@ final class Renderer {
 
     /// Encodes one frame into `target` and returns the command buffer,
     /// uncommitted, so the caller can present a drawable or read the texture
-    /// back. The texture must allow shader writes.
-    func draw(camera: Camera, target: MTLTexture) -> MTLCommandBuffer? {
+    /// back. The texture must allow shader writes. If a G-buffer of the same
+    /// size is given, its depth and normal textures are filled too.
+    func draw(camera: Camera, target: MTLTexture, gBuffer: GBuffer? = nil) -> MTLCommandBuffer? {
         let size = SIMD2(Float(target.width), Float(target.height))
         guard let commands = queue.makeCommandBuffer(),
               let encoder = commands.makeComputeCommandEncoder() else { return nil }
@@ -253,8 +309,12 @@ final class Renderer {
             preparedFor = (uniforms.view, size, options)
         }
 
+        if gBuffer != nil { uniforms.flags |= 16 }      // FLAG_GBUFFER
         encoder.setComputePipelineState(rasterKernel)
         encoder.setTexture(target, index: 0)
+        encoder.setTexture((gBuffer ?? noGBuffer).depth, index: 1)
+        encoder.setTexture((gBuffer ?? noGBuffer).normal, index: 2)
+        encoder.setBuffer(surfaceBuffer ?? rangeBuffer, offset: 0, index: 5)
         encoder.setBuffer(projectedBuffer ?? rangeBuffer, offset: 0, index: 0)   // placeholders when nothing is loaded
         encoder.setBuffer(count > 0 ? entryBuffers[0] : rangeBuffer, offset: 0, index: 1)
         encoder.setBuffer(rangeBuffer, offset: 0, index: 2)
@@ -309,6 +369,7 @@ final class Renderer {
         encoder.setBytes(&uniforms, length: uniformBytes, index: 4)
         encoder.setBuffer(projectedBuffer, offset: 0, index: 5)
         encoder.setBuffer(boxBuffer, offset: 0, index: 6)
+        encoder.setBuffer(surfaceBuffer, offset: 0, index: 7)
         encoder.dispatchThreadgroups(
             MTLSize(width: (count + RadixSorter.group - 1) / RadixSorter.group, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: RadixSorter.group, height: 1, depth: 1))
@@ -389,16 +450,57 @@ final class Renderer {
     }
 
     /// Renders one frame offscreen and returns the texture and the GPU time taken.
-    private func renderOffscreen(camera: Camera, width: Int, height: Int) -> (texture: MTLTexture, gpuSeconds: Double)? {
+    private func renderOffscreen(camera: Camera, width: Int, height: Int,
+                                 gBuffer: GBuffer? = nil) -> (texture: MTLTexture, gpuSeconds: Double)? {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: Renderer.colorFormat, width: width, height: height, mipmapped: false)
         descriptor.usage = [.shaderWrite]
         descriptor.storageMode = .shared
         guard let texture = device.makeTexture(descriptor: descriptor),
-              let commands = draw(camera: camera, target: texture) else { return nil }
+              let commands = draw(camera: camera, target: texture, gBuffer: gBuffer) else { return nil }
         commands.commit()
         commands.waitUntilCompleted()
         return (texture, commands.gpuEndTime - commands.gpuStartTime)
+    }
+
+    /// Renders offscreen with a G-buffer and checks it against the model:
+    /// every surface pixel must have a unit normal facing the camera and a
+    /// depth inside the model's bounding sphere. Returns nil if it could not
+    /// run, otherwise what failed (nil when everything is right), the share
+    /// of pixels that show a surface and the range of their depths.
+    func verifyGBuffer(camera: Camera, width: Int, height: Int)
+        -> (failure: String?, coverage: Double, depths: ClosedRange<Float>)? {
+        guard count > 0, let gBuffer = Renderer.makeGBuffer(device: device, width: width, height: height),
+              renderOffscreen(camera: camera, width: width, height: height, gBuffer: gBuffer) != nil else { return nil }
+        var depths = [Float](repeating: 0, count: width * height)
+        var normals = [SIMD4<Float16>](repeating: .zero, count: width * height)
+        let region = MTLRegionMake2D(0, 0, width, height)
+        gBuffer.depth.getBytes(&depths, bytesPerRow: width * 4, from: region, mipmapLevel: 0)
+        gBuffer.normal.getBytes(&normals, bytesPerRow: width * 8, from: region, mipmapLevel: 0)
+
+        let view = camera.viewMatrix
+        let centreDepth = -(view * SIMD4(center, 1)).z
+        // Depth planes may run up to half the centre's depth off a splat seen edge-on.
+        let allowed = (max(centreDepth - radius, 0) * 0.5)...((centreDepth + radius) * 1.5)
+        var surfaces = 0, nearest = Float.infinity, farthest: Float = 0
+        for i in 0..<(width * height) {
+            let normal = SIMD4<Float>(normals[i])
+            if normal.w == 0 {
+                guard depths[i] == .infinity, normal == .zero else { return ("a pixel without a surface has a depth or normal", 0, 0...0) }
+                continue
+            }
+            surfaces += 1
+            nearest = min(nearest, depths[i]); farthest = max(farthest, depths[i])
+            guard abs(simd_length(normal.xyz) - 1) < 0.01 else { return ("a normal is not unit length", 0, 0...0) }
+            // Facing the camera: the normal points back along the pixel's ray, give or take rounding.
+            let ray = simd_normalize(SIMD3((Float(i % width) + 0.5 - Float(width) / 2),
+                                           (Float(height) / 2 - Float(i / width) - 0.5),
+                                           -Float(height) / (2 * tan(camera.fovY / 2))))
+            guard simd_dot(normal.xyz, ray) < 0.05 else { return ("a normal faces away from the camera", 0, 0...0) }
+            guard allowed.contains(depths[i]) else { return ("a depth of \(depths[i]) is outside the model", 0, 0...0) }
+        }
+        guard surfaces > 0 else { return ("no pixel shows a surface", 0, 0...0) }
+        return (nil, Double(surfaces) / Double(width * height), nearest...farthest)
     }
 
     /// GPU time for one offscreen frame, including the camera-dependent

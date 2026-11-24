@@ -20,10 +20,21 @@ struct RenderOptions: Equatable {
     /// splat is cut where its alpha is still 4.7/255; 5.54 cuts it at 1/255,
     /// for softer edges and 38% more area.
     var cutoff: Float = 4
+    /// Shade each splat by its normal with one directional light. Off by
+    /// default: models usually come with their shading painted in, and only
+    /// flat splats have a meaningful normal.
+    var lit = false
+    /// What the image shows: the colours, or the depth or normal of the
+    /// surface each pixel shows.
+    var show = Show.color
+
+    enum Show: UInt32, CaseIterable {
+        case color, depth, normals
+    }
 
     /// Bit flags as the shaders read them. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 {
-        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (opacityCutoff ? 4 : 0)
+        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0)
     }
 
     /// One line per option, for the viewer's overlay.
@@ -32,7 +43,9 @@ struct RenderOptions: Equatable {
          "[ ]  filter \(String(format: "%.2f", filterVariance)) px²",
          "2  exact tile test \(exactTileTest ? "on" : "off")",
          "3  opacity-aware cut-off \(opacityCutoff ? "on" : "off")",
-         "- =  cut-off r² \(String(format: "%.2f", cutoff))"]
+         "- =  cut-off r² \(String(format: "%.2f", cutoff))",
+         "L  lighting \(lit ? "on" : "off")",
+         "V  view: \(show)"]
     }
 
     /// Handles a command-line flag. Returns false if it is not a render option.
@@ -41,6 +54,12 @@ struct RenderOptions: Equatable {
         case "--no-compensation": compensateOpacity = false
         case "--no-tile-test": exactTileTest = false
         case "--no-opacity-cutoff": opacityCutoff = false
+        case "--lit": lit = true
+        case "--view":
+            guard let name = value(), let choice = Show.allCases.first(where: { "\($0)" == name }) else {
+                throw LoadError("--view expects one of: \(Show.allCases.map { "\($0)" }.joined(separator: ", "))")
+            }
+            show = choice
         case "--cutoff":
             guard let v = Float(value() ?? ""), (1...9).contains(v) else {
                 throw LoadError("--cutoff expects an r² between 1 and 9")
@@ -56,7 +75,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2]"
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--view color|depth|normals]"
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
@@ -64,6 +83,8 @@ struct RenderOptions: Equatable {
         case "1": compensateOpacity.toggle()
         case "2": exactTileTest.toggle()
         case "3": opacityCutoff.toggle()
+        case "l": lit.toggle()
+        case "v": show = Show(rawValue: (show.rawValue + 1) % UInt32(Show.allCases.count))!
         case "-": cutoff = cutoff > 4.5 ? 4 : cutoff
         case "=": cutoff = cutoff < 4.5 ? 5.54 : cutoff
         case "[": filterVariance = max(0.1, filterVariance - 0.1)
