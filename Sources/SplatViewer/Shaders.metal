@@ -33,7 +33,7 @@ struct Uniforms {
     float near;
     float4 depthRow;   // depth above the far bound = dot(depthRow.xyz, position) + depthRow.w
     float4 background;
-    float keyScale;    // maps the depth range onto 0 ... 2^24 - 1
+    float keyScale;    // maps the depth range onto 0 ... KEY_MAX
     uint count;        // splats in the model
     uint minTileSize;     // smallest tile edge in pixels the tile sort can address
     uint entryCapacity;   // most (tile, splat) entries the buffers can hold
@@ -52,7 +52,7 @@ struct Projected {
 #define SORT_RADIX 256u
 #define SORT_SUPER 256u    // groups per first-level scan
 #define SORT_WORDS (SORT_GROUP / 32u)
-#define KEY_MAX 16777215u
+#define KEY_MAX 65535u     // depth keys are 16 bits: two sort passes
 
 // MARK: Counts
 //

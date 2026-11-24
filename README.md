@@ -62,7 +62,7 @@ swift run -c release SplatViewer Models/pixel-dino-splats/trex-moss.ply
 ## How it works
 
 - `Loaders/` decode each format into `SplatCloud`, which stores a position, a 3D covariance and a colour per splat (`SplatCloud.swift`). Models are converted to +y up on load.
-- `Renderer.swift` uploads the splats once and renders with compute kernels only; nothing goes through the hardware rasteriser. When the camera moves, it projects every splat to its screen-space ellipse, keeps the ones that reach the screen, sorts them nearest first (a radix sort on 24-bit view depth), and bins them into screen tiles. Every frame, each pixel blends the splats in its tile front to back and stops as soon as it is opaque.
+- `Renderer.swift` uploads the splats once and renders with compute kernels only; nothing goes through the hardware rasteriser. When the camera moves, it projects every splat to its screen-space ellipse, keeps the ones that reach the screen, sorts them nearest first (a radix sort on 16-bit view depth), and bins them into screen tiles. Every frame, each pixel blends the splats in its tile front to back and stops as soon as it is opaque.
 - The tile size is chosen on the GPU each time the camera moves: the smallest of 4, 8, 16 ... pixels whose tile lists fit the buffers. If even the largest does not fit, the farthest splats are dropped.
 - `GPUSort.swift` wraps the radix sort so it can run on a count that only the GPU knows. It sorts the visible splats by depth and the tile entries by tile.
 - `Shaders.metal` holds all the kernels, in the order they run. It is compiled at build time into `default.metallib`.

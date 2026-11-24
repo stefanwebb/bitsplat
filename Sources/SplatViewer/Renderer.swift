@@ -59,8 +59,8 @@ final class Renderer {
     private let tileRangesKernel: MTLComputePipelineState
     private let rasterKernel: MTLComputePipelineState
 
-    private static let depthPasses = 3          // 8 bits each over a 24-bit depth key
-    private static let depthKeyMax: Float = 16_777_215
+    private static let depthPasses = 2          // 8 bits each over a 16-bit depth key
+    private static let depthKeyMax: Float = 65_535
     private static let tilePasses = 2           // 8 bits each, so at most 65,536 tiles
     private static let smallestTile = 4         // pixels; doubled until the tiles fit
     // Capacity for (tile, splat) entries. A generous budget matters: when the
@@ -184,14 +184,19 @@ final class Renderer {
 
     private func uniforms(camera: Camera, size: SIMD2<Float>) -> Uniforms {
         let view = camera.viewMatrix
-        // Sort keys cover the depth range of the bounding sphere.
+        // Sort keys cover the part of the bounding sphere's depth range that
+        // lies beyond the near plane, so the 16 bits are spent on depths that
+        // can actually be drawn.
         let row = SIMD3(view[0][2], view[1][2], view[2][2])
+        let near = camera.distance * 0.01
+        let centreDepth = -(view * SIMD4(center, 1)).z
+        let depthRange = max(centreDepth + radius - max(centreDepth - radius, near), radius * 1e-6)
         return Uniforms(view: view, viewport: size,
                         focal: size.y / (2 * tan(camera.fovY / 2)),
-                        near: camera.distance * 0.01,
+                        near: near,
                         depthRow: SIMD4(row, radius - simd_dot(row, center)),
                         background: Renderer.background,
-                        keyScale: Renderer.depthKeyMax / (2 * radius),
+                        keyScale: Renderer.depthKeyMax / depthRange,
                         count: UInt32(count),
                         minTileSize: UInt32(Renderer.minTileSize(for: size)),
                         entryCapacity: UInt32(entryCapacity))
