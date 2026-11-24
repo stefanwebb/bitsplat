@@ -164,14 +164,18 @@ struct PixelArtOptions: Equatable {
     }
 
     /// A set of options that go well together: a 4-pixel grid, hard-edged
-    /// splats that own their pixels, a 16-colour palette fitted to the
-    /// model, outlines, and both kinds of steadying.
+    /// splats, each pixel a blend of its three nearest surfaces along its
+    /// own ray, the VGA palette, outlines, and both kinds of steadying.
+    /// Winner takes all and the depth test are on underneath top-k, so
+    /// turning top-k off (`I`) leaves a single depth-tested winner.
     static var preset: PixelArtOptions {
         var options = PixelArtOptions()
         options.pixelSize = 4
         options.hardEdges = true
         options.ownerTakesAll = true
-        options.palette = .model
+        options.depthTest = true
+        options.topK = 3
+        options.palette = .vga
         options.outlines = true
         options.snap = true
         options.hysteresis = true
@@ -191,9 +195,9 @@ struct PixelArtOptions: Equatable {
                      : "Z X  pixel size \(pixelSize)",
          "K  pixels tied to \(tiedToModel ? "the model" : "the screen")",
          "E  hard edges \(hardEdges ? "on" : "off")",
-         "T  winner takes all \(ownerTakesAll ? "on" : "off")",
+         "T  winner takes all \(ownerTakesAll ? "on" : "off")\(ownerTakesAll && topK > 0 ? " (top-k in charge)" : "")",
          "I  top-k blending \(topK == 0 ? "off" : "nearest \(topK)")",
-         "J  depth test \(depthTest ? "on" : "off")\(depthTest && !ownerTakesAll ? " (needs winner takes all)" : "")",
+         "J  depth test \(depthTest ? "on" : "off")\(depthTest && topK > 0 ? " (top-k in charge)" : depthTest && !ownerTakesAll ? " (needs winner takes all)" : "")",
          "Q  square splats \(squareSplats ? "on" : "off")",
          "M  colour ramps \(ramps ? "\(rampColors) x \(rampSteps) shades" : "off")",
          "U  hue shift \(hueShift > 0 ? String(format: "%.0f°", hueShift) : "off")",
@@ -205,7 +209,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
@@ -227,7 +231,7 @@ struct PixelArtOptions: Equatable {
         case "--winner-takes-all": ownerTakesAll = true
         case "--depth-test": (ownerTakesAll, depthTest) = (true, true)
         case "--top-k":
-            guard let k = Int(value() ?? ""), (2...4).contains(k) else { throw LoadError("--top-k expects 2, 3 or 4") }
+            guard let k = Int(value() ?? ""), k == 0 || (2...4).contains(k) else { throw LoadError("--top-k expects 2, 3 or 4, or 0 for off") }
             topK = k
         case "--square-splats": squareSplats = true
         case "--ramps": ramps = true
