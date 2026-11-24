@@ -143,6 +143,7 @@ final class Renderer {
         var center: SIMD3<Float>                // a sphere containing every splat centre
         var radius: Float
         var margin: Float                       // how far a splat can reach beyond its centre
+        var oriented = false                    // its splats' normals point outwards from a closed surface
         var framing: (center: SIMD3<Float>, radius: Float)   // a looser sphere that ignores outliers
     }
 
@@ -334,7 +335,8 @@ final class Renderer {
                 return max(widest, splat.cuu * simd_length_squared(e1) + 2 * splat.cuv * simd_dot(e1, e2) + splat.cvv * simd_length_squared(e2))
             }
             described.append(Model(first: all.count, count: model.splats.count, center: bounds.center, radius: bounds.radius,
-                                   margin: Renderer.reach(covarianceTrace: widest) * model.reach, framing: bounds))
+                                   margin: Renderer.reach(covarianceTrace: widest) * model.reach,
+                                   oriented: !model.doubleSided, framing: bounds))
             all.append(contentsOf: [GPUSplat](repeating: GPUSplat(position: .zero, covA: .zero, covB: .zero, color: .zero),
                                               count: model.splats.count))
         }
@@ -464,7 +466,8 @@ final class Renderer {
                                       normal0: SIMD4(normal.columns.0, 0), normal1: SIMD4(normal.columns.1, 0),
                                       normal2: SIMD4(normal.columns.2, 0),
                                       eye: modelView.inverse.columns.3,
-                                      first: UInt32(first), splat: UInt32(model.first), count: UInt32(model.count)))
+                                      first: UInt32(first), splat: UInt32(model.first), count: UInt32(model.count),
+                                      flags: model.oriented && options.cullBackFaces ? 1 : 0))
             first += model.count
         }
         return placed
@@ -827,10 +830,20 @@ final class Renderer {
 
         // --- Culling and depth sort ---
         var expected = 0                    // splats that must be listed, counted independently
+        var doubtful = 0                    // splats so close to facing away that either answer is right
         for instance in placed {
+            let normalMatrix = simd_float3x3(instance.normal0.xyz, instance.normal1.xyz, instance.normal2.xyz)
             for index in 0..<Int(instance.count) {
-                let v = instance.modelView * SIMD4(splats[Int(instance.splat) + index].position.xyz, 1)
-                if -v.z > uniforms.near * 1.001, wellInside(uniforms.focal * SIMD2(v.x, v.y) / -v.z) { expected += 1 }
+                let splat = splats[Int(instance.splat) + index]
+                let v = instance.modelView * SIMD4(splat.position.xyz, 1)
+                guard -v.z > uniforms.near * 1.001, wellInside(uniforms.focal * SIMD2(v.x, v.y) / -v.z) else { continue }
+                if instance.flags & 1 != 0 {
+                    let normal = simd_normalize(normalMatrix * SIMD3(splat.position.w, splat.covA.w, splat.covB.w))
+                    let away = simd_dot(normal, simd_normalize(v.xyz))
+                    if away > 0.21 { continue }
+                    if away > 0.19 { doubtful += 1; continue }
+                }
+                expected += 1
             }
         }
         var rank = [UInt32](repeating: .max, count: count)     // footprint slot -> depth rank
@@ -846,7 +859,7 @@ final class Renderer {
         }
         // Allow a handful to differ where rounding puts a splat either side
         // of the near plane or the margin.
-        guard abs(inside - expected) <= max(4, expected / 100_000) else {
+        guard inside >= expected - max(4, expected / 100_000), inside <= expected + doubtful + max(4, expected / 100_000) else {
             return fail("\(inside) on-screen footprints, expected \(expected)")
         }
 

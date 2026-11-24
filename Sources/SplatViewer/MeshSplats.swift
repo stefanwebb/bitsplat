@@ -53,14 +53,19 @@ struct BoundModel {
     /// How far beyond its rest pose the model can reach when posed, as a
     /// multiple of the rest pose's radius. Used for framing and sort range.
     var reach: Float = 1
+    /// Whether the mesh can be seen from behind (an open sheet, a leaf). If
+    /// not, its triangles all face outwards and splats that face away from
+    /// the camera can be skipped.
+    var doubleSided = false
 
     /// Covers a mesh with splats. Each triangle is divided into n x n smaller
     /// triangles, n chosen so that their edges are at most `spacing` long,
     /// and one splat goes at the centre of each: a regular lattice, so
     /// neighbouring triangles are covered evenly. A splat is shaped like its
     /// small triangle (the Gaussian with the same second moments), enlarged
-    /// by `coverage` so that neighbours overlap into a closed surface.
-    init(mesh: SkinnedMesh, spacing: Float, coverage: Float = 1.5, opacity: Float = 1, reach: Float = 1) {
+    /// by `coverage` so that neighbours overlap into a surface that is opaque
+    /// on its own, without help from whatever lies behind it.
+    init(mesh: SkinnedMesh, spacing: Float, coverage: Float = 2.0, opacity: Float = 1, reach: Float = 1) {
         self.mesh = mesh
         self.reach = reach
         for (face, triangle) in mesh.triangles.enumerated() {

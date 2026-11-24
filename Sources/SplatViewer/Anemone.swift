@@ -79,8 +79,8 @@ struct Anemone {
                     for corner in 0..<sides {
                         let a = previous[corner], b = previous[(corner + 1) % sides]
                         let c = ring[corner], d = ring[(corner + 1) % sides]
-                        mesh.triangles.append(SIMD3(a, c, b))
-                        mesh.triangles.append(SIMD3(b, c, d))
+                        mesh.triangles.append(SIMD3(a, b, c))      // facing outwards
+                        mesh.triangles.append(SIMD3(b, d, c))
                     }
                 }
                 previous = ring

@@ -63,8 +63,11 @@ struct Instance {
     uint first;           // number of the instance's first splat among all instances' splats
     uint splat;           // index of the model's first splat in the splat buffer
     uint count;
-    uint pad;
+    uint flags;           // INSTANCE_ bits
 };
+
+#define INSTANCE_CULL_BACK 1u  // its splats' normals point outwards, and those facing away are to be dropped
+#define BACK_FACING 0.2        // a splat is dropped when its normal is at least this much along the view ray
 
 // Must match `RenderOptions.flags` in RenderOptions.swift.
 #define FLAG_COMPENSATE 1u     // scale opacity so the low-pass filter conserves a splat's light
@@ -234,6 +237,12 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     float3 v = (instance.modelView * float4(s.position.xyz, 1)).xyz;
     float depth = -v.z;
     if (depth < u.near) return false;
+    float3x3 N = float3x3(instance.normal0.xyz, instance.normal1.xyz, instance.normal2.xyz);
+    float3 normal = normalize(N * float3(s.position.w, s.covA.w, s.covB.w));
+    // On a closed surface whose normals point outwards, a splat facing away
+    // from the camera is hidden behind the near side. Splats only just
+    // facing away are kept: they are what the silhouette is made of.
+    if ((instance.flags & INSTANCE_CULL_BACK) && dot(normal, v) > BACK_FACING * length(v)) return false;
     float2 centre = u.focal * v.xy / depth;
 
     // Project the 3D covariance to a 2D screen-space covariance (EWA):
@@ -244,7 +253,6 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
                               float3(s.covA.y, s.covB.x, s.covB.y),
                               float3(s.covA.z, s.covB.y, s.covB.z));
     float3x3 W = float3x3(instance.modelView[0].xyz, instance.modelView[1].xyz, instance.modelView[2].xyz);
-    float3x3 N = float3x3(instance.normal0.xyz, instance.normal1.xyz, instance.normal2.xyz);
     viewDepth = depth;
     float f = u.focal / depth;
     float3 t0 = float3(f, 0, f * v.x / depth) * W;   // rows of J * W
@@ -295,7 +303,6 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
                        q1.y * q1.y + q2.y * q2.y);
     // The surface. Its normal for shading is the splat's own, turned to face
     // the camera.
-    float3 normal = normalize(N * float3(s.position.w, s.covA.w, s.covB.w));
     if (dot(normal, v) > 0.0) normal = -normal;
     surface.normal = packNormal(normal);
     float3 rgb = s.color.rgb;
