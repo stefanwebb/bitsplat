@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 // Usage:
 //   SplatViewer [model.ply|.splat|.spz]
 //   SplatViewer model.ply --snapshot out.png [--size 960x720] [--zoom 0.25]   (headless render)
-//   SplatViewer model.ply --verify-sort                         (check and time the GPU depth sort)
+//   SplatViewer model.ply --verify-sort                         (check the GPU cull and depth sort)
 //   SplatViewer model.ply --benchmark [--size 1920x1440]        (GPU frame times at several zoom levels)
 
 func fail(_ message: String) -> Never {
@@ -57,19 +57,19 @@ if verifySort {
         try renderer.setCloud(cloud)
         var camera = Camera()
         camera.frame(center: cloud.bounds.center, radius: cloud.bounds.radius)
-        var slowest = 0.0, fastest = Double.infinity
-        for step in 0..<8 {                 // a few viewpoints around the model
+        var fewest = Int.max, most = 0
+        let size = SIMD2(Float(snapshotSize.width), Float(snapshotSize.height))
+        for step in 0..<12 {                // viewpoints around the model, moving closer
             camera.yaw = Float(step) * 0.8
             camera.pitch = Float(step % 3 - 1) * 0.6
-            guard let result = renderer.verifySort(camera: camera) else { fail("the sort did not run") }
-            guard result.sorted else { fail("splats are not in depth order (viewpoint \(step))") }
-            if step > 0 {                   // the first run includes one-off setup
-                slowest = max(slowest, result.gpuSeconds)
-                fastest = min(fastest, result.gpuSeconds)
-            }
+            if step >= 4 { camera.distance *= 0.6 }
+            guard let result = renderer.verifySort(camera: camera, size: size) else { fail("the sort did not run") }
+            guard result.sorted else { fail("visible splats are wrong or out of depth order (viewpoint \(step))") }
+            fewest = min(fewest, result.visible)
+            most = max(most, result.visible)
         }
-        print(String(format: "%@: %d splats sorted correctly, GPU time %.2f-%.2f ms",
-                     (modelPath as NSString).lastPathComponent, cloud.count, fastest * 1000, slowest * 1000))
+        print(String(format: "%@: %d splats, %d-%d visible, culled and sorted correctly",
+                     (modelPath as NSString).lastPathComponent, cloud.count, fewest, most))
         exit(0)
     } catch {
         fail(error.localizedDescription)

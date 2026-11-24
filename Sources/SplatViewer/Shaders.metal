@@ -15,7 +15,19 @@ struct Uniforms {
     float2 viewport;   // drawable size in pixels
     float focal;       // focal length in pixels
     float near;
+    float4 depthRow;   // depth above the far bound = dot(depthRow.xyz, position) + depthRow.w
+    float keyScale;    // maps the depth range onto 0 ... 2^24 - 1
+    uint count;        // splats in the model
 };
+
+// True if the splat cannot contribute to the image. `v` is its view-space
+// centre; `centre` receives its pixel position relative to the viewport centre.
+static inline bool splatCulled(float3 v, constant Uniforms &u, thread float2 &centre) {
+    float depth = -v.z;
+    if (depth < u.near) return true;
+    centre = u.focal * v.xy / depth;
+    return any(abs(centre) > u.viewport * 0.5 * 1.3);
+}
 
 struct VertexOut {
     float4 position [[position]];
@@ -38,14 +50,13 @@ vertex VertexOut splatVertex(uint vertexID [[vertex_id]],
                              constant Uniforms &u [[buffer(2)]]) {
     Splat s = splats[order[instanceID]];
 
+    // Culled splats never reach here (see cullSplats), but the centre and
+    // depth are needed again.
     float3 v = (u.view * float4(s.position.xyz, 1)).xyz;
     float depth = -v.z;
-    if (depth < u.near) return culled();
-
-    // Screen position in pixels relative to the viewport centre (y up).
-    float2 centre = u.focal * v.xy / depth;
+    float2 centre;                       // pixels relative to the viewport centre (y up)
+    if (splatCulled(v, u, centre)) return culled();
     float2 halfSize = u.viewport * 0.5;
-    if (any(abs(centre) > halfSize * 1.3)) return culled();
 
     // Project the 3D covariance to a 2D screen-space covariance (EWA):
     // cov2D = J W Sigma W^T J^T, with J the Jacobian of the perspective
@@ -91,69 +102,102 @@ fragment float4 splatFragment(VertexOut in [[stage_in]]) {
     return float4(in.color.rgb * alpha, alpha);      // premultiplied
 }
 
-// MARK: Depth sort
+// MARK: Culling
 //
-// A least-significant-digit radix sort on 24-bit depth keys, 8 bits per pass.
-// Every splat gets its own GPU thread. Threads work in groups of SORT_GROUP
-// consecutive splats and cooperate through threadgroup memory:
-//
-//   sortHistogram     per group, count how often each digit occurs
-//   sortBlockOffsets  \  turn the counts into "occurrences in earlier groups",
-//   sortSuperOffsets   } scanning in two levels so no thread walks far,
-//   sortDigitOffsets  /  and find each digit's first output slot
-//   sortScatter       move each splat to digit start + earlier groups + its
-//                     rank among equal digits in its own group
-//
-// Ranking by original position keeps every pass stable, which the next pass
-// relies on.
+// GPU-side counts. A count is accumulated atomically by one kernel, then
+// `countPrepare` derives everything later passes need from it, so the CPU
+// never has to read it back.
 
 #define SORT_GROUP 256u    // threads per group; equals SORT_RADIX so thread t owns digit t
 #define SORT_RADIX 256u
 #define SORT_SUPER 256u    // groups per first-level scan
 #define SORT_WORDS (SORT_GROUP / 32u)
 
-// Must match `SortUniforms` in Renderer.swift.
-struct SortUniforms {
-    float4 depthRow;   // depth above the far bound = dot(depthRow.xyz, position) + depthRow.w
-    uint count;
-    uint shift;        // bit offset of the digit sorted by this pass
-    uint groupCount;
-    uint superCount;
-    float keyScale;    // maps the depth range onto 0 ... 2^24 - 1
+// Must match `CountState` in GPUSort.swift.
+struct CountState {
+    uint count;            // elements to sort
+    uint groupCount;       // thread groups covering them
+    uint superCount;       // runs of SORT_SUPER groups
+    uint pad0;
+    uint groupDispatch[4]; // indirect dispatch arguments: one thread group per group
+    uint superDispatch[4]; // indirect dispatch arguments: one thread group per run
+    uint drawArguments[4]; // indirect draw: 4 vertices, `count` instances
 };
 
-static inline uint sortDigit(uint key, uint shift) { return (key >> shift) & (SORT_RADIX - 1); }
-
-// Writes one key per splat, ascending from far to near, and resets the index
-// list to 0, 1, 2, ...
-kernel void sortKeys(uint id [[thread_position_in_grid]],
-                     const device Splat *splats [[buffer(0)]],
-                     device uint *keys [[buffer(1)]],
-                     device uint *indices [[buffer(2)]],
-                     constant SortUniforms &u [[buffer(3)]]) {
-    if (id >= u.count) return;
-    float depth = dot(u.depthRow.xyz, splats[id].position.xyz) + u.depthRow.w;
-    keys[id] = uint(clamp(depth * u.keyScale, 0.0f, 16777215.0f));
-    indices[id] = id;
+kernel void countReset(uint id [[thread_position_in_grid]],
+                       device CountState &state [[buffer(0)]]) {
+    if (id == 0) state.count = 0;
 }
+
+kernel void countPrepare(uint id [[thread_position_in_grid]],
+                         device CountState &state [[buffer(0)]]) {
+    if (id != 0) return;
+    uint groups = (state.count + SORT_GROUP - 1) / SORT_GROUP;
+    uint supers = (groups + SORT_SUPER - 1) / SORT_SUPER;
+    state.groupCount = groups;
+    state.superCount = supers;
+    state.groupDispatch[0] = groups; state.groupDispatch[1] = 1; state.groupDispatch[2] = 1;
+    state.superDispatch[0] = supers; state.superDispatch[1] = 1; state.superDispatch[2] = 1;
+    state.drawArguments[0] = 4; state.drawArguments[1] = state.count;
+    state.drawArguments[2] = 0; state.drawArguments[3] = 0;
+}
+
+// Appends every splat that can reach the screen to the list to be sorted:
+// its depth key (ascending from far to near) and its index. The order of the
+// list is arbitrary; the sort fixes it.
+kernel void cullSplats(uint id [[thread_position_in_grid]],
+                       const device Splat *splats [[buffer(0)]],
+                       device uint *keys [[buffer(1)]],
+                       device uint *indices [[buffer(2)]],
+                       device atomic_uint *visible [[buffer(3)]],   // CountState.count
+                       constant Uniforms &u [[buffer(4)]]) {
+    if (id >= u.count) return;
+    float3 position = splats[id].position.xyz;
+    float2 centre;
+    if (splatCulled((u.view * float4(position, 1)).xyz, u, centre)) return;
+
+    uint slot = atomic_fetch_add_explicit(visible, 1, memory_order_relaxed);
+    float depth = dot(u.depthRow.xyz, position) + u.depthRow.w;
+    keys[slot] = uint(clamp(depth * u.keyScale, 0.0f, 16777215.0f));
+    indices[slot] = id;
+}
+
+// MARK: Radix sort
+//
+// A stable least-significant-digit radix sort of (key, value) pairs, 8 bits
+// per pass. Every element gets its own GPU thread. Threads work in groups of
+// SORT_GROUP consecutive elements and cooperate through threadgroup memory:
+//
+//   sortHistogram     per group, count how often each digit occurs
+//   sortBlockOffsets  \  turn the counts into "occurrences in earlier groups",
+//   sortSuperOffsets   } scanning in two levels so no thread walks far,
+//   sortDigitOffsets  /  and find each digit's first output slot
+//   sortScatter       move each element to digit start + earlier groups + its
+//                     rank among equal digits in its own group
+//
+// Ranking by original position keeps every pass stable, which the next pass
+// relies on.
+
+static inline uint sortDigit(uint key, uint shift) { return (key >> shift) & (SORT_RADIX - 1); }
 
 // table[digit * groupCount + group] = occurrences of the digit in the group.
 kernel void sortHistogram(uint group [[threadgroup_position_in_grid]],
                           uint local [[thread_index_in_threadgroup]],
                           const device uint *keys [[buffer(0)]],
                           device uint *table [[buffer(1)]],
-                          constant SortUniforms &u [[buffer(2)]]) {
+                          const device CountState &state [[buffer(2)]],
+                          constant uint &shift [[buffer(3)]]) {
     threadgroup atomic_uint counts[SORT_RADIX];
     atomic_store_explicit(&counts[local], 0, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     uint i = group * SORT_GROUP + local;
-    if (i < u.count) {
-        atomic_fetch_add_explicit(&counts[sortDigit(keys[i], u.shift)], 1, memory_order_relaxed);
+    if (i < state.count) {
+        atomic_fetch_add_explicit(&counts[sortDigit(keys[i], shift)], 1, memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    table[local * u.groupCount + group] = atomic_load_explicit(&counts[local], memory_order_relaxed);
+    table[local * state.groupCount + group] = atomic_load_explicit(&counts[local], memory_order_relaxed);
 }
 
 // One thread per (run of SORT_SUPER groups, digit): replaces each count with
@@ -161,18 +205,17 @@ kernel void sortHistogram(uint group [[threadgroup_position_in_grid]],
 kernel void sortBlockOffsets(uint2 id [[thread_position_in_grid]],
                              device uint *table [[buffer(0)]],
                              device uint *superTable [[buffer(1)]],
-                             constant SortUniforms &u [[buffer(2)]]) {
+                             const device CountState &state [[buffer(2)]]) {
     uint run = id.x, digit = id.y;
-    if (run >= u.superCount || digit >= SORT_RADIX) return;
-    device uint *column = table + digit * u.groupCount;
-    uint end = min((run + 1) * SORT_SUPER, u.groupCount);
+    device uint *column = table + digit * state.groupCount;
+    uint end = min((run + 1) * SORT_SUPER, state.groupCount);
     uint sum = 0;
     for (uint group = run * SORT_SUPER; group < end; group++) {
         uint n = column[group];
         column[group] = sum;
         sum += n;
     }
-    superTable[digit * u.superCount + run] = sum;
+    superTable[digit * state.superCount + run] = sum;
 }
 
 // One thread per digit: replaces each run total with the occurrences in
@@ -180,11 +223,11 @@ kernel void sortBlockOffsets(uint2 id [[thread_position_in_grid]],
 kernel void sortSuperOffsets(uint digit [[thread_position_in_grid]],
                              device uint *superTable [[buffer(0)]],
                              device uint *totals [[buffer(1)]],
-                             constant SortUniforms &u [[buffer(2)]]) {
+                             const device CountState &state [[buffer(2)]]) {
     if (digit >= SORT_RADIX) return;
-    device uint *row = superTable + digit * u.superCount;
+    device uint *row = superTable + digit * state.superCount;
     uint sum = 0;
-    for (uint run = 0; run < u.superCount; run++) {
+    for (uint run = 0; run < state.superCount; run++) {
         uint n = row[run];
         row[run] = sum;
         sum += n;
@@ -204,18 +247,19 @@ kernel void sortDigitOffsets(uint id [[thread_position_in_grid]],
     }
 }
 
-// Moves each splat's key and index to its sorted position for this digit.
+// Moves each key and value to its sorted position for this digit.
 kernel void sortScatter(uint group [[threadgroup_position_in_grid]],
                         uint local [[thread_index_in_threadgroup]],
                         const device uint *keysIn [[buffer(0)]],
-                        const device uint *indicesIn [[buffer(1)]],
+                        const device uint *valuesIn [[buffer(1)]],
                         device uint *keysOut [[buffer(2)]],
-                        device uint *indicesOut [[buffer(3)]],
+                        device uint *valuesOut [[buffer(3)]],
                         const device uint *table [[buffer(4)]],
                         const device uint *superTable [[buffer(5)]],
                         const device uint *totals [[buffer(6)]],
-                        constant SortUniforms &u [[buffer(7)]]) {
-    // One bit per (digit, thread): set when that thread's splat has that digit.
+                        const device CountState &state [[buffer(7)]],
+                        constant uint &shift [[buffer(8)]]) {
+    // One bit per (digit, thread): set when that thread's element has that digit.
     threadgroup atomic_uint masks[SORT_RADIX * SORT_WORDS];
     for (uint w = 0; w < SORT_WORDS; w++) {
         atomic_store_explicit(&masks[local * SORT_WORDS + w], 0, memory_order_relaxed);
@@ -223,23 +267,23 @@ kernel void sortScatter(uint group [[threadgroup_position_in_grid]],
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     uint i = group * SORT_GROUP + local;
-    bool live = i < u.count;
+    bool live = i < state.count;
     uint key = live ? keysIn[i] : 0;
-    uint digit = sortDigit(key, u.shift);
+    uint digit = sortDigit(key, shift);
     uint word = local >> 5, bit = 1u << (local & 31);
     if (live) atomic_fetch_or_explicit(&masks[digit * SORT_WORDS + word], bit, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (!live) return;
 
-    // Rank = splats with the same digit that come earlier in this group.
+    // Rank = elements with the same digit that come earlier in this group.
     uint rank = popcount(atomic_load_explicit(&masks[digit * SORT_WORDS + word], memory_order_relaxed) & (bit - 1));
     for (uint w = 0; w < word; w++) {
         rank += popcount(atomic_load_explicit(&masks[digit * SORT_WORDS + w], memory_order_relaxed));
     }
     uint slot = totals[digit]
-              + superTable[digit * u.superCount + group / SORT_SUPER]
-              + table[digit * u.groupCount + group]
+              + superTable[digit * state.superCount + group / SORT_SUPER]
+              + table[digit * state.groupCount + group]
               + rank;
     keysOut[slot] = key;
-    indicesOut[slot] = indicesIn[i];
+    valuesOut[slot] = valuesIn[i];
 }
