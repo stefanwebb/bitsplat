@@ -1126,7 +1126,7 @@ struct Stylise {
 
 // A neighbour is behind a pixel if it is this much farther, as a share of the
 // pixel's depth, and a crease is where normals differ by more than this.
-#define OUTLINE_DEPTH_STEP 0.04
+#define OUTLINE_DEPTH_STEP 0.08
 #define OUTLINE_CREASE_COSINE 0.55
 // Last frame's palette entry is kept while its (squared) distance is within
 // this factor of the nearest entry's.

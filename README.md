@@ -59,10 +59,17 @@ Each splat stands for a small piece of surface: its normal is its thinnest axis,
 
 ## Pixel-art look
 
-A second set of options turns the render into pixel art. Each is separate, so their effects can be compared; in the window `H` lists their keys.
+A second set of options turns the render into pixel art. The quickest way to see it:
+
+```sh
+swift run -c release SplatViewer Models/pixel-dino-splats/trex-moss.ply --pixel-art
+swift run -c release SplatViewer --demo anemone --pixel-art --ramps
+```
+ Each is separate, so their effects can be compared; in the window `H` lists their keys.
 
 | Option | Key | Default | Effect |
 | --- | --- | --- | --- |
+| `--pixel-art` | `0` | off | A preset that goes well together: pixel size 4, hard edges, winner takes all, the model palette, outlines, snapping and hysteresis. Options given after it adjust it. |
 | `--pixel-size N` | `Z` `X` | 1 | Art grid: the scene is drawn on a grid N times coarser than the window and enlarged without smoothing. Rasterising work falls with the square of N. |
 | `--hard-edges` | `E` | off | Each splat is a flat disc with a crisp rim instead of a soft blob, at full opacity however small it is. Splats cover less and pixels turn opaque sooner, so it is also faster. |
 | `--winner-takes-all` | `T` | off | No blending: the nearest splat that is at least half opaque and whose disc covers the pixel is the pixel's colour, whole. Every pixel then comes straight from one splat, so an image has only the model's own few colours. For opaque models; anything translucent disappears. |

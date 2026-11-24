@@ -77,6 +77,21 @@ struct PixelArtOptions: Equatable {
         }
     }
 
+    /// A set of options that go well together: a 4-pixel grid, hard-edged
+    /// splats that own their pixels, a 16-colour palette fitted to the
+    /// model, outlines, and both kinds of steadying.
+    static var preset: PixelArtOptions {
+        var options = PixelArtOptions()
+        options.pixelSize = 4
+        options.hardEdges = true
+        options.ownerTakesAll = true
+        options.palette = .model
+        options.outlines = true
+        options.snap = true
+        options.hysteresis = true
+        return options
+    }
+
     /// Whether the image goes through the art grid (as opposed to straight
     /// into the target).
     var usesArtGrid: Bool { pixelSize > 1 || stylises }
@@ -85,7 +100,8 @@ struct PixelArtOptions: Equatable {
     var stylises: Bool { palette != .none || outlines || creases }
 
     var summary: [String] {
-        ["Z X  pixel size \(pixelSize)",
+        ["0  pixel-art preset",
+         "Z X  pixel size \(pixelSize)",
          "E  hard edges \(hardEdges ? "on" : "off")",
          "T  winner takes all \(ownerTakesAll ? "on" : "off")",
          "Q  square splats \(squareSplats ? "on" : "off")",
@@ -98,7 +114,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-size N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
@@ -107,6 +123,7 @@ struct PixelArtOptions: Equatable {
 
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         switch flag {
+        case "--pixel-art": self = .preset       // options after it adjust the preset
         case "--pixel-size":
             guard let size = Int(value() ?? ""), (1...16).contains(size) else { throw LoadError("--pixel-size expects a number from 1 to 16") }
             pixelSize = size
@@ -147,6 +164,7 @@ struct PixelArtOptions: Equatable {
 
     mutating func handleKey(_ key: String) -> Bool {
         switch key {
+        case "0": self = self == PixelArtOptions() ? .preset : PixelArtOptions()
         case "z": pixelSize = max(1, pixelSize - 1)
         case "x": pixelSize = min(16, pixelSize + 1)
         case "e": hardEdges.toggle()
