@@ -99,12 +99,14 @@ struct RenderOptions: Equatable {
 
     /// Handles a command-line flag. Returns false if it is not a render option.
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
+        if flag == "--pixel-art" { lit = true }      // the preset is lit; --no-lit after it undoes that
         if try pixel.parse(flag, value: value) { return true }
         switch flag {
         case "--no-compensation": compensateOpacity = false
         case "--no-tile-test": exactTileTest = false
         case "--no-opacity-cutoff": opacityCutoff = false
         case "--lit": lit = true
+        case "--no-lit": lit = false
         case "--ambient":
             guard let v = Float(value() ?? ""), (0...1).contains(v) else { throw LoadError("--ambient expects a level from 0 to 1") }
             ambient = v
@@ -141,11 +143,14 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--ambient LEVEL] [--light-backdrop] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] " + PixelArtOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] " + PixelArtOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
-        if pixel.handleKey(key) { return true }
+        if pixel.handleKey(key) {
+            if key == "0" { lit = pixel != PixelArtOptions() }      // lighting goes on and off with the preset
+            return true
+        }
         switch key {
         case "1": compensateOpacity.toggle()
         case "2": exactTileTest.toggle()

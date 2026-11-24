@@ -46,7 +46,7 @@ Features can be switched on and off. On the command line they work with `--snaps
 | `--no-tile-test` | `2` | on | Exact tile test: a splat is listed only in tiles its ellipse reaches, not every tile its bounding box touches. Same image, shorter lists. The GPU applies it only when splats average 8 or more tile entries, below which it costs more than it saves. |
 | `--no-opacity-cutoff` | `3` | on | Opacity-aware cut-off: a faint splat's footprint ends where its alpha falls below 1/255, the least an 8-bit image can show, so it covers fewer pixels and tiles. Splats fainter than 1/255 everywhere are culled. |
 | `--cutoff R2` | `-` `=` | 4 | The r² at which every footprint ends at the latest. 4 cuts an opaque splat where its alpha is still 4.7/255; 5.54 cuts it at 1/255, for softer edges at 38% more area. |
-| `--lit` | `L` | off | Lighting: shade each splat by its normal with one directional light. Only meaningful for models made of flat, surface-aligned splats. |
+| `--lit`, `--no-lit` | `L` | off | Lighting (on with `--pixel-art`): shade each splat by its normal with one directional light. Only meaningful for models made of flat, surface-aligned splats. |
 | `--ambient LEVEL` | `,` `.` | 0.35 | With lighting, the share of light reaching surfaces that face away from the light: 0 leaves shadows black, 1 removes shading. |
 | `--light-backdrop` | `8` | off | A lighter background, so that a model's dark parts stand out from it. |
 | `--view color\|depth\|normals\|sortError` | `V` | color | Show the depth or the normal of the surface each pixel shows instead of the colours, or highlight pixels where splats were blended out of depth order (red from 0.01% of the scene's depth range, to white at 1%). |
@@ -72,7 +72,7 @@ swift run -c release SplatViewer --demo anemone --pixel-art --ramps
 
 | Option | Key | Default | Effect |
 | --- | --- | --- | --- |
-| `--pixel-art` | `0` | off | A preset that goes well together: pixel size 4, hard edges, top-k blending of the nearest 3 surfaces, the `vga` palette, outlines, snapping and hysteresis. Winner takes all and the depth test are on underneath, so turning top-k off with `I` leaves one depth-tested winner per pixel. Options given after it adjust it, e.g. `--palette model`. |
+| `--pixel-art` | `0` | off | A preset that goes well together: pixel size 4, hard edges, top-k blending of the nearest 3 surfaces, the `vga` palette, outlines, snapping and hysteresis, with lighting (`--lit`) turned on. Winner takes all and the depth test are on underneath, so turning top-k off with `I` leaves one depth-tested winner per pixel. Options given after it adjust it, e.g. `--palette model` or `--no-lit`. |
 | `--pixel-size N` | `Z` `X` | 1 | Art grid: the scene is drawn on a grid N times coarser than the window and enlarged without smoothing. Rasterising work falls with the square of N. |
 | `--pixels-across N` | `K` | off | Ties the pixels to the model instead of the screen: the scene is always N art pixels across, however near the camera is, so zooming in makes its pixels bigger instead of giving it more of them, as with a sprite. `K` in the window turns it on at whatever the scene has at that moment, and `Z` `X` then make it finer or coarser. Zooming in gets cheaper, since the grid has fewer pixels. |
 | `--hard-edges` | `E` | off | Each splat is a flat disc with a crisp rim instead of a soft blob, at full opacity however small it is. Splats cover less and pixels turn opaque sooner, so it is also faster. |
