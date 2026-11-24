@@ -70,6 +70,8 @@ struct PixelArtOptions: Equatable {
         case none
         case model          // drawn from the model's own colours
         case pico8, sweetie16, gameboy
+        case ega            // the 16 colours of the IBM EGA and CGA
+        case vga            // the 256 colours a VGA card starts with in mode 13h
 
         /// The fixed palettes, as sRGB hex.
         var hex: [UInt32]? {
@@ -80,8 +82,44 @@ struct PixelArtOptions: Equatable {
             case .sweetie16: return [0x1A1C2C, 0x5D275D, 0xB13E53, 0xEF7D57, 0xFFCD75, 0xA7F070, 0x38B764, 0x257179,
                                      0x29366F, 0x3B5DC9, 0x41A6F6, 0x73EFF7, 0xF4F4F4, 0x94B0C2, 0x566C86, 0x333C57]
             case .gameboy: return [0x0F380F, 0x306230, 0x8BAC0F, 0x9BBC0F]
+            case .ega: return Palette.egaColors
+            case .vga: return Palette.vgaColors
             }
         }
+
+        private static let egaColors: [UInt32] = [0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
+                                                  0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF]
+
+        /// The VGA's default palette is made by rule: the 16 EGA colours, 16
+        /// greys, then 24 hues around the colour wheel at three saturations
+        /// and three brightnesses. (Its last 8 entries are black, and some
+        /// colours occur twice; each is listed once here, 244 in all.)
+        private static let vgaColors: [UInt32] = {
+            // Levels are the card's own 6-bit ones.
+            let greys: [UInt32] = [0, 5, 8, 11, 14, 17, 20, 24, 28, 32, 36, 40, 45, 50, 56, 63]
+            // From the dimmest to the brightest channel of a hue, in five
+            // steps: full, medium and low saturation, for each brightness.
+            let ranges: [[UInt32]] = [[0, 16, 31, 47, 63], [31, 39, 47, 55, 63], [45, 49, 54, 58, 63],
+                                      [0, 7, 14, 21, 28], [14, 17, 21, 24, 28], [20, 22, 24, 26, 28],
+                                      [0, 4, 8, 12, 16], [8, 10, 12, 14, 16], [11, 12, 13, 15, 16]]
+            // Blue, round through magenta, red, yellow, green and cyan: which
+            // step of the range each channel takes.
+            var wheel: [(Int, Int, Int)] = []
+            for step in 0..<4 { wheel.append((step, 0, 4)) }
+            for step in 0..<4 { wheel.append((4, 0, 4 - step)) }
+            for step in 0..<4 { wheel.append((4, step, 0)) }
+            for step in 0..<4 { wheel.append((4 - step, 4, 0)) }
+            for step in 0..<4 { wheel.append((0, 4, step)) }
+            for step in 0..<4 { wheel.append((0, 4 - step, 4)) }
+            func eight(_ six: UInt32) -> UInt32 { six << 2 | six >> 4 }
+            var colors = egaColors
+            colors += greys.map { eight($0) << 16 | eight($0) << 8 | eight($0) }
+            for range in ranges {
+                colors += wheel.map { eight(range[$0.0]) << 16 | eight(range[$0.1]) << 8 | eight(range[$0.2]) }
+            }
+            var seen = Set<UInt32>()
+            return colors.filter { seen.insert($0).inserted }
+        }()
     }
 
     /// A set of options that go well together: a 4-pixel grid, hard-edged
@@ -123,7 +161,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|vga] [--palette-size N] [--dither AMOUNT] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
@@ -219,6 +257,7 @@ struct StyliseUniforms {
     var outlines: UInt32 = 0        // bit 0: draw outlines; bit 1: draw creases; bit 2: last frame's palette choices are usable
     var anchor: SIMD2<Int32> = .zero    // the art pixel a fixed point of the scene is pinned to
     var history: SIMD2<Int32> = .zero   // how far that pixel has moved since last frame
+    var background: SIMD4<Float> = .zero    // what shows where nothing is drawn
 }
 
 /// Colour in OKLab, where distances match how different colours look.

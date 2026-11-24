@@ -913,7 +913,7 @@ final class Renderer {
                                           chromaWeight: paletteMatch.chromaWeight, lightnessScale: paletteMatch.lightnessScale,
                                           lightnessOffset: paletteMatch.lightnessOffset,
                                           outlines: (pixel.outlines ? 1 : 0) | (pixel.creases ? 2 : 0),
-                                          anchor: anchor)
+                                          anchor: anchor, background: Renderer.background)
             // Last frame's palette choices can be used if there was a last
             // frame on this grid with this palette.
             var turn = 0

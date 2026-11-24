@@ -1150,6 +1150,7 @@ struct Stylise {
     uint outlines;       // bit 0: draw outlines; bit 1: draw creases; bit 2: last frame's palette choices are usable
     int2 anchor;         // the art pixel a fixed point of the scene is pinned to; patterns are laid out from it
     int2 history;        // how far that pixel has moved since last frame
+    float4 background;   // what shows where nothing is drawn
 };
 
 // A neighbour is behind a pixel if it is this much farther, as a share of the
@@ -1249,7 +1250,10 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
         // second should show; the pattern decides which pixels those are.
         // A pixel that is on a palette colour is never disturbed. Lower
         // strengths narrow the band around the midpoint where mixing happens.
-        if (s.dither > 0.0 && s.paletteCount > 1) {
+        // Empty background is left out: it is one flat colour, and should
+        // become one palette colour, not a checkerboard of two.
+        bool empty = all(abs(color - s.background.rgb) < 1.0 / 255.0);
+        if (s.dither > 0.0 && s.paletteCount > 1 && !empty) {
             float3 span = (palette[second].lab.xyz - palette[best].lab.xyz) * sqrt(weight);
             float along = dot((lab - palette[best].lab.xyz) * sqrt(weight), span) / max(dot(span, span), 1e-9);
             float share = 0.5 + (along - 0.5) / s.dither;
