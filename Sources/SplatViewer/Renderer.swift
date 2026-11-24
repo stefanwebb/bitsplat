@@ -31,7 +31,8 @@ struct Uniforms {
     var rampCount: UInt32 = 1
     var rampSteps: UInt32 = 1
     var previousShift: SIMD2<Float> = .zero
-    var pad3: SIMD2<Float> = .zero
+    var topK: UInt32 = 0
+    var pad3: UInt32 = 0
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -120,7 +121,8 @@ final class Renderer {
         static let ownerTakesAll = RasterFeatures(rawValue: 1 << 4) // OWNER_TAKES_ALL
         static let squareSplats = RasterFeatures(rawValue: 1 << 5)  // SQUARE_SPLATS
         static let depthTest = RasterFeatures(rawValue: 1 << 6)     // DEPTH_TEST
-        static let count = 7
+        static let topK = RasterFeatures(rawValue: 1 << 7)          // TOP_K
+        static let count = 8
     }
 
     private var depthPasses: Int { options.depthBits / 8 }      // the sort takes 8 bits a pass
@@ -168,6 +170,10 @@ final class Renderer {
         var margin: Float                       // how far a splat can reach beyond its centre
         var oriented = false                    // its splats' normals point outwards from a closed surface
         var surface = false                     // its splats tile a mesh: an opaque sheet, not a cloud
+        /// How far most splats' surfaces stray from their centres in depth.
+        /// Per-ray ordering is allowed this much against the order of
+        /// centres, and the walk for it goes this far past what it has found.
+        var stray: Float = 0
         var poseVersion = 0                     // bumped each time it is re-posed
         // Levels of detail, finest first: each is a run of the model's splats
         // with the spacing between them. A plain model has one, of spacing 0.
@@ -562,6 +568,11 @@ final class Renderer {
             }
             described.append(Model(first: levels[0].first, count: all.count - levels[0].first, center: framing.center, radius: reach,
                                    margin: margin * 2, levels: levels, framing: framing))
+            // Nearly all splats, not all: a few huge ones would make every
+            // pixel's walk for its nearest surfaces as long as its whole list.
+            let step = max(cloud.count / 20_000, 1)
+            let sizes = stride(from: 0, to: cloud.count, by: step).map { Renderer.reach(covarianceTrace: cloud.splats[$0].covarianceTrace) }.sorted()
+            described[described.count - 1].stray = sizes.isEmpty ? 0 : sizes[min(sizes.count * 95 / 100, sizes.count - 1)] * 0.5
         }
         // A bound model reserves room in the splat buffer; the first pose fills it in.
         var posable: [Skinned] = []
@@ -601,6 +612,7 @@ final class Renderer {
                                    margin: Renderer.reach(covarianceTrace: widest) * model.reach,
                                    oriented: !model.doubleSided,
                                    surface: true,
+                                   stray: Renderer.reach(covarianceTrace: widest) * 0.5,
                                    levels: model.levels.map { (all.count + $0.splats.lowerBound, $0.splats.count, $0.spacing) },
                                    framing: bounds))
             all.append(contentsOf: [GPUSplat](repeating: .empty,
@@ -811,10 +823,11 @@ final class Renderer {
                         instanceCount: UInt32(instances.count),
                         keyMax: UInt32((1 << options.depthBits) - 1),
                         // Plus two steps of the sort key, within which the order of centres is not exact.
-                        reach: (instances.map { models[$0.model].margin * $0.transform.linear.largestStretch }.max() ?? 0)
+                        reach: (instances.map { models[$0.model].stray * $0.transform.linear.largestStretch }.max() ?? 0)
                             + 2 * depthRange / Float((1 << options.depthBits) - 1),
                         rampCount: UInt32(rampCount),
-                        rampSteps: UInt32(options.pixel.rampSteps))
+                        rampSteps: UInt32(options.pixel.rampSteps),
+                        topK: UInt32(options.pixel.topK))
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -931,6 +944,7 @@ final class Renderer {
         if pixel.hardEdges { features.insert(.hardEdges) }
         if pixel.ownerTakesAll { features.insert(.ownerTakesAll) }
         if pixel.ownerTakesAll && pixel.depthTest { features.insert(.depthTest) }
+        if pixel.topK > 0 { features.insert(.topK) }
         if pixel.squareSplats { features.insert(.squareSplats) }
         guard let rasterKernel = try? rasterKernel(features) else {
             encoder.endEncoding()

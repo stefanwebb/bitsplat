@@ -28,6 +28,11 @@ struct PixelArtOptions: Equatable {
     /// nearest. Where discs overlap, the boundary between them then stays
     /// put in the scene instead of moving as the camera turns.
     var depthTest = false
+    /// Top-k blending, 0 for off or 2 to 4: each pixel blends only its k
+    /// nearest surfaces, ordered along the pixel's own ray, in place of
+    /// winner takes all (which it overrides). Overlapping splats cross-fade
+    /// where they meet instead of one cutting the other off.
+    var topK = 0
     /// Draw each splat as a rectangle along its own axes instead of an
     /// ellipse; a round splat becomes a square that is square to the screen.
     var squareSplats = false
@@ -187,6 +192,7 @@ struct PixelArtOptions: Equatable {
          "K  pixels tied to \(tiedToModel ? "the model" : "the screen")",
          "E  hard edges \(hardEdges ? "on" : "off")",
          "T  winner takes all \(ownerTakesAll ? "on" : "off")",
+         "I  top-k blending \(topK == 0 ? "off" : "nearest \(topK)")",
          "J  depth test \(depthTest ? "on" : "off")\(depthTest && !ownerTakesAll ? " (needs winner takes all)" : "")",
          "Q  square splats \(squareSplats ? "on" : "off")",
          "M  colour ramps \(ramps ? "\(rampColors) x \(rampSteps) shades" : "off")",
@@ -199,10 +205,10 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
-    var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
+    var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
 
     static let mostColors = 64      // must match PALETTE_MAX
 
@@ -220,6 +226,9 @@ struct PixelArtOptions: Equatable {
         case "--hard-edges": hardEdges = true
         case "--winner-takes-all": ownerTakesAll = true
         case "--depth-test": (ownerTakesAll, depthTest) = (true, true)
+        case "--top-k":
+            guard let k = Int(value() ?? ""), (2...4).contains(k) else { throw LoadError("--top-k expects 2, 3 or 4") }
+            topK = k
         case "--square-splats": squareSplats = true
         case "--ramps": ramps = true
         case "--ramp-colors":
@@ -268,6 +277,7 @@ struct PixelArtOptions: Equatable {
         case "e": hardEdges.toggle()
         case "t": ownerTakesAll.toggle()
         case "j": depthTest.toggle()
+        case "i": topK = topK == 0 ? 2 : topK == 4 ? 0 : topK + 1
         case "q": squareSplats.toggle()
         case "m": ramps.toggle()
         case "s": snap.toggle()

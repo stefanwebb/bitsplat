@@ -90,7 +90,8 @@ struct Uniforms {
     uint rampCount;           // colour ramps, and
     uint rampSteps;           // the shades in each, dark to light
     float2 previousShift;     // the shift in the frame the occlusion buffer was filled from
-    float2 pad3;
+    uint topK;                // with TOP_K: how many surfaces each pixel blends
+    uint pad3;
 };
 
 // One placement of a model. Must match `GPUInstance` in Scene.swift.
@@ -138,10 +139,12 @@ constant bool WRITE_OCCLUSION [[function_constant(2)]];   // record how deep eac
 constant bool HARD_EDGES [[function_constant(3)]];    // draw splats as flat discs with a crisp rim
 constant bool OWNER_TAKES_ALL [[function_constant(4)]];   // the nearest splat that is at least half there owns the pixel
 constant bool SQUARE_SPLATS [[function_constant(5)]];     // splats are rectangles along their own axes, not ellipses
+constant bool TOP_K [[function_constant(7)]];             // each pixel blends only its few nearest surfaces, in exact order
 constant bool DEPTH_TEST [[function_constant(6)]];        // a pixel's owner is the splat whose surface is nearest along the pixel's own ray
 
 // A hard-edged splat is fully there out to r^2 = HARD_EDGE, where a Gaussian
 // would have faded to a sixth, and gone within a narrow band either side.
+#define TOP_K_ALPHA 0.1       // a surface counts towards a pixel's k from this alpha up
 #define HARD_EDGE 1.8
 #define HARD_BAND 0.25
 
@@ -991,7 +994,10 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
     // The window: always full, nearest first in x. It starts out holding
     // empty fragments nearer than anything, which blend as nothing when
     // pushed out.
-    float4 heldDepth = float4(-1e30);
+    // With top-k blending the same registers hold the nearest surfaces
+    // found so far, nearest first, and start out empty.
+    float4 heldDepth = float4(TOP_K ? INFINITY : -1e30);
+    bool more = false;      // top-k: surfaces lie beyond the ones kept
     float4 heldR = float4(0), heldG = float4(0), heldB = float4(0), heldA = float4(0);
     uint4 heldSlot = uint4(0);
 
@@ -1019,6 +1025,37 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         }
         float falloff = HARD_EDGES ? saturate((HARD_EDGE + HARD_BAND - r2) / (2.0 * HARD_BAND)) : exp(-r2);
         Fragment f = { float4(float3(p.color.rgb), float(p.color.a) * falloff), 0.0, slot };
+        if (TOP_K) {
+            // Blend only the pixel's k nearest surfaces, ordered by where
+            // each meets the pixel's own ray. Like the depth test, this does
+            // not depend on the order of centres, so overlapping splats do
+            // not swap places as the camera turns; unlike it, each surface
+            // comes in with its own alpha, so where two cross, one fades
+            // into the other instead of cutting it off. Faint fringes are
+            // left out, or they would use up the k places.
+            if (f.color.a < TOP_K_ALPHA) continue;
+            float3 plane = float3(surfaces[slot].plane);
+            float centreDepth = 1.0 / max(dot(plane, float3(p.centre, 1)), 1e-12);
+            float farthest = u.topK >= 4 ? heldDepth.w : u.topK == 3 ? heldDepth.z : u.topK == 2 ? heldDepth.y : heldDepth.x;
+            // Nothing later can be among the k nearest once centres are
+            // farther than the k-th by more than a surface strays from its centre.
+            if (centreDepth - u.reach > farthest) { more = true; break; }
+            f.depth = clamp(1.0 / max(dot(plane, float3(point, 1)), 1e-12), centreDepth - u.reach, centreDepth + u.reach);
+            if (f.depth >= farthest) { more = true; continue; }
+            if (farthest < INFINITY) more = true;       // the k-th is pushed out
+            // Each place keeps what it has if that is nearer than the
+            // newcomer, takes the newcomer if the place before it kept
+            // its own, and otherwise takes what the place before it had.
+            bool4 keep = heldDepth < f.depth;
+            bool4 here = bool4(true, keep.xyz);
+            heldDepth = select(select(float4(0, heldDepth.xyz), float4(f.depth), here), heldDepth, keep);
+            heldR = select(select(float4(0, heldR.xyz), float4(f.color.r), here), heldR, keep);
+            heldG = select(select(float4(0, heldG.xyz), float4(f.color.g), here), heldG, keep);
+            heldB = select(select(float4(0, heldB.xyz), float4(f.color.b), here), heldB, keep);
+            heldA = select(select(float4(0, heldA.xyz), float4(f.color.a), here), heldA, keep);
+            heldSlot = select(select(uint4(0, heldSlot.xyz), uint4(f.slot), here), heldSlot, keep);
+            continue;
+        }
         if (OWNER_TAKES_ALL) {
             // No blending: the first splat that is at least half opaque, and
             // whose disc (the same disc hard edges draw) covers the pixel,
@@ -1049,7 +1086,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
             break;
         }
         if (TRACK_DEPTH) f.depth = 1.0 / max(dot(float3(surfaces[slot].plane), float3(point, 1)), 1e-12);
-        if (USE_WINDOW && f.depth > heldDepth.x) {
+        if (USE_WINDOW && !TOP_K && f.depth > heldDepth.x) {
             // The window's nearest goes next and the newcomer takes its
             // place in order: each position gets the fragment after it if
             // that one is nearer than the newcomer, otherwise the newcomer
@@ -1070,7 +1107,20 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         if (blend.remaining < 1.0 / 255.0) break;
     }
     if (DEPTH_TEST && nearest.depth < INFINITY) blendOver(blend, nearest);
-    if (USE_WINDOW) {
+    if (TOP_K) {
+        for (uint k = 0; k < min(u.topK, 4u); k++) {
+            if (heldDepth[k] == INFINITY) break;
+            blendOver(blend, Fragment { float4(heldR[k], heldG[k], heldB[k], heldA[k]), heldDepth[k], heldSlot[k] });
+        }
+        // Where more surfaces lay behind, the pixel is inside the model:
+        // what the k let through would have been covered by them, not by
+        // the background, so the k share the pixel between them.
+        if (more && blend.remaining < 1.0) {
+            blend.color /= 1.0 - blend.remaining;
+            blend.remaining = 0.0;
+        }
+    }
+    if (USE_WINDOW && !TOP_K) {
         for (uint k = 0; k < 4; k++) {
             if (blend.remaining < 1.0 / 255.0) break;
             blendOver(blend, Fragment { float4(heldR[k], heldG[k], heldB[k], heldA[k]), heldDepth[k], heldSlot[k] });
@@ -1254,7 +1304,11 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
         // two entries would flip between them from frame to frame as the
         // picture shifts by a hair. If the entry this bit of the scene had
         // last frame is still nearly as close as the nearest, it keeps it.
-        if (s.outlines & 4u) {
+        // Not where nothing is drawn: under a fixed palette the background
+        // is rarely exactly an entry, so whatever the model left behind as
+        // it moved away would count as nearly as close, and stay for good.
+        bool empty = all(abs(color - s.background.rgb) < 1.0 / 255.0);
+        if ((s.outlines & 4u) && !empty) {
             int2 from = int2(pixel) - s.history;
             if (all(from >= 0) && all(from < int2(s.size))) {
                 uint before = chosenBefore.read(uint2(from)).r;
@@ -1276,7 +1330,6 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
         // strengths narrow the band around the midpoint where mixing happens.
         // Empty background is left out: it is one flat colour, and should
         // become one palette colour, not a checkerboard of two.
-        bool empty = all(abs(color - s.background.rgb) < 1.0 / 255.0);
         if (s.dither > 0.0 && s.paletteCount > 1 && !empty) {
             float3 span = (palette[second].lab.xyz - palette[best].lab.xyz) * sqrt(weight);
             float along = dot((lab - palette[best].lab.xyz) * sqrt(weight), span) / max(dot(span, span), 1e-9);
