@@ -115,7 +115,8 @@ final class Renderer {
         static let occlusion = RasterFeatures(rawValue: 1 << 2)     // WRITE_OCCLUSION
         static let hardEdges = RasterFeatures(rawValue: 1 << 3)     // HARD_EDGES
         static let ownerTakesAll = RasterFeatures(rawValue: 1 << 4) // OWNER_TAKES_ALL
-        static let count = 5
+        static let squareSplats = RasterFeatures(rawValue: 1 << 5)  // SQUARE_SPLATS
+        static let count = 6
     }
 
     private var depthPasses: Int { options.depthBits / 8 }      // the sort takes 8 bits a pass
@@ -750,6 +751,7 @@ final class Renderer {
         if recordOcclusion { features.insert(.occlusion) }
         if pixel.hardEdges { features.insert(.hardEdges) }
         if pixel.ownerTakesAll { features.insert(.ownerTakesAll) }
+        if pixel.squareSplats { features.insert(.squareSplats) }
         guard let rasterKernel = try? rasterKernel(features) else {
             encoder.endEncoding()
             return nil

@@ -116,6 +116,7 @@ struct Instance {
 #define FLAG_OCCLUSION 32u     // drop splats that the previous frame shows to be hidden
 #define FLAG_HARD 64u          // splats are flat discs with a crisp rim, not soft blobs
 #define FLAG_OWNER 128u        // one splat owns each pixel; there is no blending
+#define FLAG_SQUARE 256u       // splats are rectangles along their own axes, not ellipses
 
 #define OCCLUSION_BLOCK 16u    // pixels along a block's edge; must match Renderer.occlusionBlock
 
@@ -131,6 +132,7 @@ constant bool TRACK_DEPTH [[function_constant(1)]];   // work out each blended s
 constant bool WRITE_OCCLUSION [[function_constant(2)]];   // record how deep each block of pixels is opaque
 constant bool HARD_EDGES [[function_constant(3)]];    // draw splats as flat discs with a crisp rim
 constant bool OWNER_TAKES_ALL [[function_constant(4)]];   // the nearest splat that is at least half there owns the pixel
+constant bool SQUARE_SPLATS [[function_constant(5)]];     // splats are rectangles along their own axes, not ellipses
 
 // A hard-edged splat is fully there out to r^2 = HARD_EDGE, where a Gaussian
 // would have faded to a sixth, and gone within a narrow band either side.
@@ -365,6 +367,10 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     if (u.flags & (FLAG_HARD | FLAG_OWNER)) cut = min(cut, HARD_EDGE + HARD_BAND);
     else if (u.flags & FLAG_OPACITY_CUT) cut = min(cut, log(255.0 * opacity));
     if (cut <= 0.0) return false;
+    // A rectangle is as wide as the ellipse along each axis, so its corners
+    // lie on the ellipse of twice the r^2. The footprint kept here stays an
+    // ellipse, the larger one, and the rasteriser draws the rectangle inside it.
+    if (u.flags & FLAG_SQUARE) cut *= 2.0;
     float2 m1 = major * axis1, m2 = minor * axis2;
     float2 reach = sqrt(cut * (m1 * m1 + m2 * m2));
     if (any(abs(centre) - reach > u.viewport * 0.5)) return false;
@@ -933,6 +939,19 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         float2 d = point - p.centre;
         float r2 = footprintR2(p, d);
         if (r2 > p.cut) continue;
+        if (SQUARE_SPLATS) {
+            // Take the ellipse apart into its axes and measure along each
+            // separately: r^2 becomes the larger of the two terms that an
+            // ellipse adds, which is constant on rectangles. A round splat
+            // has no axes of its own and comes out square to the screen.
+            float a = p.conic.x, b = p.conic.y, c = p.conic.z;
+            float mid = 0.5 * (a + c), spread = length(float2(0.5 * (a - c), b));
+            float2 e = float2(b, mid + spread - a);
+            e = dot(e, e) > 1e-12 * mid * mid ? normalize(e) : float2(1, 0);
+            float along = dot(d, e), across = dot(d, float2(-e.y, e.x));
+            r2 = max((mid + spread) * along * along, max(mid - spread, 0.0) * across * across);
+            if (2.0 * r2 > p.cut) continue;
+        }
         float falloff = HARD_EDGES ? saturate((HARD_EDGE + HARD_BAND - r2) / (2.0 * HARD_BAND)) : exp(-r2);
         Fragment f = { float4(float3(p.color.rgb), float(p.color.a) * falloff), 0.0, slot };
         if (OWNER_TAKES_ALL) {

@@ -16,6 +16,9 @@ struct PixelArtOptions: Equatable {
     /// pixel is that pixel's colour, whole. For opaque models. The reorder
     /// window has nothing to reorder with this on.
     var ownerTakesAll = false
+    /// Draw each splat as a rectangle along its own axes instead of an
+    /// ellipse; a round splat becomes a square that is square to the screen.
+    var squareSplats = false
     /// Snap every pixel to the nearest colour of a small palette.
     var palette = Palette.none
     /// How many colours the palette drawn from the model has.
@@ -55,14 +58,15 @@ struct PixelArtOptions: Equatable {
         ["Z X  pixel size \(pixelSize)",
          "E  hard edges \(hardEdges ? "on" : "off")",
          "T  winner takes all \(ownerTakesAll ? "on" : "off")",
+         "Q  square splats \(squareSplats ? "on" : "off")",
          "C  palette \(palette.rawValue)\(palette == .model ? ", \(paletteSize) colours" : "")",
          "D  dither \(dither > 0 ? String(format: "%.2f", dither) : "off")"]
     }
 
-    static let usage = "[--pixel-size N] [--hard-edges] [--winner-takes-all] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT]"
+    static let usage = "[--pixel-size N] [--hard-edges] [--winner-takes-all] [--square-splats] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
-    var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll ? 128 : 0) }
+    var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll ? 128 : 0) | (squareSplats ? 256 : 0) }
 
     static let mostColors = 64      // must match PALETTE_MAX
 
@@ -73,6 +77,7 @@ struct PixelArtOptions: Equatable {
             pixelSize = size
         case "--hard-edges": hardEdges = true
         case "--winner-takes-all": ownerTakesAll = true
+        case "--square-splats": squareSplats = true
         case "--palette":
             guard let choice = Palette(rawValue: value() ?? "") else {
                 throw LoadError("--palette expects one of: \(Palette.allCases.map(\.rawValue).joined(separator: ", "))")
@@ -97,6 +102,7 @@ struct PixelArtOptions: Equatable {
         case "x": pixelSize = min(16, pixelSize + 1)
         case "e": hardEdges.toggle()
         case "t": ownerTakesAll.toggle()
+        case "q": squareSplats.toggle()
         case "c": palette = Palette.allCases[(Palette.allCases.firstIndex(of: palette)! + 1) % Palette.allCases.count]
         case "d": dither = dither > 0 ? 0 : 0.5
         default: return false
