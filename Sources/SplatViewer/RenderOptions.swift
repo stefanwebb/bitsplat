@@ -62,7 +62,7 @@ struct RenderOptions: Equatable {
 
     /// Bit flags as the shaders read them. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 {
-        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0)
+        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0) | pixel.flags
     }
 
     /// One line per option, for the viewer's overlay.

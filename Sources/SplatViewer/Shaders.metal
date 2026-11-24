@@ -114,6 +114,7 @@ struct Instance {
 #define FLAG_LIT 8u            // shade each splat by its normal
 #define FLAG_GBUFFER 16u       // write depth and normal textures as well as the image
 #define FLAG_OCCLUSION 32u     // drop splats that the previous frame shows to be hidden
+#define FLAG_HARD 64u          // splats are flat discs with a crisp rim, not soft blobs
 
 #define OCCLUSION_BLOCK 16u    // pixels along a block's edge; must match Renderer.occlusionBlock
 
@@ -127,6 +128,12 @@ struct Instance {
 constant bool USE_WINDOW [[function_constant(0)]];    // each pixel holds back four splats to put them in exact depth order
 constant bool TRACK_DEPTH [[function_constant(1)]];   // work out each blended splat's depth at the pixel
 constant bool WRITE_OCCLUSION [[function_constant(2)]];   // record how deep each block of pixels is opaque
+constant bool HARD_EDGES [[function_constant(3)]];    // draw splats as flat discs with a crisp rim
+
+// A hard-edged splat is fully there out to r^2 = HARD_EDGE, where a Gaussian
+// would have faded to a sixth, and gone within a narrow band either side.
+#define HARD_EDGE 1.8
+#define HARD_BAND 0.25
 
 // The piece of surface a visible splat stands for: a plane through its
 // centre. Along a pixel's ray, 1 / depth is linear in the pixel position, so
@@ -331,7 +338,8 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     c += u.filterVariance;
     float4 authored = unpack_unorm4x8_to_float(s.color);
     float opacity = authored.a;
-    if (u.flags & FLAG_COMPENSATE) opacity *= clamp(sqrt(sharp / (a * c - b * b)), 0.005, 1.0);
+    // A hard-edged disc is meant to cover what it covers, so it keeps its opacity.
+    if ((u.flags & FLAG_COMPENSATE) && !(u.flags & FLAG_HARD)) opacity *= clamp(sqrt(sharp / (a * c - b * b)), 0.005, 1.0);
 
     // Eigen-decompose to get the ellipse axes; each is sqrt(2) sigma long,
     // so a pixel offset d has r^2 = (d.axis1 / major)^2 + (d.axis2 / minor)^2
@@ -352,7 +360,8 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // opacity * exp(-r^2) = 1/255. Drop the splat if it is invisible
     // everywhere, or if the bounding box of its ellipse misses the viewport.
     float cut = u.maxCut;
-    if (u.flags & FLAG_OPACITY_CUT) cut = min(cut, log(255.0 * opacity));
+    if (u.flags & FLAG_HARD) cut = min(cut, HARD_EDGE + HARD_BAND);
+    else if (u.flags & FLAG_OPACITY_CUT) cut = min(cut, log(255.0 * opacity));
     if (cut <= 0.0) return false;
     float2 m1 = major * axis1, m2 = minor * axis2;
     float2 reach = sqrt(cut * (m1 * m1 + m2 * m2));
@@ -922,7 +931,8 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         float2 d = point - p.centre;
         float r2 = footprintR2(p, d);
         if (r2 > p.cut) continue;
-        Fragment f = { float4(float3(p.color.rgb), float(p.color.a) * exp(-r2)), 0.0, slot };
+        float falloff = HARD_EDGES ? saturate((HARD_EDGE + HARD_BAND - r2) / (2.0 * HARD_BAND)) : exp(-r2);
+        Fragment f = { float4(float3(p.color.rgb), float(p.color.a) * falloff), 0.0, slot };
         if (TRACK_DEPTH) f.depth = 1.0 / max(dot(float3(surfaces[slot].plane), float3(point, 1)), 1e-12);
         if (USE_WINDOW && f.depth > heldDepth.x) {
             // The window's nearest goes next and the newcomer takes its

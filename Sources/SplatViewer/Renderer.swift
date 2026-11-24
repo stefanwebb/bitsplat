@@ -105,6 +105,18 @@ final class Renderer {
     private let library: MTLLibrary
     private var rasterKernels: [UInt32: MTLComputePipelineState] = [:]    // by which of its optional parts are compiled in
 
+    /// The rasteriser's optional parts. Each is a compile-time constant of
+    /// the kernel, numbered by its bit, so that a part that is off costs
+    /// nothing. Must match the function constants in Shaders.metal.
+    private struct RasterFeatures: OptionSet {
+        let rawValue: UInt32
+        static let window = RasterFeatures(rawValue: 1 << 0)        // USE_WINDOW
+        static let trackDepth = RasterFeatures(rawValue: 1 << 1)    // TRACK_DEPTH
+        static let occlusion = RasterFeatures(rawValue: 1 << 2)     // WRITE_OCCLUSION
+        static let hardEdges = RasterFeatures(rawValue: 1 << 3)     // HARD_EDGES
+        static let count = 4
+    }
+
     private var depthPasses: Int { options.depthBits / 8 }      // the sort takes 8 bits a pass
     private static let tileSide = 256           // most tiles across or down; must match TILE_SIDE
     private static let smallestTile = 4         // pixels; doubled until the tile lists fit
@@ -263,23 +275,21 @@ final class Renderer {
             throw LoadError("Could not create the G-buffer textures.")
         }
         noGBuffer = none
-        _ = try rasterKernel(window: options.sortWindow, trackDepth: options.sortWindow, writeOcclusion: options.occlusionCulling)
+        _ = try rasterKernel([])
     }
 
-    /// The rasteriser compiled with or without the reorder window, working
-    /// out each blended splat's depth, and recording occlusion. Compiled on
-    /// first use and kept.
-    private func rasterKernel(window: Bool, trackDepth: Bool, writeOcclusion: Bool) throws -> MTLComputePipelineState {
-        let key: UInt32 = (writeOcclusion ? 4 : 0) | (window ? 2 : 0) | (trackDepth ? 1 : 0)
-        if let kernel = rasterKernels[key] { return kernel }
-        var use = window, track = trackDepth, record = writeOcclusion
+    /// The rasteriser compiled with a given set of its optional parts, on
+    /// first use, and kept.
+    private func rasterKernel(_ features: RasterFeatures) throws -> MTLComputePipelineState {
+        if let kernel = rasterKernels[features.rawValue] { return kernel }
         let constants = MTLFunctionConstantValues()
-        constants.setConstantValue(&use, type: .bool, index: 0)
-        constants.setConstantValue(&track, type: .bool, index: 1)
-        constants.setConstantValue(&record, type: .bool, index: 2)
+        for bit in 0..<RasterFeatures.count {
+            var on = features.rawValue & (1 << bit) != 0
+            constants.setConstantValue(&on, type: .bool, index: bit)
+        }
         let kernel = try device.makeComputePipelineState(
             function: try library.makeFunction(name: "rasterTiles", constantValues: constants))
-        rasterKernels[key] = kernel
+        rasterKernels[features.rawValue] = kernel
         return kernel
     }
 
@@ -643,9 +653,12 @@ final class Renderer {
 
         if gBuffer != nil { uniforms.flags |= 16 }      // FLAG_GBUFFER
         let recordOcclusion = options.occlusionCulling && count > 0 && occlusionBuffer != nil
-        guard let rasterKernel = try? rasterKernel(window: options.sortWindow,
-                                                   trackDepth: options.sortWindow || options.show == .sortError,
-                                                   writeOcclusion: recordOcclusion) else {
+        var features: RasterFeatures = []
+        if options.sortWindow { features.insert([.window, .trackDepth]) }
+        if options.show == .sortError { features.insert(.trackDepth) }
+        if recordOcclusion { features.insert(.occlusion) }
+        if pixel.hardEdges { features.insert(.hardEdges) }
+        guard let rasterKernel = try? rasterKernel(features) else {
             encoder.endEncoding()
             return nil
         }

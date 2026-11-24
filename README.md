@@ -62,6 +62,7 @@ A second set of options turns the render into pixel art. Each is separate, so th
 | Option | Key | Default | Effect |
 | --- | --- | --- | --- |
 | `--pixel-size N` | `Z` `X` | 1 | Art grid: the scene is drawn on a grid N times coarser than the window and enlarged without smoothing. Rasterising work falls with the square of N. |
+| `--hard-edges` | `E` | off | Each splat is a flat disc with a crisp rim instead of a soft blob, at full opacity however small it is. Splats cover less and pixels turn opaque sooner, so it is also faster. |
 
 ## Scenes and instances
 
