@@ -269,6 +269,11 @@ if let snapshotPath {
             fail("could not encode the PNG")
         }
         try png.write(to: URL(fileURLWithPath: snapshotPath))
+        if !renderer.paletteColors.isEmpty {
+            print("palette: " + renderer.paletteColors.map { c in
+                String(format: "#%02X%02X%02X", Int(c.x * 255 + 0.5), Int(c.y * 255 + 0.5), Int(c.z * 255 + 0.5))
+            }.joined(separator: " "))
+        }
         print("Wrote \(snapshotPath) (\(cloud.splatCount) splats, \(width)x\(height))")
         exit(0)
     } catch {

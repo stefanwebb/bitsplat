@@ -1026,6 +1026,91 @@ struct Present {
     float pad;
 };
 
+// Display-space (sRGB-encoded) rgb to OKLab, where distances match how
+// different colours look. Must match `OKLab` in PixelArt.swift.
+static inline float3 oklab(float3 srgb) {
+    float3 c = select(pow((srgb + 0.055) / 1.055, float3(2.4)), srgb / 12.92, srgb <= 0.04045);
+    float3 lms = pow(max(float3(0.4122214708 * c.x + 0.5363325363 * c.y + 0.0514459929 * c.z,
+                                0.2119034982 * c.x + 0.6806995451 * c.y + 0.1073969566 * c.z,
+                                0.0883024619 * c.x + 0.2817188376 * c.y + 0.6299787005 * c.z), 0.0), float3(1.0 / 3.0));
+    return float3(0.2104542553 * lms.x + 0.7936177850 * lms.y - 0.0040720468 * lms.z,
+                  1.9779984951 * lms.x - 2.4285922050 * lms.y + 0.4505937099 * lms.z,
+                  0.0259040371 * lms.x + 0.7827717662 * lms.y - 0.8086757660 * lms.z);
+}
+
+#define PALETTE_MAX 64u    // must match PixelArtOptions.mostColors
+
+// A palette colour, as it is shown and as it is matched.
+// Must match `PaletteEntry` in Renderer.swift.
+struct PaletteEntry {
+    float4 rgb;
+    float4 lab;
+};
+
+// Must match `StyliseUniforms` in PixelArt.swift.
+struct Stylise {
+    uint2 size;          // the art grid
+    uint paletteCount;   // 0 for no palette
+    float dither;        // 0 to 1: how wide a band between two palette colours is mixed by the pattern
+    float chromaWeight;  // how much colourfulness counts when matching, against lightness
+    float lightnessScale;    // lightness is put through scale * L + offset before matching
+    float lightnessOffset;
+    float pad;
+};
+
+// The 4 x 4 ordered-dither pattern: every level from 0 to 15 once, arranged
+// so that neighbours differ as much as possible.
+static inline float bayer(uint2 p) {
+    const uint pattern[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+    return (float(pattern[(p.x & 3) + ((p.y & 3) << 2)]) + 0.5) / 16.0;
+}
+
+// Per art pixel: the finishing touches that work on whole pixels. With a
+// palette, the pixel becomes the palette colour nearest to it in OKLab, or
+// by the dither pattern the second nearest, so that a colour between two
+// entries comes out as a mix of both.
+kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
+                       texture2d<float, access::read> raw [[texture(0)]],
+                       texture2d<float, access::write> styled [[texture(1)]],
+                       const device PaletteEntry *palette [[buffer(0)]],
+                       constant Stylise &s [[buffer(1)]]) {
+    if (pixel.x >= s.size.x || pixel.y >= s.size.y) return;
+    float3 color = saturate(raw.read(pixel).rgb);
+    if (s.paletteCount > 0) {
+        // A palette that is a single ramp (four greens, say) cannot match
+        // hues, so for one the image's lightness is stretched over the ramp
+        // and colourfulness is ignored.
+        float3 lab = oklab(color);
+        lab.x = lab.x * s.lightnessScale + s.lightnessOffset;
+        float3 weight = float3(1, s.chromaWeight, s.chromaWeight);
+        uint best = 0, second = 0;
+        float nearest = INFINITY, next = INFINITY;
+        for (uint i = 0; i < s.paletteCount; i++) {
+            float3 d = lab - palette[i].lab.xyz;
+            float distance = dot(d * d, weight);
+            if (distance < nearest) {
+                next = nearest; second = best;
+                nearest = distance; best = i;
+            } else if (distance < next) {
+                next = distance; second = i;
+            }
+        }
+        // Dither between the two nearest entries. How far the pixel lies
+        // from the nearest towards the second, 0 to a half, is how often the
+        // second should show; the pattern decides which pixels those are.
+        // A pixel that is on a palette colour is never disturbed. Lower
+        // strengths narrow the band around the midpoint where mixing happens.
+        if (s.dither > 0.0 && s.paletteCount > 1) {
+            float3 span = (palette[second].lab.xyz - palette[best].lab.xyz) * sqrt(weight);
+            float along = dot((lab - palette[best].lab.xyz) * sqrt(weight), span) / max(dot(span, span), 1e-9);
+            float share = 0.5 + (along - 0.5) / s.dither;
+            if (share > bayer(pixel)) best = second;
+        }
+        color = palette[best].rgb.rgb;
+    }
+    styled.write(float4(color, 1), pixel);
+}
+
 // Per target pixel: the art pixel it falls in.
 kernel void presentArt(uint2 pixel [[thread_position_in_grid]],
                        texture2d<float, access::read> art [[texture(0)]],

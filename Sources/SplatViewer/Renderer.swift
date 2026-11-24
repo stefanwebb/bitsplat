@@ -220,6 +220,70 @@ final class Renderer {
     /// pixel-art look is on.
     private struct ArtTargets {
         let color: MTLTexture                   // the scene on the art grid
+        let styled: MTLTexture                  // after the pass that works on finished art pixels
+    }
+
+    // The palette in use, rebuilt when the choice or the scene's colours change.
+    private let styliseKernel: MTLComputePipelineState
+    private var paletteBuffer: MTLBuffer?
+    private var paletteCount = 0
+    private var paletteMatch: (chromaWeight: Float, lightnessScale: Float, lightnessOffset: Float) = (1, 1, 0)
+    private var paletteFor: (palette: PixelArtOptions.Palette, size: Int, colors: Int)?
+    private var sceneColors: [SIMD3<Float>] = []        // a sample of the models' own colours
+    private var sceneColorsVersion = 0
+
+    /// Must match `PaletteEntry` in Shaders.metal.
+    private struct PaletteEntry {
+        var rgb: SIMD4<Float>
+        var lab: SIMD4<Float>
+    }
+
+    /// The colours of the palette in use, dark to light; empty with none.
+    private(set) var paletteColors: [SIMD3<Float>] = []
+
+    /// Makes the palette buffer match the options.
+    private func updatePalette() {
+        let pixel = options.pixel
+        if let paletteFor, paletteFor == (pixel.palette, pixel.paletteSize, sceneColorsVersion) { return }
+        paletteFor = (pixel.palette, pixel.paletteSize, sceneColorsVersion)
+        switch pixel.palette {
+        case .none: paletteColors = []
+        case .model:
+            // The background is given an entry of its own, so that it stays as it is.
+            let background = SIMD3(Renderer.background.x, Renderer.background.y, Renderer.background.z)
+            paletteColors = [background] + PaletteBuilder.fit(sceneColors, count: pixel.paletteSize - 1)
+        default: paletteColors = PaletteBuilder.colors(hex: pixel.palette.hex ?? [])
+        }
+        paletteCount = paletteColors.count
+        let entries = paletteColors.map { PaletteEntry(rgb: SIMD4($0, 1), lab: SIMD4(OKLab.from(srgb: $0), 0)) }
+        // Is the palette a single ramp, its colours lying along one line
+        // from dark to light (four greens, say)? Then hues cannot be matched:
+        // match by lightness alone, with the usual range of lightness
+        // stretched over the ramp's. The test is how much of the colours'
+        // spread lies off their main axis.
+        let labs = entries.map { SIMD3($0.lab.x, $0.lab.y, $0.lab.z) }
+        paletteMatch = (1, 1, 0)
+        if labs.count >= 2 {
+            let mean = labs.reduce(SIMD3<Float>.zero, +) / Float(labs.count)
+            let offsets = labs.map { $0 - mean }
+            var axis = SIMD3<Float>(1, 0, 0)
+            for _ in 0..<16 {
+                let next = offsets.reduce(SIMD3<Float>.zero) { $0 + $1 * simd_dot($1, axis) }
+                if simd_length(next) < 1e-12 { break }
+                axis = simd_normalize(next)
+            }
+            let total = offsets.reduce(Float(0)) { $0 + simd_length_squared($1) }
+            let along = offsets.reduce(Float(0)) { $0 + simd_dot($1, axis) * simd_dot($1, axis) }
+            if total > 0, (total - along) / total < 0.05, abs(axis.x) > 0.8 {
+                let darkest = labs.map(\.x).min()!, lightest = labs.map(\.x).max()!
+                // Lightness from 0.15 to 0.95, where most of an image lies, covers the whole ramp.
+                let scale = (lightest - darkest) / 0.8
+                paletteMatch = (0, scale, darkest - 0.15 * scale)
+            }
+        }
+        paletteBuffer = entries.isEmpty ? nil : entries.withUnsafeBytes {
+            device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+        }
     }
     private var surfaceBuffer: MTLBuffer?       // per visible splat: a SplatSurface
     private let noGBuffer: GBuffer              // bound when no G-buffer is asked for
@@ -247,6 +311,7 @@ final class Renderer {
         }
         sorter = try RadixSorter(device: device, library: library)
         presentKernel = try kernel("presentArt")
+        styliseKernel = try kernel("styliseArt")
         skinKernel = try kernel("skinVertices")
         rebuildKernel = try kernel("rebuildSplats")
         cullKernel = try kernel("cullSplats")
@@ -302,8 +367,8 @@ final class Renderer {
             descriptor.storageMode = .shared
             return device.makeTexture(descriptor: descriptor)
         }
-        guard let color = texture(.rgba16Float) else { return nil }
-        art = ArtTargets(color: color)
+        guard let color = texture(.rgba16Float), let styled = texture(Renderer.colorFormat) else { return nil }
+        art = ArtTargets(color: color, styled: styled)
         return art
     }
 
@@ -420,6 +485,19 @@ final class Renderer {
         splitRunTotals = try makeBuffer(runs * Renderer.splitFan * word)
         splitChildTotals = try makeBuffer(Renderer.splitFan * word)
         splitMasks = try makeBuffer(entries * MemoryLayout<UInt16>.stride)
+
+        // A sample of the scene's colours, for fitting a palette to it.
+        var colors: [SIMD3<Float>] = []
+        func sample(_ packed: [UInt32]) {
+            for index in stride(from: 0, to: packed.count, by: max(1, packed.count / 20_000)) {
+                let c = packed[index]
+                colors.append(SIMD3(Float(c & 255), Float((c >> 8) & 255), Float((c >> 16) & 255)) / 255)
+            }
+        }
+        for cloud in clouds { sample(cloud.splats.map(\.color)) }
+        for model in bound { sample(model.splats.map(\.color)) }
+        sceneColors = colors
+        sceneColorsVersion += 1
 
         splatBuffer = splats
         models = described
@@ -678,6 +756,23 @@ final class Renderer {
             MTLSize(width: target.width, height: target.height, depth: 1),
             threadsPerThreadgroup: MTLSize(width: Renderer.occlusionBlock, height: Renderer.occlusionBlock, depth: 1))
 
+        if onArtGrid, pixel.stylises, let art {
+            updatePalette()
+            var stylise = StyliseUniforms(size: SIMD2(UInt32(target.width), UInt32(target.height)),
+                                          paletteCount: UInt32(paletteBuffer == nil ? 0 : paletteCount), dither: pixel.dither,
+                                          chromaWeight: paletteMatch.chromaWeight, lightnessScale: paletteMatch.lightnessScale,
+                                          lightnessOffset: paletteMatch.lightnessOffset)
+            encoder.setComputePipelineState(styliseKernel)
+            encoder.setTexture(art.color, index: 0)
+            encoder.setTexture(art.styled, index: 1)
+            encoder.setBuffer(paletteBuffer ?? rangeBuffer, offset: 0, index: 0)
+            encoder.setBytes(&stylise, length: MemoryLayout<StyliseUniforms>.stride, index: 1)
+            let width = styliseKernel.threadExecutionWidth
+            encoder.dispatchThreads(
+                MTLSize(width: target.width, height: target.height, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: width, height: styliseKernel.maxTotalThreadsPerThreadgroup / width, depth: 1))
+            target = art.styled
+        }
         if onArtGrid {
             var present = PresentUniforms(targetSize: SIMD2(Float(finalTarget.width), Float(finalTarget.height)),
                                           artSize: size, shift: .zero, pixelSize: Float(pixel.pixelSize))

@@ -12,20 +12,54 @@ struct PixelArtOptions: Equatable {
     /// Draw each splat as a flat disc with a crisp rim instead of a soft
     /// blob, at full opacity however small it is.
     var hardEdges = false
+    /// Snap every pixel to the nearest colour of a small palette.
+    var palette = Palette.none
+    /// How many colours the palette drawn from the model has.
+    var paletteSize = 16
+    /// Ordered dithering, 0 to 1: a colour between two palette entries
+    /// becomes a 4 x 4 pattern of both. At 1 every in-between colour is
+    /// mixed in proportion; lower values mix only those near the midpoint,
+    /// for larger flat areas; 0 turns it off.
+    var dither: Float = 0.5
+
+    enum Palette: String, CaseIterable {
+        case none
+        case model          // drawn from the model's own colours
+        case pico8, sweetie16, gameboy
+
+        /// The fixed palettes, as sRGB hex.
+        var hex: [UInt32]? {
+            switch self {
+            case .none, .model: return nil
+            case .pico8: return [0x000000, 0x1D2B53, 0x7E2553, 0x008751, 0xAB5236, 0x5F574F, 0xC2C3C7, 0xFFF1E8,
+                                 0xFF004D, 0xFFA300, 0xFFEC27, 0x00E436, 0x29ADFF, 0x83769C, 0xFF77A8, 0xFFCCAA]
+            case .sweetie16: return [0x1A1C2C, 0x5D275D, 0xB13E53, 0xEF7D57, 0xFFCD75, 0xA7F070, 0x38B764, 0x257179,
+                                     0x29366F, 0x3B5DC9, 0x41A6F6, 0x73EFF7, 0xF4F4F4, 0x94B0C2, 0x566C86, 0x333C57]
+            case .gameboy: return [0x0F380F, 0x306230, 0x8BAC0F, 0x9BBC0F]
+            }
+        }
+    }
 
     /// Whether the image goes through the art grid (as opposed to straight
     /// into the target).
-    var usesArtGrid: Bool { pixelSize > 1 }
+    var usesArtGrid: Bool { pixelSize > 1 || stylises }
+
+    /// Whether the image needs the pass that works on finished art pixels.
+    var stylises: Bool { palette != .none }
 
     var summary: [String] {
         ["Z X  pixel size \(pixelSize)",
-         "E  hard edges \(hardEdges ? "on" : "off")"]
+         "E  hard edges \(hardEdges ? "on" : "off")",
+         "C  palette \(palette.rawValue)\(palette == .model ? ", \(paletteSize) colours" : "")",
+         "D  dither \(dither > 0 ? String(format: "%.2f", dither) : "off")"]
     }
 
-    static let usage = "[--pixel-size N] [--hard-edges]"
+    static let usage = "[--pixel-size N] [--hard-edges] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { hardEdges ? 64 : 0 }
+
+    static let mostColors = 64      // must match PALETTE_MAX
 
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         switch flag {
@@ -33,6 +67,19 @@ struct PixelArtOptions: Equatable {
             guard let size = Int(value() ?? ""), (1...16).contains(size) else { throw LoadError("--pixel-size expects a number from 1 to 16") }
             pixelSize = size
         case "--hard-edges": hardEdges = true
+        case "--palette":
+            guard let choice = Palette(rawValue: value() ?? "") else {
+                throw LoadError("--palette expects one of: \(Palette.allCases.map(\.rawValue).joined(separator: ", "))")
+            }
+            palette = choice
+        case "--palette-size":
+            guard let size = Int(value() ?? ""), (2...PixelArtOptions.mostColors).contains(size) else {
+                throw LoadError("--palette-size expects a number from 2 to \(PixelArtOptions.mostColors)")
+            }
+            paletteSize = size
+        case "--dither":
+            guard let amount = Float(value() ?? ""), (0...1).contains(amount) else { throw LoadError("--dither expects an amount from 0 to 1") }
+            dither = amount
         default: return false
         }
         return true
@@ -43,6 +90,8 @@ struct PixelArtOptions: Equatable {
         case "z": pixelSize = max(1, pixelSize - 1)
         case "x": pixelSize = min(16, pixelSize + 1)
         case "e": hardEdges.toggle()
+        case "c": palette = Palette.allCases[(Palette.allCases.firstIndex(of: palette)! + 1) % Palette.allCases.count]
+        case "d": dither = dither > 0 ? 0 : 0.5
         default: return false
         }
         return true
@@ -56,4 +105,81 @@ struct PresentUniforms {
     var shift: SIMD2<Float>         // art pixels the image is slid by, for sub-pixel camera moves
     var pixelSize: Float
     var pad: Float = 0
+}
+
+/// Must match `Stylise` in Shaders.metal.
+struct StyliseUniforms {
+    var size: SIMD2<UInt32>
+    var paletteCount: UInt32
+    var dither: Float
+    var chromaWeight: Float = 1     // how much colourfulness counts when matching, against lightness
+    var lightnessScale: Float = 1   // lightness is put through scale * L + offset before matching
+    var lightnessOffset: Float = 0
+    var pad: Float = 0
+}
+
+/// Colour in OKLab, where distances match how different colours look.
+enum OKLab {
+    /// From display-space (sRGB-encoded) rgb, 0 to 1.
+    static func from(srgb: SIMD3<Float>) -> SIMD3<Float> {
+        func linear(_ c: Float) -> Float { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        let c = SIMD3(linear(srgb.x), linear(srgb.y), linear(srgb.z))
+        let l = cbrt(0.4122214708 * c.x + 0.5363325363 * c.y + 0.0514459929 * c.z)
+        let m = cbrt(0.2119034982 * c.x + 0.6806995451 * c.y + 0.1073969566 * c.z)
+        let s = cbrt(0.0883024619 * c.x + 0.2817188376 * c.y + 0.6299787005 * c.z)
+        return SIMD3(0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                     1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                     0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
+    }
+
+    static func toSRGB(_ lab: SIMD3<Float>) -> SIMD3<Float> {
+        let l = pow(lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z, 3)
+        let m = pow(lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z, 3)
+        let s = pow(lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z, 3)
+        let c = SIMD3(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+                      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+                      -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)
+        func encoded(_ v: Float) -> Float {
+            let x = min(max(v, 0), 1)
+            return x <= 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1 / 2.4) - 0.055
+        }
+        return SIMD3(encoded(c.x), encoded(c.y), encoded(c.z))
+    }
+}
+
+enum PaletteBuilder {
+    static func colors(hex: [UInt32]) -> [SIMD3<Float>] {
+        hex.map { SIMD3(Float(($0 >> 16) & 255), Float(($0 >> 8) & 255), Float($0 & 255)) / 255 }
+    }
+
+    /// A palette of `count` colours that represents a set of colours well:
+    /// k-means in OKLab, started from colours spread as far apart as
+    /// possible so that small but distinct accents get an entry. The same
+    /// input always gives the same palette.
+    static func fit(_ samples: [SIMD3<Float>], count: Int) -> [SIMD3<Float>] {
+        guard !samples.isEmpty else { return [SIMD3(repeating: 0)] }
+        let points = samples.map(OKLab.from(srgb:))
+        var centres = [points[0]]
+        var nearest = points.map { simd_distance_squared($0, centres[0]) }
+        while centres.count < min(count, points.count) {
+            guard let far = nearest.indices.max(by: { nearest[$0] < nearest[$1] }), nearest[far] > 1e-8 else { break }
+            centres.append(points[far])
+            for i in points.indices { nearest[i] = min(nearest[i], simd_distance_squared(points[i], centres.last!)) }
+        }
+        for _ in 0..<12 {
+            var sums = [SIMD3<Float>](repeating: .zero, count: centres.count), members = [Float](repeating: 0, count: centres.count)
+            for point in points {
+                var best = 0, bestDistance = Float.infinity
+                for (index, centre) in centres.enumerated() {
+                    let distance = simd_distance_squared(point, centre)
+                    if distance < bestDistance { bestDistance = distance; best = index }
+                }
+                sums[best] += point
+                members[best] += 1
+            }
+            for index in centres.indices where members[index] > 0 { centres[index] = sums[index] / members[index] }
+        }
+        // Dark to light, so the palette reads as a ramp when listed.
+        return centres.sorted { $0.x < $1.x }.map(OKLab.toSRGB)
+    }
 }
