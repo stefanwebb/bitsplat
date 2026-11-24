@@ -38,6 +38,12 @@ struct PixelArtOptions: Equatable {
     /// Also mark creases, where a surface turns sharply, in a slightly
     /// darker shade. Good on smooth forms; busy on grass and fur.
     var creases = false
+    /// Pin the scene to the art grid: the image is drawn with the scene's
+    /// centre on a whole art pixel, so that panning the camera moves the
+    /// picture by whole pixels instead of making its edges crawl, and the
+    /// enlarged image is then slid by the leftover part of a pixel so that
+    /// the movement on screen is still smooth.
+    var snap = false
     /// Snap every pixel to the nearest colour of a small palette.
     var palette = Palette.none
     /// How many colours the palette drawn from the model has.
@@ -80,12 +86,13 @@ struct PixelArtOptions: Equatable {
          "Q  square splats \(squareSplats ? "on" : "off")",
          "M  colour ramps \(ramps ? "\(rampColors) x \(rampSteps) shades" : "off")",
          "U  hue shift \(hueShift > 0 ? String(format: "%.0f°", hueShift) : "off")",
+         "S  snap to grid \(snap ? "on" : "off")",
          "O  outlines \(creases ? "and creases" : outlines ? "on" : "off")",
          "C  palette \(palette.rawValue)\(palette == .model ? ", \(paletteSize) colours" : "")",
          "D  dither \(dither > 0 ? String(format: "%.2f", dither) : "off")"]
     }
 
-    static let usage = "[--pixel-size N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT]"
+    static let usage = "[--pixel-size N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
@@ -110,6 +117,7 @@ struct PixelArtOptions: Equatable {
         case "--hue-shift":
             guard let degrees = Float(value() ?? ""), (0...90).contains(degrees) else { throw LoadError("--hue-shift expects 0 to 90 degrees") }
             hueShift = degrees
+        case "--snap": snap = true
         case "--outlines": outlines = true
         case "--creases": (outlines, creases) = (true, true)
         case "--palette":
@@ -138,6 +146,7 @@ struct PixelArtOptions: Equatable {
         case "t": ownerTakesAll.toggle()
         case "q": squareSplats.toggle()
         case "m": ramps.toggle()
+        case "s": snap.toggle()
         case "o": (outlines, creases) = creases ? (false, false) : outlines ? (true, true) : (true, false)
         case "u": hueShift = hueShift > 0 ? 0 : 20
         case "c": palette = Palette.allCases[(Palette.allCases.firstIndex(of: palette)! + 1) % Palette.allCases.count]
@@ -166,6 +175,8 @@ struct StyliseUniforms {
     var lightnessScale: Float = 1   // lightness is put through scale * L + offset before matching
     var lightnessOffset: Float = 0
     var outlines: UInt32 = 0        // bit 0: draw outlines; bit 1: draw creases
+    var anchor: SIMD2<Int32> = .zero    // the art pixel a fixed point of the scene is pinned to
+    var pad: SIMD2<Int32> = .zero
 }
 
 /// Colour in OKLab, where distances match how different colours look.

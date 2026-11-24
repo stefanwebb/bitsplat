@@ -29,6 +29,8 @@ struct Uniforms {
     var shift: SIMD2<Float> = .zero
     var rampCount: UInt32 = 1
     var rampSteps: UInt32 = 1
+    var previousShift: SIMD2<Float> = .zero
+    var pad3: SIMD2<Float> = .zero
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -185,6 +187,7 @@ final class Renderer {
         var view: simd_float4x4
         var size: SIMD2<Float>
         var focal: Float
+        var shift: SIMD2<Float>
         var transforms: [simd_float4x4]         // per instance
         var poses: [Int]                        // per instance: its model's pose version
     }
@@ -757,6 +760,25 @@ final class Renderer {
               let encoder = commands.makeComputeCommandEncoder() else { return nil }
         updateRamps()
         var uniforms = uniforms(camera: camera, size: size, focal: focal)
+
+        // Snapping: where the scene's centre falls on the art grid, as a
+        // whole pixel and the part of a pixel left over. Drawing with the
+        // image shifted by minus the leftover puts the centre on the whole
+        // pixel; presenting slides it back.
+        var anchor = SIMD2<Int32>.zero, leftover = SIMD2<Float>.zero
+        if onArtGrid {
+            let centre = camera.viewMatrix * SIMD4(sceneBounds().center, 1)
+            if -centre.z > uniforms.near {
+                let at = uniforms.focal * SIMD2(centre.x, centre.y) / -centre.z
+                let whole = at.rounded(.toNearestOrEven)
+                // In texel coordinates: x across, y down, from the grid's corner.
+                anchor = SIMD2(Int32(whole.x + size.x / 2), Int32(size.y / 2 - whole.y))
+                if pixel.snap {
+                    leftover = at - whole
+                    uniforms.shift = -leftover
+                }
+            }
+        }
         // The tile lists only change with the camera, the target size, the
         // options or the scene. Command buffers run in the order they are
         // committed, so reusing the buffers from frame to frame is safe.
@@ -781,6 +803,7 @@ final class Renderer {
             uniforms.reproject = occlusionFrame.view * view.inverse
             uniforms.previousViewport = occlusionFrame.size
             uniforms.previousFocal = occlusionFrame.focal
+            uniforms.previousShift = occlusionFrame.shift
         }
 
         if count > 0, preparedFor?.view != view || preparedFor?.size != size || preparedFor?.options != options
@@ -829,7 +852,8 @@ final class Renderer {
                                           paletteCount: UInt32(paletteBuffer == nil ? 0 : paletteCount), dither: pixel.dither,
                                           chromaWeight: paletteMatch.chromaWeight, lightnessScale: paletteMatch.lightnessScale,
                                           lightnessOffset: paletteMatch.lightnessOffset,
-                                          outlines: (pixel.outlines ? 1 : 0) | (pixel.creases ? 2 : 0))
+                                          outlines: (pixel.outlines ? 1 : 0) | (pixel.creases ? 2 : 0),
+                                          anchor: anchor)
             encoder.setComputePipelineState(styliseKernel)
             encoder.setTexture(art.color, index: 0)
             encoder.setTexture(art.styled, index: 1)
@@ -845,7 +869,7 @@ final class Renderer {
         }
         if onArtGrid {
             var present = PresentUniforms(targetSize: SIMD2(Float(finalTarget.width), Float(finalTarget.height)),
-                                          artSize: size, shift: .zero, pixelSize: Float(pixel.pixelSize))
+                                          artSize: size, shift: SIMD2(leftover.x, -leftover.y), pixelSize: Float(pixel.pixelSize))
             encoder.setComputePipelineState(presentKernel)
             encoder.setTexture(target, index: 0)
             encoder.setTexture(finalTarget, index: 1)
@@ -857,7 +881,7 @@ final class Renderer {
         }
         encoder.endEncoding()
         occlusionFrame = recordOcclusion
-            ? OcclusionFrame(view: view, size: size, focal: uniforms.focal, transforms: instances.map(\.transform),
+            ? OcclusionFrame(view: view, size: size, focal: uniforms.focal, shift: uniforms.shift, transforms: instances.map(\.transform),
                              poses: instances.map { models[$0.model].poseVersion })
             : nil
         return commands

@@ -1,4 +1,5 @@
 import AppKit
+import simd
 import Metal
 import UniformTypeIdentifiers
 
@@ -9,6 +10,7 @@ import UniformTypeIdentifiers
 //   SplatViewer model.ply --benchmark [--size 1920x1440]        (GPU frame times at several zoom levels)
 //   SplatViewer model.ply --verify-gbuffer                      (check the depth and normal output)
 //   SplatViewer model.ply --sort-error                          (measure the depth-order error left in the image)
+//   SplatViewer model.ply --shimmer                             (measure how much a slow pan makes the picture crawl)
 // In place of a model file, --demo anemone shows a built-in animated model.
 // Any of these also takes render options; see RenderOptions.swift.
 
@@ -25,6 +27,7 @@ var verifySort = false
 var benchmark = false
 var verifyGBuffer = false
 var measureSortError = false
+var measureShimmer = false
 var gridSide = 1                    // show the model as a grid of this many instances a side
 var spin = false                    // keep the instances turning
 var demo: String?                   // a built-in animated model instead of a file
@@ -53,6 +56,8 @@ while let argument = arguments.popFirst() {
         verifyGBuffer = true
     case "--sort-error":
         measureSortError = true
+    case "--shimmer":
+        measureShimmer = true
     case "--grid":
         guard let side = Int(arguments.popFirst() ?? ""), (1...64).contains(side) else { fail("--grid expects a number from 1 to 64") }
         gridSide = side
@@ -193,6 +198,75 @@ if measureSortError {
         }
         print(String(format: "%@: window %@, %d-bit keys: mean depth-order error %.5f%% of the depth range, %.2f%% of pixels above 0.01%%",
                      scene.name, renderer.options.sortWindow ? "on" : "off", renderer.options.depthBits, mean * 100, affected * 100))
+        exit(0)
+    } catch {
+        fail(error.localizedDescription)
+    }
+}
+
+// MARK: Shimmer
+
+// Pans the camera a fraction of an art pixel per frame and measures how much
+// of the picture changes other than by moving. Each frame is compared with
+// the one before, slid by the whole number of screen pixels the scene's
+// centre moved; what still differs is edges crawling and pixels flickering.
+if measureShimmer {
+    do {
+        let scene = try loadScene(for: "--shimmer")
+        var camera = Camera()
+        let framing = renderer.sceneBounds()
+        camera.frame(center: framing.center, radius: framing.radius)
+        camera.distance *= snapshotZoom
+        let (width, height) = snapshotSize
+        let step = Float(max(renderer.options.pixel.pixelSize, 1))
+        func centreOnScreen() -> SIMD2<Float> {
+            let v = camera.viewMatrix * SIMD4(framing.center, 1)
+            let focal = Float(height) / (2 * tan(camera.fovY / 2))
+            return SIMD2(Float(width) / 2 + focal * v.x / -v.z, Float(height) / 2 - focal * v.y / -v.z)
+        }
+        let background = (UInt8(Renderer.background.z * 255), UInt8(Renderer.background.y * 255), UInt8(Renderer.background.x * 255))
+        var previous: (pixels: [UInt8], centre: SIMD2<Float>)?
+        var changed = 0.0, drawn = 0.0
+        let frames = 40
+        for frame in 0...frames {
+            if scene.isAnimated { scene.pose(in: renderer, time: poseTime) }
+            guard let pixels = renderer.snapshot(camera: camera, width: width, height: height) else { fail("render failed") }
+            let centre = centreOnScreen()
+            if let previous {
+                let moved = SIMD2(Int((centre.x).rounded() - (previous.centre.x).rounded()), Int((centre.y).rounded() - (previous.centre.y).rounded()))
+                let margin = 3 * Int(step) + 3
+                // Rounding can put the picture a screen pixel either side of
+                // where its centre says, so try the offsets around it and
+                // keep the one that matches best.
+                var best = (changed: Double.infinity, drawn: 0.0)
+                for oy in -1...1 {
+                    for ox in -1...1 {
+                        var differing = 0.0, covered = 0.0
+                        for y in margin..<(height - margin) {
+                            for x in margin..<(width - margin) {
+                                let now = 4 * (y * width + x), before = 4 * ((y - moved.y - oy) * width + x - moved.x - ox)
+                                let same = pixels[now] == previous.pixels[before] && pixels[now + 1] == previous.pixels[before + 1]
+                                    && pixels[now + 2] == previous.pixels[before + 2]
+                                let empty = abs(Int(pixels[now]) - Int(background.0)) <= 2 && abs(Int(pixels[now + 1]) - Int(background.1)) <= 2
+                                    && abs(Int(pixels[now + 2]) - Int(background.2)) <= 2
+                                if empty && same { continue }
+                                covered += 1
+                                if !same { differing += 1 }
+                            }
+                        }
+                        if differing < best.changed { best = (differing, covered) }
+                    }
+                }
+                changed += best.changed
+                drawn += best.drawn
+            }
+            previous = (pixels, centre)
+            _ = frame
+            // 0.37 of an art pixel across and 0.21 down, so that every phase of the grid is visited.
+            camera.pan(dx: 0.37 * step, dy: 0.21 * step, viewHeight: Float(height))
+        }
+        print(String(format: "%@: panning 0.43 art pixels a frame for %d frames, %.2f%% of the drawn pixels changed per frame other than by moving",
+                     scene.name, frames, 100 * changed / max(drawn, 1)))
         exit(0)
     } catch {
         fail(error.localizedDescription)

@@ -89,6 +89,8 @@ struct Uniforms {
     float2 shift;             // pixels by which every projected point is moved: see the art grid
     uint rampCount;           // colour ramps, and
     uint rampSteps;           // the shades in each, dark to light
+    float2 previousShift;     // the shift in the frame the occlusion buffer was filled from
+    float2 pad3;
 };
 
 // One placement of a model. Must match `GPUInstance` in Scene.swift.
@@ -317,7 +319,10 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // from the camera is hidden behind the near side. Splats only just
     // facing away are kept: they are what the silhouette is made of.
     if ((instance.flags & INSTANCE_CULL_BACK) && dot(normal, v) > BACK_FACING * length(v)) return false;
-    float2 centre = u.focal * v.xy / depth;
+    // (The shift slides the whole image by part of a pixel, to keep a fixed
+    // point of the scene on the art grid; everything below works from the
+    // shifted position.)
+    float2 centre = u.focal * v.xy / depth + u.shift;
 
     // Project the 3D covariance to a 2D screen-space covariance (EWA):
     // cov2D = J W Sigma W^T J^T, with J the Jacobian of the perspective
@@ -391,7 +396,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
         float3 before = (u.reproject * float4(v, 1)).xyz;
         float beforeDepth = -before.z;
         if (beforeDepth > u.near) {
-            float2 at = u.previousFocal * before.xy / beforeDepth;
+            float2 at = u.previousFocal * before.xy / beforeDepth + u.previousShift;
             at = float2(at.x + 0.5 * u.previousViewport.x, 0.5 * u.previousViewport.y - at.y);
             float2 size = reach * (depth / beforeDepth) * (u.previousFocal / u.focal) + 1.0;
             float2 now = float2(centre.x + 0.5 * u.viewport.x, 0.5 * u.viewport.y - centre.y);
@@ -1115,6 +1120,8 @@ struct Stylise {
     float lightnessScale;    // lightness is put through scale * L + offset before matching
     float lightnessOffset;
     uint outlines;       // bit 0: draw outlines; bit 1: draw creases
+    int2 anchor;         // the art pixel a fixed point of the scene is pinned to; patterns are laid out from it
+    int2 pad;
 };
 
 // A neighbour is behind a pixel if it is this much farther, as a share of the
@@ -1194,7 +1201,10 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
             float3 span = (palette[second].lab.xyz - palette[best].lab.xyz) * sqrt(weight);
             float along = dot((lab - palette[best].lab.xyz) * sqrt(weight), span) / max(dot(span, span), 1e-9);
             float share = 0.5 + (along - 0.5) / s.dither;
-            if (share > bayer(pixel)) best = second;
+            // The pattern is laid out from the scene's anchor, so that it
+            // moves with the scene when the camera pans instead of the scene
+            // sliding underneath it.
+            if (share > bayer(uint2(int2(pixel) - s.anchor + 4096))) best = second;
         }
         color = palette[best].rgb.rgb;
     }
