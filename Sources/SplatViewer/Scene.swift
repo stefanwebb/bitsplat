@@ -63,9 +63,9 @@ extension simd_float3x3 {
 enum DemoScene {
     /// `side` x `side` copies of a model on the ground plane, each turned and
     /// scaled a little differently. With `time` they spin, alternate ones in
-    /// opposite directions.
+    /// opposite directions. A single copy is neither turned at time 0 nor
+    /// scaled, but spins like the rest.
     static func grid(side: Int, radius: Float, time: Float = 0) -> [SplatInstance] {
-        guard side > 1 else { return [SplatInstance(model: 0, transform: matrix_identity_float4x4)] }
         let spacing = radius * 2.4
         var instances: [SplatInstance] = []
         for row in 0..<side {
