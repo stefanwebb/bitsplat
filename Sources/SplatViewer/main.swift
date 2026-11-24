@@ -79,6 +79,16 @@ while let argument = arguments.popFirst() {
     }
 }
 
+// Catch a mistyped path here, in the terminal, before any window opens.
+if demo == nil, let modelPath {
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: modelPath, isDirectory: &isDirectory) else {
+        fail("no such file: \(modelPath)")
+    }
+    guard !isDirectory.boolValue else { fail("\(modelPath) is a folder, not a model file") }
+    guard FileManager.default.isReadableFile(atPath: modelPath) else { fail("cannot read \(modelPath)") }
+}
+
 guard let device = MTLCreateSystemDefaultDevice() else { fail("Metal is not available on this Mac") }
 let renderer: Renderer
 do { renderer = try Renderer(device: device) } catch { fail("\(error.localizedDescription)") }

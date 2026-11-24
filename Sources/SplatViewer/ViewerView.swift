@@ -108,6 +108,10 @@ final class ViewerView: MTKView, MTKViewDelegate {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = ["ply", "splat", "spz"].compactMap { UTType(filenameExtension: $0) }
         panel.allowsOtherFileTypes = true
+        // Start in the bundled models, if the app was launched from the project folder.
+        let models = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("Models/pixel-dino-splats", isDirectory: true)
+        if FileManager.default.fileExists(atPath: models.path) { panel.directoryURL = models }
         if panel.runModal() == .OK, let url = panel.url { open(url) }
     }
 

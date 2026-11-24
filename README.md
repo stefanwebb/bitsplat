@@ -11,7 +11,7 @@ Requires macOS 13+ and Xcode with the Metal toolchain installed (`xcodebuild -do
 swift run -c release SplatViewer Samples/toadstool.ply
 ```
 
-With no argument the app opens a file picker. You can also drop a file on the window or use File > Open (Cmd+O).
+With no argument the app opens a file picker, starting in `Models/pixel-dino-splats/` when run from the project folder. A path that does not exist is reported in the terminal and no window opens. You can also drop a file on the window or use File > Open (Cmd+O).
 
 | Input | Action |
 | --- | --- |
