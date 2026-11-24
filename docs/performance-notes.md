@@ -1,0 +1,71 @@
+# Performance notes: what was tried and ruled out
+
+Findings from optimising the renderer, kept so that dead ends are not walked twice.
+All timings are GPU time from `--benchmark` on an Apple M5 (10-core GPU), mostly on the 3-million-splat galaxy stress scene (`tools/make_stress.py`) at 3024x1890.
+They are specific to this GPU and to this pipeline; a different architecture could change the answers.
+
+## What this GPU is fast and slow at
+
+These measurements explain most of the results below.
+
+| Operation | Measured | Consequence |
+| --- | --- | --- |
+| One thread walking a long list | About 15 million items a second: 1 million items took 68 ms on one thread | Anything where a single thread handles a whole tile's or region's list stalls on dense regions |
+| Many threads each scanning a short chunk | 65,536 threads x 1,000 items in 0.56 ms, roughly 100 billion tests a second in total | Reading the same data many times over is nearly free if every thread's share is short |
+| One radix-sort pass | 0.33 to 0.47 ns per element (about 1.4 ms for 3 million) | The baseline any alternative has to beat |
+| Scattering to random positions | 3.8 ms for 3 million (key, value) pairs, 2.7 times a radix pass | "Claim the next free slot" designs lose to the radix sort |
+| A random read by index | About 0.6 ns each (1.9 ms to fetch 3 million 8-byte boxes in depth order) | The number of scattered reads matters, not their size |
+| One thread writing to 16 places at once | 11 ms for 9 million entries, against 2.4 ms when each thread writes one contiguous run | Give every thread a single output run, even if that means reading the input 16 times |
+| Per-thread arrays indexed at run time | The reorder window was 5 to 20 times slower with arrays than without it; as vectors in registers it costs about 2 times | Keep per-thread state in scalars or vectors, with loops of fixed length |
+
+## Ruled out
+
+### Counting sort for the depth sort
+
+Replace the first radix passes with one counting sort over the low 16 bits of the key: count per bucket while culling, prefix-sum, then let each splat claim the next free position in its bucket with an atomic add. Followed by one radix pass on the top 8 bits, this kept 24-bit precision in "two" passes.
+
+It produced an identical image but was slower: 22.9 ms per moving frame against 21.3 ms for three radix passes. The atomic scatter alone took 3.8 ms, against 1.4 ms for the radix pass it replaced.
+
+### Building tile lists by atomic scatter
+
+Count entries per tile with atomic adds, prefix-sum over tiles, then write each entry to its tile's next free position. This is the usual sort-free binning.
+
+Not built. The counting-sort result above put scattered writes at 2.7 times the cost of a radix pass per element, and the tile lists would have many more write fronts than 65,536 buckets. The entries would also arrive in no particular order within a tile, which needs the per-tile sort below.
+
+### Sorting each tile's list separately
+
+Any design that bins first and orders afterwards needs every tile's list sorted by depth. One thread per tile doing an in-place sort has a bounded amount of work in total, but a single thread manages about 15 million simple steps a second, so the frame waits for the densest tile: a tile holding 50,000 entries needs tens of milliseconds, and a zoomed-out model that lands in a few tiles needs seconds. The same applies to StopThePop's per-tile re-sort.
+
+### Building lists with one thread per region
+
+Sort the splats into coarse regions, then let one thread per fine tile (or per region) walk its region's list and pick out what touches it. Order is preserved for free and no atomics are needed.
+
+Measured with a stand-in kernel: 16 threads each walking 1 million items took 68 to 115 ms, and 256 threads each walking 200,000 took 13 to 23 ms. The galaxy's core puts that many splats in one region. The splitting rounds now in use avoid this by giving each thread a fixed 256-entry chunk, whatever region it belongs to.
+
+### The exact tile test on every scene
+
+Testing each tile entry against its splat's ellipse costs a footprint fetch per entry, a random read. Forced on, it made the galaxy's moving frames 0.6 to 2.4 ms slower while shortening the lists by 13%. It pays where splats span many tiles, so the GPU enables it only when the chosen tile size needs 8 or more entries per visible splat.
+
+### A wider reorder window, and the window as arrays
+
+An eight-entry window cut depth-order error further than four (graveyard: 0.0084% of the depth range with none, 0.0028% with four, 0.0012% with eight, in the array version) but rasterising took 10 to 20 times as long. The four-entry window held in vector registers costs about twice the plain rasteriser. An eight-entry register version was not tried.
+
+### 24-bit depth keys for ordering accuracy
+
+24-bit keys leave the measured depth-order error unchanged: the error comes from sorting by centre depth, not from key precision. They are still worth having for another reason: they remove the run-to-run differences between renders that 16-bit ties cause.
+
+### The opacity-aware cut-off as a speed-up
+
+Ending a faint splat's footprint where its alpha reaches 1/255 only shortens splats with opacity below about 0.21. Tile entries and frame times were unchanged on every test model. It stays in because it is free and correct.
+
+### Porting other papers' kernels as published
+
+From the research in `reports/`: 3D Convex Splatting renders 4.6 to 5.4 times slower than standard splatting in its own results; StopThePop's three-level queue kernel depends on NVIDIA warp intrinsics and fixed 16x16 tiles; the 2D Gaussian Splatting ray-splat intersection runs at 40 to 60% of standard speed in third-party measurements. None was ported as is.
+
+## Smaller findings
+
+- Laying the radix sort's count table out group by group, not digit by digit, saved 0.6 to 1.4 ms per moving frame.
+- Sorting the tile-list entries themselves by depth, instead of sorting slot numbers and gathering boxes afterwards, removed a 1.9 ms random-access pass.
+- Folding the tile-size measurement into the cull pass saved about 1 ms.
+- Recording each tile's range during the final split, instead of writing a tile number per entry and scanning for boundaries, saved about 0.7 ms.
+- At low resolution the galaxy's moving frames cost almost as much as at full resolution: the camera-dependent passes scale with splats, not pixels.
