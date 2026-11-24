@@ -43,6 +43,7 @@ struct Uniforms {
 
 // Must match `RenderOptions.flags` in RenderOptions.swift.
 #define FLAG_COMPENSATE 1u     // scale opacity so the low-pass filter conserves a splat's light
+#define FLAG_TILE_TEST 2u      // list a splat only in tiles its ellipse reaches, not its whole bounding box
 
 // A visible splat's footprint on screen, computed once per camera move.
 // Must match `ProjectedSplat` in Renderer.swift.
@@ -182,13 +183,14 @@ static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Proj
 #define TILE_SIDE 256u
 #define TILE_LEVELS 8u         // 1, 1.5, 2, 3, 4, 6, 8 and 12 times the smallest tile
 #define TILE_UNIT_SHIFT 6u     // entry totals are kept in units of 64, so they fit 32 bits
+#define EXACT_TEST_ENTRIES 8u  // tile entries per splat from which the ellipse test is worth its cost
 
 // Must match `TileGrid` in Renderer.swift.
 struct TileGrid {
     uint size;                     // chosen tile edge in pixels
     uint wide;
     uint high;
-    uint pad;
+    uint exact;                    // non-zero if tiles are tested against ellipses, not just boxes
     uint wanted[TILE_LEVELS];      // per level: entries needed, in units (see above), rounded up
     uint overflowed[TILE_LEVELS];  // per level: set if that total did not fit 32 bits
 };
@@ -266,7 +268,8 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
 // A single thread: picks the smallest tile size whose entries fit.
 kernel void gridChoose(uint id [[thread_position_in_grid]],
                        device TileGrid &grid [[buffer(0)]],
-                       constant Uniforms &u [[buffer(1)]]) {
+                       constant Uniforms &u [[buffer(1)]],
+                       const device CountState &visible [[buffer(2)]]) {
     if (id != 0) return;
     uint level = 0;
     while (level < TILE_LEVELS
@@ -276,6 +279,10 @@ kernel void gridChoose(uint id [[thread_position_in_grid]],
     uint2 tiles = (uint2(u.viewport) + grid.size - 1) / grid.size;
     grid.wide = tiles.x;
     grid.high = tiles.y;
+    // The ellipse test costs a footprint fetch per entry and pays for itself
+    // only where splats span many tiles, which is where boxes fit worst.
+    grid.exact = (u.flags & FLAG_TILE_TEST) && level < TILE_LEVELS
+              && grid.wanted[level] >= ((EXACT_TEST_ENTRIES * visible.count) >> TILE_UNIT_SHIFT);
 }
 
 // MARK: Tile lists
@@ -306,6 +313,12 @@ kernel void gridChoose(uint id [[thread_position_in_grid]],
 // An entry is two words: the box in tiles (x0, y0, x1, y1, a byte each) and
 // the footprint's slot number. The last round writes only the slot numbers,
 // and notes where each tile's list starts and ends as it goes.
+//
+// A bounding box is a loose fit for a slanted ellipse: its corners are tiles
+// the splat never reaches. So the last round can test each tile against the
+// ellipse itself (FLAG_TILE_TEST, when gridChoose finds it worthwhile), which
+// shortens the lists the rasteriser walks. splitCount does the test once per entry and leaves a 16-bit mask of
+// the children that passed for splitWrite.
 
 // Must match `SplitRound` in Renderer.swift.
 struct SplitRound {
@@ -330,6 +343,37 @@ static inline uint4 unpackBox(uint box) {
     return uint4(box, box >> 8, box >> 16, box >> 24) & 255u;
 }
 
+static inline float footprintR2(const Projected p, float2 d) {
+    return p.conic.x * d.x * d.x + 2.0 * p.conic.y * d.x * d.y + p.conic.z * d.y * d.y;
+}
+
+// The smallest r^2 a footprint has anywhere in a rectangle (lo and hi are
+// offsets from the footprint's centre). If the centre is outside, the
+// smallest value lies on an edge facing it, where r^2 is a parabola along
+// the edge.
+static inline float nearestR2(const Projected p, float2 lo, float2 hi) {
+    float2 nearest = clamp(float2(0), lo, hi);
+    float best = 1e30;
+    if (nearest.x != 0) {
+        float2 d = float2(nearest.x, clamp(-p.conic.y * nearest.x / p.conic.z, lo.y, hi.y));
+        best = footprintR2(p, d);
+    }
+    if (nearest.y != 0) {
+        float2 d = float2(clamp(-p.conic.y * nearest.y / p.conic.x, lo.x, hi.x), nearest.y);
+        best = min(best, footprintR2(p, d));
+    }
+    return all(nearest == 0) ? 0.0 : best;
+}
+
+// Whether a footprint can colour any pixel of a tile. The rectangle tested
+// spans the tile's pixel centres, which is where the rasteriser samples.
+static inline bool reachesTile(const Projected p, uint2 tile, uint size, float2 viewport) {
+    float2 first = float2(tile * size), last = min(float2((tile + 1) * size), viewport) - 1.0;
+    float2 lo = float2(first.x + 0.5 - 0.5 * viewport.x, 0.5 * viewport.y - last.y - 0.5) - p.centre;
+    float2 hi = float2(last.x + 0.5 - 0.5 * viewport.x, 0.5 * viewport.y - first.y - 0.5) - p.centre;
+    return nearestR2(p, lo, hi) <= 4.0005;      // the rasteriser draws out to r^2 = 4
+}
+
 // Per visible splat: its entry, the value the depth sort carries.
 kernel void splitSeed(uint slot [[thread_position_in_grid]],
                       const device ushort4 *boxes [[buffer(0)]],
@@ -346,15 +390,35 @@ kernel void splitCount(uint chunk [[thread_position_in_grid]],
                        const device uint2 *entries [[buffer(0)]],
                        device uint *counts [[buffer(1)]],
                        const device CountState &state [[buffer(2)]],
-                       constant SplitRound &round [[buffer(3)]]) {
+                       constant SplitRound &round [[buffer(3)]],
+                       const device Projected *projected [[buffer(4)]],
+                       device ushort *masks [[buffer(5)]],
+                       constant Uniforms &u [[buffer(6)]],
+                       const device TileGrid &grid [[buffer(7)]]) {
     if (chunk >= state.groupCount) return;
     uint made[SPLIT_FAN];
     for (uint child = 0; child < SPLIT_FAN; child++) made[child] = 0;
+    bool exact = round.last != 0 && grid.exact != 0;
     uint end = min((chunk + 1) * SORT_GROUP, state.count);
     for (uint i = chunk * SORT_GROUP; i < end; i++) {
         // Which of the 4 x 4 children the box touches. The box lies inside
         // one region, so only these two bits of each coordinate vary.
-        uint4 span = (unpackBox(entries[i].x) >> round.shift) & 3u;
+        uint2 entry = entries[i];
+        uint4 box = unpackBox(entry.x);
+        uint4 span = (box >> round.shift) & 3u;
+        if (exact) {
+            Projected p = projected[entry.y];
+            uint mask = 0;
+            for (uint y = span.y; y <= span.w; y++) {
+                for (uint x = span.x; x <= span.z; x++) {
+                    if (!reachesTile(p, (box.xy & ~3u) + uint2(x, y), grid.size, u.viewport)) continue;
+                    mask |= 1u << (y * 4 + x);
+                    made[y * 4 + x]++;
+                }
+            }
+            masks[i] = ushort(mask);
+            continue;
+        }
         for (uint y = span.y; y <= span.w; y++) {
             for (uint x = span.x; x <= span.z; x++) made[y * 4 + x]++;
         }
@@ -426,7 +490,9 @@ kernel void splitWrite(uint2 id [[thread_position_in_grid]],
                        device TileRange *ranges [[buffer(6)]],
                        const device CountState &state [[buffer(7)]],
                        constant SplitRound &round [[buffer(8)]],
-                       constant Uniforms &u [[buffer(9)]]) {
+                       constant Uniforms &u [[buffer(9)]],
+                       const device ushort *masks [[buffer(10)]],
+                       const device TileGrid &grid [[buffer(11)]]) {
     uint chunk = id.x, child = id.y;
     if (chunk >= state.groupCount) return;
     uint at = childTotals[child]
@@ -437,7 +503,9 @@ kernel void splitWrite(uint2 id [[thread_position_in_grid]],
     uint end = min((chunk + 1) * SORT_GROUP, state.count);
     uint tile = 0, tileFirst = at;                 // last round: the tile being written, and where it began
     bool wrote = false;
+    bool exact = round.last != 0 && grid.exact != 0;
     for (uint i = chunk * SORT_GROUP; i < end; i++) {
+        if (exact && !((uint(masks[i]) >> child) & 1u)) continue;
         uint2 entry = entries[i];
         uint4 box = unpackBox(entry.x);
         uint4 span = (box >> round.shift) & 3u;
@@ -498,7 +566,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
     for (uint i = range.x; i < range.y; i++) {
         Projected p = projected[entrySlots[i]];
         float2 d = point - p.centre;
-        float r2 = p.conic.x * d.x * d.x + 2.0 * p.conic.y * d.x * d.y + p.conic.z * d.y * d.y;
+        float r2 = footprintR2(p, d);
         if (r2 > 4.0) continue;
         float alpha = float(p.color.a) * exp(-r2);
         color += remaining * alpha * float3(p.color.rgb);

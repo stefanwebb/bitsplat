@@ -26,7 +26,7 @@ struct TileGrid {
     var size: UInt32 = 0
     var wide: UInt32 = 0
     var high: UInt32 = 0
-    var pad: UInt32 = 0
+    var exact: UInt32 = 0
 
     static let totalsOffset = 16
     static let byteCount = 16 + 2 * 8 * MemoryLayout<UInt32>.stride
@@ -112,6 +112,7 @@ final class Renderer {
     private var splitCounts: MTLBuffer?         // per chunk and child number
     private var splitRunTotals: MTLBuffer?
     private var splitChildTotals: MTLBuffer?
+    private var splitMasks: MTLBuffer?          // last round, per entry: the children its ellipse reaches
     private let gridBuffer: MTLBuffer           // TileGrid: the tile size in use
     private let rangeBuffer: MTLBuffer          // per tile: a TileRange
 
@@ -189,6 +190,7 @@ final class Renderer {
         splitCounts = try makeBuffer(chunks * Renderer.splitFan * word)
         splitRunTotals = try makeBuffer(runs * Renderer.splitFan * word)
         splitChildTotals = try makeBuffer(Renderer.splitFan * word)
+        splitMasks = try makeBuffer(entries * MemoryLayout<UInt16>.stride)
 
         center = cloud.bounds.center
         radius = cloud.splats.reduce(Float(1e-6)) { max($0, simd_distance($1.position.xyz, center)) }
@@ -314,6 +316,7 @@ final class Renderer {
         // 2. Choose the smallest tile size whose entries fit the buffers.
         encoder.setBuffer(gridBuffer, offset: 0, index: 0)
         encoder.setBytes(&uniforms, length: uniformBytes, index: 1)
+        encoder.setBuffer(visibleState, offset: 0, index: 2)
         run(gridChooseKernel, threads: 1)
 
         // 3. Give each footprint an entry, the tiles it touches, and sort the
@@ -342,6 +345,10 @@ final class Renderer {
             encoder.setBuffer(splitCounts, offset: 0, index: 1)
             encoder.setBuffer(state, offset: 0, index: 2)
             encoder.setBytes(&parameters, length: parameterBytes, index: 3)
+            encoder.setBuffer(projectedBuffer, offset: 0, index: 4)
+            encoder.setBuffer(splitMasks, offset: 0, index: 5)
+            encoder.setBytes(&uniforms, length: uniformBytes, index: 6)
+            encoder.setBuffer(gridBuffer, offset: 0, index: 7)
             runChunks(splitCountKernel, of: state)
 
             // One thread group per run; its 16 threads take one child number each.
@@ -373,6 +380,8 @@ final class Renderer {
             encoder.setBuffer(state, offset: 0, index: 7)
             encoder.setBytes(&parameters, length: parameterBytes, index: 8)
             encoder.setBytes(&uniforms, length: uniformBytes, index: 9)
+            encoder.setBuffer(splitMasks, offset: 0, index: 10)
+            encoder.setBuffer(gridBuffer, offset: 0, index: 11)
             runChunks(splitWriteKernel, of: state, perChild: true)
         }
 
@@ -468,8 +477,27 @@ final class Renderer {
         let wide = Int(grid.wide), high = Int(grid.high)
         guard tile >= Int(uniforms.minTileSize), wide <= side, high <= side, wide >= 1, high >= 1,
               wide == (width + tile - 1) / tile, high == (height + tile - 1) / tile else { return fail("the tile grid is invalid") }
-        // The entries each tile should have, from the footprints' boxes.
+        // The entries each tile should have, from the footprints' boxes. With
+        // the exact tile test a splat may be left out of a tile its box
+        // touches, but only if its ellipse does not reach any pixel centre
+        // there; `certain` and `possible` bracket that for rounding.
+        let exact = grid.exact != 0
+        guard options.exactTileTest || !exact else { return fail("the ellipse test ran although it is switched off") }
+        func nearestR2(_ p: ProjectedSplat, tileX: Int, tileY: Int) -> Float {
+            let x0 = Float(tileX * tile), y0 = Float(tileY * tile)
+            let x1 = min(Float((tileX + 1) * tile), size.x) - 1, y1 = min(Float((tileY + 1) * tile), size.y) - 1
+            let lo = SIMD2(x0 + 0.5 - half.x, half.y - y1 - 0.5) - p.centre
+            let hi = SIMD2(x1 + 0.5 - half.x, half.y - y0 - 0.5) - p.centre
+            func r2(_ d: SIMD2<Float>) -> Float { p.conic.0 * d.x * d.x + 2 * p.conic.1 * d.x * d.y + p.conic.2 * d.y * d.y }
+            let nearest = simd_clamp(SIMD2<Float>.zero, lo, hi)
+            if nearest == .zero { return 0 }
+            var best = Float.greatestFiniteMagnitude
+            if nearest.x != 0 { best = r2(SIMD2(nearest.x, min(max(-p.conic.1 * nearest.x / p.conic.2, lo.y), hi.y))) }
+            if nearest.y != 0 { best = min(best, r2(SIMD2(min(max(-p.conic.1 * nearest.y / p.conic.0, lo.x), hi.x), nearest.y))) }
+            return best
+        }
         var expectedLength = [UInt32](repeating: 0, count: side * side)
+        var certain = [UInt32](repeating: 0, count: visible), possible = [UInt32](repeating: 0, count: visible)
         var wanted = 0
         for slot in 0..<visible {
             let p = projected[slot], r = reach(p), box = boxes[slot]
@@ -477,29 +505,40 @@ final class Renderer {
             let lo = simd_clamp(c - r, .zero, size - 1), hi = simd_clamp(c + r, .zero, size - 1)
             // The GPU derives the box from the ellipse axes, not the conic,
             // so allow for rounding either side of a pixel edge.
-            let exact = SIMD4(lo.x, lo.y, hi.x, hi.y), got = SIMD4<Float>(box)
-            guard simd_reduce_max(simd_abs(got - exact.rounded(.down))) <= 1 else { return fail("a footprint's bounding box is wrong") }
+            let exactBox = SIMD4(lo.x, lo.y, hi.x, hi.y), got = SIMD4<Float>(box)
+            guard simd_reduce_max(simd_abs(got - exactBox.rounded(.down))) <= 1 else { return fail("a footprint's bounding box is wrong") }
             for y in (Int(box.y) / tile)...(Int(box.w) / tile) {
-                for x in (Int(box.x) / tile)...(Int(box.z) / tile) { expectedLength[y * side + x] += 1 }
+                for x in (Int(box.x) / tile)...(Int(box.z) / tile) {
+                    expectedLength[y * side + x] += 1
+                    if exact {
+                        let nearest = nearestR2(p, tileX: x, tileY: y)
+                        if nearest < 3.99 { certain[slot] += 1 }
+                        if nearest < 4.01 { possible[slot] += 1 }
+                    }
+                }
             }
             wanted += (Int(box.z) / tile - Int(box.x) / tile + 1) * (Int(box.w) / tile - Int(box.y) / tile + 1)
         }
         guard wanted <= entryCapacity else { return fail("the tile size chosen needs \(wanted) entries but only \(entryCapacity) fit") }
-        guard entries == wanted, Int(entryCounts.wanted) == wanted else { return fail("\(entryCounts.wanted) tile entries, expected \(wanted)") }
+        guard exact ? entries <= wanted : (entries == wanted && Int(entryCounts.wanted) == wanted) else {
+            return fail("\(entryCounts.wanted) tile entries, expected \(wanted)")
+        }
 
-        // Each tile's list must hold exactly the footprints whose box touches
-        // it, nearest first. Right length, no repeats and every member
-        // touching the tile together mean the list is exactly right. No two
-        // lists may share an entry.
+        // Each tile's list must hold the footprints that touch it, nearest
+        // first, with no repeats, and no two lists may share an entry. With
+        // box tests the right length then means the list is exactly right;
+        // with the exact test, each splat must be listed in a number of tiles
+        // within the bracket worked out above.
         let entrySlots = entryBuffers[0].contents().bindMemory(to: UInt32.self, capacity: max(entries, 1))
         let ranges = rangeBuffer.contents().bindMemory(to: SIMD2<UInt32>.self, capacity: side * side)
         var claimed = [Bool](repeating: false, count: entries)
+        var listed = [UInt32](repeating: 0, count: visible)
         for t in 0..<(side * side) {
             var range = ranges[t]
             let x = t % side, y = t / side
             if range.x == .max, range.y == 0 { range = .zero }      // an empty tile
             guard range.x <= range.y, Int(range.y) <= entries else { return fail("a tile range is out of bounds") }
-            guard range.y - range.x == expectedLength[t] else {
+            guard exact ? range.y - range.x <= expectedLength[t] : range.y - range.x == expectedLength[t] else {
                 return fail("tile \(x),\(y) lists \(range.y - range.x) splats, expected \(expectedLength[t])")
             }
             var previous: UInt32?
@@ -508,12 +547,18 @@ final class Renderer {
                 claimed[i] = true
                 let slot = Int(entrySlots[i])
                 guard slot < visible else { return fail("an entry names a footprint that does not exist") }
+                listed[slot] += 1
                 let box = boxes[slot]
                 guard (Int(box.x) / tile...Int(box.z) / tile).contains(x), (Int(box.y) / tile...Int(box.w) / tile).contains(y) else {
                     return fail("a tile lists a splat that does not touch it")
                 }
                 if let previous, rank[slot] <= previous { return fail("a tile's entries are not nearest first") }
                 previous = rank[slot]
+            }
+        }
+        if exact {
+            for slot in 0..<visible where listed[slot] < certain[slot] || listed[slot] > possible[slot] {
+                return fail("a splat is listed in \(listed[slot]) tiles; its ellipse reaches \(certain[slot]) to \(possible[slot])")
             }
         }
         return (nil, visible, entries)
