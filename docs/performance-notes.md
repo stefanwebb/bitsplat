@@ -46,6 +46,10 @@ Measured with a stand-in kernel: 16 threads each walking 1 million items took 68
 
 Testing each tile entry against its splat's ellipse costs a footprint fetch per entry, a random read. Forced on, it made the galaxy's moving frames 0.6 to 2.4 ms slower while shortening the lists by 13%. It pays where splats span many tiles, so the GPU enables it only when the chosen tile size needs 8 or more entries per visible splat.
 
+### Carrying each splat's shape in its tile entries, to run the tile test without the fetch
+
+The fetch can only be avoided by having the shape travel with the entry through the depth sort and every splitting round, which means entries of 16 bytes instead of 8 (an entry keeps only a box clipped to its current region, so the splat's own extent has to be stored again). Measured before building the test itself, by padding entries to 16 bytes with nothing in the extra half: the galaxy's moving frames went from 15.1, 18.2, 15.2, 12.3 ms to 18.7, 21.7, 17.5, 13.7 ms, and 25 graveyards lost 1.6 ms a frame. That is more than the fetch costs (0.6 to 2.4 ms on the galaxy), for the same 13% shorter lists. Not built.
+
 ### A wider reorder window, and the window as arrays
 
 An eight-entry window cut depth-order error further than four (graveyard: 0.0084% of the depth range with none, 0.0028% with four, 0.0012% with eight, in the array version) but rasterising took 10 to 20 times as long. The four-entry window held in vector registers costs about twice the plain rasteriser. An eight-entry register version was not tried.
