@@ -28,6 +28,7 @@ final class ViewerView: MTKView, MTKViewDelegate {
 
     init(renderer: Renderer) {
         self.renderer = renderer
+        renderer.moodFade = 1.2         // a change of palette mood fades in
         super.init(frame: NSRect(x: 0, y: 0, width: 960, height: 720), device: renderer.device)
         colorPixelFormat = Renderer.colorFormat
         framebufferOnly = false            // the compute rasteriser writes straight into the drawable

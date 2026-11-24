@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 import Metal
 import simd
 
@@ -306,8 +307,8 @@ final class Renderer {
         // must hold, so it is part of what the palette was built for.
         var shading: [Float] = pixel.ramps ? [1, Float(pixel.rampColors), Float(pixel.rampSteps), pixel.hueShift, options.lit ? 1 : 0]
                                            : [0, options.lit ? 1 : 0]
-        // So do the mood and the backdrop, which change what the entries show.
-        shading += [options.ambient, options.lightBackdrop ? 1 : 0, Float(PixelArtOptions.Mood.allCases.firstIndex(of: pixel.mood)!)]
+        // So is the backdrop, which has an entry of its own.
+        shading += [options.ambient, options.lightBackdrop ? 1 : 0]
         if let paletteFor, paletteFor == (pixel.palette, pixel.paletteSize, sceneColorsVersion, shading) { return }
         paletteFor = (pixel.palette, pixel.paletteSize, sceneColorsVersion, shading)
         switch pixel.palette {
@@ -331,9 +332,7 @@ final class Renderer {
         default: paletteColors = PaletteBuilder.colors(hex: pixel.palette.hex ?? [])
         }
         paletteCount = paletteColors.count
-        // Pixels are matched to the palette as it is by day (lab) and shown
-        // in what the mood makes of the entry they matched (rgb).
-        let entries = paletteColors.map { PaletteEntry(rgb: SIMD4(pixel.mood.shift($0), 1), lab: SIMD4(OKLab.from(srgb: $0), 0)) }
+        let entries = paletteColors.map { PaletteEntry(rgb: SIMD4($0, 1), lab: SIMD4(OKLab.from(srgb: $0), 0)) }
         // Is the palette a single ramp, its colours lying along one line
         // from dark to light (four greens, say)? Then hues cannot be matched:
         // match by lightness alone, with the usual range of lightness
@@ -362,6 +361,47 @@ final class Renderer {
                 let scale = (lightest - darkest) / 0.8
                 paletteMatch = (0, scale, darkest - 0.15 * scale)
             }
+        }
+        paletteByDay = entries
+        moodShown = nil
+    }
+
+    /// How long a change of mood takes to fade in, in seconds. 0, the
+    /// default, changes it at once, as a single rendered image needs; the
+    /// viewer sets a duration.
+    var moodFade: Double = 0
+    private var paletteByDay: [PaletteEntry] = []
+    /// How much of each mood is showing: all of one, or part-way from one
+    /// (or, if the mood is changed again mid-fade, several) to the next.
+    private var moodMix: [Float] = []
+    private var moodShown: [Float]?
+    private var moodClock = CACurrentMediaTime()
+
+    /// Fills the palette buffer with what the entries show under the mood,
+    /// moving a step towards a newly chosen mood. Pixels are matched to the
+    /// palette as it is by day (lab) and shown in what the mood makes of the
+    /// entry they matched (rgb), so a fade recolours the picture in place.
+    private func updateMood() {
+        let moods = PixelArtOptions.Mood.allCases
+        let target = moods.firstIndex(of: options.pixel.mood)!
+        let now = CACurrentMediaTime()
+        let step = moodFade > 0 ? Float((now - moodClock) / moodFade) : 1
+        moodClock = now
+        let rest = moodMix.isEmpty ? 0 : 1 - moodMix[target]
+        if moodMix.isEmpty || rest <= step {
+            moodMix = moods.indices.map { $0 == target ? 1 : 0 }
+        } else {
+            // The others give way in proportion, so the fade is even in time.
+            moodMix = moodMix.map { $0 * (rest - step) / rest }
+            moodMix[target] = 1 - (rest - step)
+        }
+        if let moodShown, moodShown == moodMix { return }
+        moodShown = moodMix
+        let entries = paletteByDay.map { entry -> PaletteEntry in
+            let day = SIMD3(entry.rgb.x, entry.rgb.y, entry.rgb.z)
+            var shown = SIMD3<Float>.zero
+            for (mood, share) in zip(moods, moodMix) where share > 0 { shown += mood.shift(day) * share }
+            return PaletteEntry(rgb: SIMD4(shown, 1), lab: entry.lab)
         }
         paletteBuffer = entries.isEmpty ? nil : entries.withUnsafeBytes {
             device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
@@ -909,6 +949,7 @@ final class Renderer {
 
         if onArtGrid, pixel.stylises, let art {
             updatePalette()
+            updateMood()
             var stylise = StyliseUniforms(size: SIMD2(UInt32(drawWidth), UInt32(drawHeight)),
                                           paletteCount: UInt32(paletteBuffer == nil ? 0 : paletteCount), dither: pixel.dither,
                                           chromaWeight: paletteMatch.chromaWeight, lightnessScale: paletteMatch.lightnessScale,
