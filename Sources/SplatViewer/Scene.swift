@@ -84,24 +84,24 @@ enum DemoScene {
     }
 }
 
-/// What is on show: a model from a file, or a built-in animated model.
+/// What is on show: a model from a file, or a built-in generated model.
 enum SceneContent {
     case cloud(SplatCloud, name: String)
-    case anemone(Anemone)
+    case demo(DemoModel)
 
-    static let demos = ["anemone"]
+    static let demos = DemoModel.names
 
     static func demo(_ name: String) throws -> SceneContent {
-        switch name {
-        case "anemone": return .anemone(Anemone())
-        default: throw LoadError("Unknown demo \(name). The demos are: \(demos.joined(separator: ", ")).")
+        guard let model = DemoModel.named(name) else {
+            throw LoadError("Unknown demo \(name). The demos are: \(demos.joined(separator: ", ")).")
         }
+        return .demo(model)
     }
 
     var name: String {
         switch self {
         case .cloud(_, let name): return name
-        case .anemone: return "anemone demo"
+        case .demo(let demo): return "\(demo.name) demo"
         }
     }
 
@@ -109,7 +109,7 @@ enum SceneContent {
     var splatCount: Int {
         switch self {
         case .cloud(let cloud, _): return cloud.count
-        case .anemone(let anemone): return anemone.model.splats.count
+        case .demo(let demo): return demo.model.splats.count
         }
     }
 
@@ -117,13 +117,13 @@ enum SceneContent {
     var radius: Float {
         switch self {
         case .cloud(let cloud, _): return cloud.bounds.radius
-        case .anemone(let anemone): return anemone.model.bounds.radius
+        case .demo(let demo): return demo.model.bounds.radius
         }
     }
 
     /// Whether the model itself moves over time (as opposed to its instances).
     var isAnimated: Bool {
-        if case .anemone = self { return true }
+        if case .demo(let demo) = self { return demo.isAnimated }
         return false
     }
 
@@ -132,12 +132,12 @@ enum SceneContent {
         let instances = DemoScene.grid(side: side, radius: radius, time: time)
         switch self {
         case .cloud(let cloud, _): try renderer.setScene(models: [cloud], instances: instances)
-        case .anemone(let anemone): try renderer.setScene(models: [], bound: [anemone.model], instances: instances)
+        case .demo(let demo): try renderer.setScene(models: [], bound: [demo.model], instances: instances)
         }
     }
 
     /// Poses an animated model for a moment in time; nil is its rest pose.
     func pose(in renderer: Renderer, time: Float?) {
-        if case .anemone(let anemone) = self { renderer.setPose(anemone.pose(time: time), ofBound: 0) }
+        if case .demo(let demo) = self { renderer.setPose(demo.pose(time), ofBound: 0) }
     }
 }

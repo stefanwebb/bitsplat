@@ -101,9 +101,22 @@ A model can be made of splats bound to a skinned triangle mesh instead of fixed 
 ```sh
 swift run -c release SplatViewer --demo anemone            # a generated, skinned model, waving
 swift run -c release SplatViewer --demo anemone --snapshot out.png --time 2.2 --lit
+swift run -c release SplatViewer --demo fox --pixel-art --ramps
 ```
 
-`--demo anemone` stands in for a model file anywhere one is accepted. In the window, `A` stops and starts the animation.
+`--demo NAME` stands in for a model file anywhere one is accepted. In the window, `A` stops and starts the animation. The demos are all generated in code:
+
+| Demo | Rigged | What it is |
+| --- | --- | --- |
+| `anemone` | yes, 105 bones | Smooth tubes on chains of bones, swaying (`Anemone.swift`) |
+| `fish` | yes, 8 bones | Low-poly; a spine bends the body in a wave that grows towards the tail, and two bones flap the side fins |
+| `fox` | yes, 8 bones | Low-poly; stiff body, head and legs each on one bone, trotting, and a tail that bends between two |
+| `tree` | no | Low-poly tree on a mound, with rocks |
+| `crystals` | no | Low-poly crystals growing from a rock |
+
+The low-poly ones (`Demos.swift`) are built from a few helpers on `SkinnedMesh`: flat faces, lofts over rings of points, boxes and rough balls. Each face has vertices of its own, so it is shaded flat, and is turned to face outwards automatically. A long face is laid as several short ones, because the lattice of splats is wasteful on long thin triangles.
+
+The splats of a mesh's surface keep their full opacity when the low-pass filter widens them. Scaled down as a cloud's splats are, a surface turns translucent wherever its splats are thinner than a pixel: on thin triangles, on faces seen edge-on, and at a distance.
 
 ## Formats
 
@@ -140,6 +153,6 @@ swift run -c release SplatViewer Models/pixel-dino-splats/trex-moss.ply
 - The tile lists are built by splitting, not by a second sort. The depth-sorted splats start as one list for the whole screen; four rounds each divide every region into 4 x 4 children and copy each splat to the children it touches, keeping the order, until a region is one tile.
 - The screen has at most 256 tiles across and down. The tile size is chosen on the GPU each time the camera moves: the smallest of eight sizes, from 1 to 12 times the smallest allowed (4 pixels on small targets, 12 at 3024 pixels wide), whose tile lists fit the buffers. If none fits, the whole screen becomes one tile.
 - `GPUSort.swift` wraps the radix sort so it can run on a count that only the GPU knows.
-- `Scene.swift` has instances and the demo scenes, `MeshSplats.swift` the mesh-bound format, `Anemone.swift` the animated demo model, and `RenderOptions.swift` the switchable features.
+- `Scene.swift` has instances and the demo scenes, `MeshSplats.swift` the mesh-bound format, `Anemone.swift` and `Demos.swift` the generated demo models, and `RenderOptions.swift` the switchable features.
 - `Shaders.metal` holds all the kernels, in the order they run. It is compiled at build time into `default.metallib`.
 - `ViewerView.swift` is the `MTKView` with the orbit camera and input; it redraws every display refresh.

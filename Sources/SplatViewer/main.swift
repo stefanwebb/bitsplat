@@ -12,7 +12,8 @@ import UniformTypeIdentifiers
 //   SplatViewer model.ply --sort-error                          (measure the depth-order error left in the image)
 //   SplatViewer model.ply --shimmer                             (measure how much a slow pan makes the picture crawl)
 //   SplatViewer model.ply --flicker                             (measure pixels that flip colour and flip back in a slow turn)
-// In place of a model file, --demo anemone shows a built-in animated model.
+// In place of a model file, --demo NAME shows a built-in generated model
+// (anemone, tree, crystals, fish or fox).
 // Any of these also takes render options; see RenderOptions.swift.
 
 func fail(_ message: String) -> Never {
@@ -83,7 +84,7 @@ while let argument = arguments.popFirst() {
         poseTime = time
     case "-h", "--help":
         print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z]] [--verify-sort] [--benchmark]")
-        print("scene: [--demo anemone [--time SECONDS]] [--grid N] [--spin]")
+        print("scene: [--demo \(SceneContent.demos.joined(separator: "|")) [--time SECONDS]] [--grid N] [--spin]")
         print("snapshot: [--orbit FRAMES [--orbit-step RADIANS]]   (turn the camera into the view first)")
         print("render options: \(RenderOptions.usage)")
         exit(0)
