@@ -249,8 +249,8 @@ final class Renderer {
         return (sorted, commands.gpuEndTime - commands.gpuStartTime)
     }
 
-    /// Renders offscreen and returns BGRA8 pixels (rows top to bottom).
-    func snapshot(camera: Camera, width: Int, height: Int) -> [UInt8]? {
+    /// Renders one frame offscreen and returns the texture and the GPU time taken.
+    private func renderOffscreen(camera: Camera, width: Int, height: Int) -> (texture: MTLTexture, gpuSeconds: Double)? {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: Renderer.colorFormat, width: width, height: height, mipmapped: false)
         descriptor.usage = [.renderTarget]
@@ -264,6 +264,17 @@ final class Renderer {
         guard let commands = draw(camera: camera, pass: pass, size: SIMD2(Float(width), Float(height))) else { return nil }
         commands.commit()
         commands.waitUntilCompleted()
+        return (texture, commands.gpuEndTime - commands.gpuStartTime)
+    }
+
+    /// GPU time for one offscreen frame, including the sort if the camera moved.
+    func gpuFrameTime(camera: Camera, width: Int, height: Int) -> Double? {
+        renderOffscreen(camera: camera, width: width, height: height)?.gpuSeconds
+    }
+
+    /// Renders offscreen and returns BGRA8 pixels (rows top to bottom).
+    func snapshot(camera: Camera, width: Int, height: Int) -> [UInt8]? {
+        guard let texture = renderOffscreen(camera: camera, width: width, height: height)?.texture else { return nil }
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         texture.getBytes(&pixels, bytesPerRow: width * 4,
                          from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)

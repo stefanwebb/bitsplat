@@ -28,6 +28,7 @@ Render a PNG without opening a window:
 ```sh
 swift run -c release SplatViewer Samples/toadstool.spz --snapshot out.png --size 960x720
 swift run -c release SplatViewer Samples/toadstool.ply --verify-sort   # check and time the GPU depth sort
+swift run -c release SplatViewer Samples/toadstool.ply --benchmark     # GPU frame times at several zoom levels
 ```
 
 ## Formats

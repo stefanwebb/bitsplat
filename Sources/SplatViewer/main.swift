@@ -4,8 +4,9 @@ import UniformTypeIdentifiers
 
 // Usage:
 //   SplatViewer [model.ply|.splat|.spz]
-//   SplatViewer model.ply --snapshot out.png [--size 960x720]   (headless render)
+//   SplatViewer model.ply --snapshot out.png [--size 960x720] [--zoom 0.25]   (headless render)
 //   SplatViewer model.ply --verify-sort                         (check and time the GPU depth sort)
+//   SplatViewer model.ply --benchmark [--size 1920x1440]        (GPU frame times at several zoom levels)
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("error: \(message)\n".utf8))
@@ -15,7 +16,9 @@ func fail(_ message: String) -> Never {
 var modelPath: String?
 var snapshotPath: String?
 var snapshotSize = (width: 960, height: 720)
+var snapshotZoom: Float = 1         // camera distance multiplier; below 1 moves closer
 var verifySort = false
+var benchmark = false
 var arguments = CommandLine.arguments.dropFirst()
 while let argument = arguments.popFirst() {
     switch argument {
@@ -26,10 +29,15 @@ while let argument = arguments.popFirst() {
         let parts = (arguments.popFirst() ?? "").split(separator: "x").compactMap { Int($0) }
         guard parts.count == 2, parts.allSatisfy({ (1...16384).contains($0) }) else { fail("--size expects WIDTHxHEIGHT") }
         snapshotSize = (parts[0], parts[1])
+    case "--zoom":
+        guard let zoom = Float(arguments.popFirst() ?? ""), zoom > 0 else { fail("--zoom expects a positive number") }
+        snapshotZoom = zoom
     case "--verify-sort":
         verifySort = true
+    case "--benchmark":
+        benchmark = true
     case "-h", "--help":
-        print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH]] [--verify-sort]")
+        print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z]] [--verify-sort] [--benchmark]")
         exit(0)
     default:
         modelPath = argument
@@ -68,6 +76,42 @@ if verifySort {
     }
 }
 
+// MARK: Benchmark
+
+if benchmark {
+    guard let modelPath else { fail("--benchmark needs a model file") }
+    do {
+        let cloud = try loadSplatCloud(url: URL(fileURLWithPath: modelPath))
+        try renderer.setCloud(cloud)
+        let (width, height) = snapshotSize
+        func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] * 1000 }
+        print("\((modelPath as NSString).lastPathComponent): \(cloud.count) splats at \(width)x\(height), median GPU ms per frame")
+        print("  zoom   moving (sort + draw)   still (draw only)")
+        var total = 0.0
+        for zoom: Float in [1, 0.5, 0.25, 0.1] {
+            var camera = Camera()
+            camera.frame(center: cloud.bounds.center, radius: cloud.bounds.radius)
+            camera.distance *= zoom
+            var moving: [Double] = [], still: [Double] = []
+            for frame in 0..<12 {
+                camera.yaw += 0.02
+                guard let time = renderer.gpuFrameTime(camera: camera, width: width, height: height) else { fail("render failed") }
+                if frame >= 2 { moving.append(time) }       // skip warm-up frames
+            }
+            for _ in 0..<10 {
+                guard let time = renderer.gpuFrameTime(camera: camera, width: width, height: height) else { fail("render failed") }
+                still.append(time)
+            }
+            total += median(moving)
+            print(String(format: "  %4.2fx  %8.2f               %8.2f", zoom, median(moving), median(still)))
+        }
+        print(String(format: "  total moving: %.2f ms", total))
+        exit(0)
+    } catch {
+        fail(error.localizedDescription)
+    }
+}
+
 // MARK: Headless snapshot
 
 if let snapshotPath {
@@ -77,6 +121,7 @@ if let snapshotPath {
         try renderer.setCloud(cloud)
         var camera = Camera()
         camera.frame(center: cloud.bounds.center, radius: cloud.bounds.radius)
+        camera.distance *= snapshotZoom
         let (width, height) = snapshotSize
         guard var pixels = renderer.snapshot(camera: camera, width: width, height: height) else {
             fail("offscreen render failed")
