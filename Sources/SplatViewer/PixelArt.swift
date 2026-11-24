@@ -122,6 +122,37 @@ struct PixelArtOptions: Equatable {
         }()
     }
 
+    /// The palette shifted for a time of day or the weather, the way games
+    /// drawn in 256 colours did it (Ultima VII among them): the picture keeps
+    /// its palette entries, and the colours those entries stand for change.
+    /// Every pixel is still matched against the daytime palette, so nothing
+    /// in the picture moves or re-dithers; it only changes colour. Needs a
+    /// palette, and works with any of them.
+    var mood = Mood.day
+
+    enum Mood: String, CaseIterable {
+        case day, twilight, night, rain, snow
+
+        /// What a daytime palette colour becomes, in display-space rgb.
+        func shift(_ color: SIMD3<Float>) -> SIMD3<Float> {
+            let grey = SIMD3<Float>(repeating: simd_dot(color, SIMD3(0.30, 0.59, 0.11)))
+            func faded(_ amount: Float) -> SIMD3<Float> { simd_mix(color, grey, SIMD3(repeating: amount)) }
+            let shifted: SIMD3<Float>
+            switch self {
+            case .day: return color
+            // Low orange light, with violet filling the shadows.
+            case .twilight: shifted = faded(0.15) * SIMD3(0.95, 0.66, 0.58) + SIMD3(0.07, 0.02, 0.11) * (1 - grey)
+            // Dark, blue, and with little colour left.
+            case .night: shifted = faded(0.55) * SIMD3(0.28, 0.36, 0.62) + SIMD3(0.01, 0.015, 0.04)
+            // Overcast: dimmer, greyer, slightly cold.
+            case .rain: shifted = faded(0.5) * SIMD3(0.58, 0.65, 0.72)
+            // Everything paler and cooler, as under a white sky.
+            case .snow: shifted = simd_mix(faded(0.35), SIMD3(0.90, 0.94, 1.0), SIMD3(repeating: 0.3))
+            }
+            return simd_clamp(shifted, .zero, SIMD3(repeating: 1))
+        }
+    }
+
     /// A set of options that go well together: a 4-pixel grid, hard-edged
     /// splats that own their pixels, a 16-colour palette fitted to the
     /// model, outlines, and both kinds of steadying.
@@ -158,10 +189,11 @@ struct PixelArtOptions: Equatable {
          "O  outlines \(creases ? "and creases" : outlines ? "on" : "off")",
          "C  palette \(palette.rawValue)\(palette == .model ? ", \(paletteSize) colours" : "")",
          "D  dither \(dither > 0 ? String(format: "%.2f", dither) : "off")",
+         "9  palette mood \(mood.rawValue)\(palette == .none && mood != .day ? " (needs a palette)" : "")",
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|vga] [--palette-size N] [--dither AMOUNT] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
@@ -205,6 +237,11 @@ struct PixelArtOptions: Equatable {
                 throw LoadError("--palette-size expects a number from 2 to \(PixelArtOptions.mostColors)")
             }
             paletteSize = size
+        case "--mood":
+            guard let choice = Mood(rawValue: value() ?? "") else {
+                throw LoadError("--mood expects one of: \(Mood.allCases.map(\.rawValue).joined(separator: ", "))")
+            }
+            mood = choice
         case "--hysteresis": hysteresis = true
         case "--dither":
             guard let amount = Float(value() ?? ""), (0...1).contains(amount) else { throw LoadError("--dither expects an amount from 0 to 1") }
@@ -229,6 +266,7 @@ struct PixelArtOptions: Equatable {
         case "o": (outlines, creases) = creases ? (false, false) : outlines ? (true, true) : (true, false)
         case "u": hueShift = hueShift > 0 ? 0 : 20
         case "c": palette = Palette.allCases[(Palette.allCases.firstIndex(of: palette)! + 1) % Palette.allCases.count]
+        case "9": mood = Mood.allCases[(Mood.allCases.firstIndex(of: mood)! + 1) % Mood.allCases.count]
         case "d": dither = dither > 0 ? 0 : 0.5
         case "y": hysteresis.toggle()
         default: return false

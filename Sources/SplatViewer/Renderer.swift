@@ -85,7 +85,6 @@ struct ProjectedSplat {
 /// tile's splats front to back and stops once it is opaque.
 final class Renderer {
     static let colorFormat: MTLPixelFormat = .bgra8Unorm   // blend in display space, as trained
-    static let background = SIMD4<Float>(0.07, 0.08, 0.10, 1)
 
     let device: MTLDevice
     /// Features that can be switched on and off. Changing them takes effect
@@ -305,15 +304,17 @@ final class Renderer {
         let pixel = options.pixel
         // What shading does to the colours decides what the model palette
         // must hold, so it is part of what the palette was built for.
-        let shading: [Float] = pixel.ramps ? [1, Float(pixel.rampColors), Float(pixel.rampSteps), pixel.hueShift, options.lit ? 1 : 0]
+        var shading: [Float] = pixel.ramps ? [1, Float(pixel.rampColors), Float(pixel.rampSteps), pixel.hueShift, options.lit ? 1 : 0]
                                            : [0, options.lit ? 1 : 0]
+        // So do the mood and the backdrop, which change what the entries show.
+        shading += [options.ambient, options.lightBackdrop ? 1 : 0, Float(PixelArtOptions.Mood.allCases.firstIndex(of: pixel.mood)!)]
         if let paletteFor, paletteFor == (pixel.palette, pixel.paletteSize, sceneColorsVersion, shading) { return }
         paletteFor = (pixel.palette, pixel.paletteSize, sceneColorsVersion, shading)
         switch pixel.palette {
         case .none: paletteColors = []
         case .model:
             // The background is given an entry of its own, so that it stays as it is.
-            let background = SIMD3(Renderer.background.x, Renderer.background.y, Renderer.background.z)
+            let background = SIMD3(options.background.x, options.background.y, options.background.z)
             // Fit the palette to the colours that will be drawn, not only the
             // ones the model was authored with: lighting darkens and
             // brightens them, and a palette without those shades would send
@@ -323,14 +324,16 @@ final class Renderer {
                 drawn = rampShades
             } else if options.lit {
                 // From full shadow to full light, as the cull pass shades.
-                let levels: [Float] = [Renderer.ambient, 0.65, 1, Renderer.ambient + (1 - Renderer.ambient) * 1.4]
+                let levels: [Float] = [options.ambient, 0.65, 1, options.ambient + (1 - options.ambient) * 1.4]
                 drawn = sceneColors.flatMap { color in levels.map { simd_min(color * $0, SIMD3(repeating: 1)) } }
             }
             paletteColors = [background] + PaletteBuilder.fit(drawn, count: pixel.paletteSize - 1)
         default: paletteColors = PaletteBuilder.colors(hex: pixel.palette.hex ?? [])
         }
         paletteCount = paletteColors.count
-        let entries = paletteColors.map { PaletteEntry(rgb: SIMD4($0, 1), lab: SIMD4(OKLab.from(srgb: $0), 0)) }
+        // Pixels are matched to the palette as it is by day (lab) and shown
+        // in what the mood makes of the entry they matched (rgb).
+        let entries = paletteColors.map { PaletteEntry(rgb: SIMD4(pixel.mood.shift($0), 1), lab: SIMD4(OKLab.from(srgb: $0), 0)) }
         // Is the palette a single ramp, its colours lying along one line
         // from dark to light (four greens, say)? Then hues cannot be matched:
         // match by lightness alone, with the usual range of lightness
@@ -367,10 +370,8 @@ final class Renderer {
     private var surfaceBuffer: MTLBuffer?       // per visible splat: a SplatSurface
     private let noGBuffer: GBuffer              // bound when no G-buffer is asked for
 
-    /// Direction towards the light, in the model's space, and the share of
-    /// light that reaches surfaces facing away from it.
+    /// Direction towards the light, in the model's space.
     static let lightDirection = simd_normalize(SIMD3<Float>(0.45, 0.8, 0.4))
-    static let ambient: Float = 0.35
 
     private var preparedFor: (view: simd_float4x4, size: SIMD2<Float>, options: RenderOptions, scene: Int)?
 
@@ -754,8 +755,8 @@ final class Renderer {
         return Uniforms(viewport: size,
                         focal: focal ?? size.y / (2 * tan(camera.fovY / 2)),
                         near: near,
-                        background: Renderer.background,
-                        light: SIMD4(simd_normalize(SIMD3(light.x, light.y, light.z)), Renderer.ambient),
+                        background: options.background,
+                        light: SIMD4(simd_normalize(SIMD3(light.x, light.y, light.z)), options.ambient),
                         keyScale: Float((1 << options.depthBits) - 1) / depthRange,
                         count: UInt32(count),
                         minTileSize: UInt32(Renderer.minTileSize(for: size)),
@@ -913,7 +914,7 @@ final class Renderer {
                                           chromaWeight: paletteMatch.chromaWeight, lightnessScale: paletteMatch.lightnessScale,
                                           lightnessOffset: paletteMatch.lightnessOffset,
                                           outlines: (pixel.outlines ? 1 : 0) | (pixel.creases ? 2 : 0),
-                                          anchor: anchor, background: Renderer.background)
+                                          anchor: anchor, background: options.background)
             // Last frame's palette choices can be used if there was a last
             // frame on this grid with this palette.
             var turn = 0

@@ -229,7 +229,7 @@ if measureShimmer {
             let focal = Float(height) / (2 * tan(camera.fovY / 2))
             return SIMD2(Float(width) / 2 + focal * v.x / -v.z, Float(height) / 2 - focal * v.y / -v.z)
         }
-        let background = (UInt8(Renderer.background.z * 255), UInt8(Renderer.background.y * 255), UInt8(Renderer.background.x * 255))
+        let background = (UInt8(renderer.options.background.z * 255), UInt8(renderer.options.background.y * 255), UInt8(renderer.options.background.x * 255))
         var previous: (pixels: [UInt8], centre: SIMD2<Float>)?
         var changed = 0.0, drawn = 0.0
         let frames = 40

@@ -1,4 +1,5 @@
 import Foundation
+import simd
 
 /// Renderer features that can be switched on and off, from the command line
 /// or with keys in the viewer.
@@ -24,6 +25,13 @@ struct RenderOptions: Equatable {
     /// default: models usually come with their shading painted in, and only
     /// flat splats have a meaningful normal.
     var lit = false
+    /// With lighting, the share of light that reaches a surface facing away
+    /// from the light: 0 leaves shadows black, 1 is no shading at all.
+    var ambient: Float = 0.35
+    /// A lighter backdrop behind the scene, so that a model's dark parts
+    /// stand out from it.
+    var lightBackdrop = false
+    var background: SIMD4<Float> { lightBackdrop ? SIMD4(0.20, 0.23, 0.29, 1) : SIMD4(0.07, 0.08, 0.10, 1) }
     /// What the image shows: the colours, or the depth or normal of the
     /// surface each pixel shows.
     var show = Show.color
@@ -77,6 +85,8 @@ struct RenderOptions: Equatable {
          "3  opacity-aware cut-off \(opacityCutoff ? "on" : "off")",
          "- =  cut-off r² \(String(format: "%.2f", cutoff))",
          "L  lighting \(lit ? "on" : "off")",
+         ", .  ambient light \(String(format: "%.2f", ambient))\(lit ? "" : " (needs lighting)")",
+         "8  backdrop \(lightBackdrop ? "light" : "dark")",
          "V  view: \(show)",
          "W  reorder window \(sortWindow ? "on" : "off")",
          "B  depth key \(depthBits) bits",
@@ -95,6 +105,10 @@ struct RenderOptions: Equatable {
         case "--no-tile-test": exactTileTest = false
         case "--no-opacity-cutoff": opacityCutoff = false
         case "--lit": lit = true
+        case "--ambient":
+            guard let v = Float(value() ?? ""), (0...1).contains(v) else { throw LoadError("--ambient expects a level from 0 to 1") }
+            ambient = v
+        case "--light-backdrop": lightBackdrop = true
         case "--view":
             guard let name = value(), let choice = Show.allCases.first(where: { "\($0)" == name }) else {
                 throw LoadError("--view expects one of: \(Show.allCases.map { "\($0)" }.joined(separator: ", "))")
@@ -127,7 +141,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] " + PixelArtOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--ambient LEVEL] [--light-backdrop] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] " + PixelArtOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
@@ -137,6 +151,9 @@ struct RenderOptions: Equatable {
         case "2": exactTileTest.toggle()
         case "3": opacityCutoff.toggle()
         case "l": lit.toggle()
+        case ",": ambient = max(0, ((ambient - 0.05) * 20).rounded() / 20)
+        case ".": ambient = min(1, ((ambient + 0.05) * 20).rounded() / 20)
+        case "8": lightBackdrop.toggle()
         case "w": sortWindow.toggle()
         case "4": cullInstances.toggle()
         case "5": cullBackFaces.toggle()
