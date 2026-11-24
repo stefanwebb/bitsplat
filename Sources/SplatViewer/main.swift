@@ -22,6 +22,8 @@ var snapshotZoom: Float = 1         // camera distance multiplier; below 1 moves
 var verifySort = false
 var benchmark = false
 var verifyGBuffer = false
+var gridSide = 1                    // show the model as a grid of this many instances a side
+var spin = false                    // keep the instances turning
 var renderOptions = RenderOptions()
 var arguments = CommandLine.arguments.dropFirst()
 while let argument = arguments.popFirst() {
@@ -42,8 +44,14 @@ while let argument = arguments.popFirst() {
         benchmark = true
     case "--verify-gbuffer":
         verifyGBuffer = true
+    case "--grid":
+        guard let side = Int(arguments.popFirst() ?? ""), (1...64).contains(side) else { fail("--grid expects a number from 1 to 64") }
+        gridSide = side
+    case "--spin":
+        spin = true
     case "-h", "--help":
         print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z]] [--verify-sort] [--benchmark]")
+        print("scene: [--grid N] [--spin]")
         print("render options: \(RenderOptions.usage)")
         exit(0)
     default:
@@ -61,15 +69,21 @@ let renderer: Renderer
 do { renderer = try Renderer(device: device) } catch { fail("\(error.localizedDescription)") }
 renderer.options = renderOptions
 
+/// Loads a model and sets up the scene: one instance, or a grid of them.
+func loadScene(_ path: String) throws -> SplatCloud {
+    let cloud = try loadSplatCloud(url: URL(fileURLWithPath: path))
+    try renderer.setScene(models: [cloud], instances: DemoScene.grid(side: gridSide, radius: cloud.bounds.radius))
+    return cloud
+}
+
 // MARK: Sort check
 
 if verifySort {
     guard let modelPath else { fail("--verify-sort needs a model file") }
     do {
-        let cloud = try loadSplatCloud(url: URL(fileURLWithPath: modelPath))
-        try renderer.setCloud(cloud)
+        let cloud = try loadScene(modelPath)
         var camera = Camera()
-        camera.frame(center: cloud.bounds.center, radius: cloud.bounds.radius)
+        camera.frame(center: renderer.sceneBounds().center, radius: renderer.sceneBounds().radius)
         var fewest = Int.max, most = 0, mostEntries = 0
         for step in 0..<12 {                // viewpoints around the model, moving closer
             camera.yaw = Float(step) * 0.8
@@ -96,10 +110,9 @@ if verifySort {
 if verifyGBuffer {
     guard let modelPath else { fail("--verify-gbuffer needs a model file") }
     do {
-        let cloud = try loadSplatCloud(url: URL(fileURLWithPath: modelPath))
-        try renderer.setCloud(cloud)
+        _ = try loadScene(modelPath)
         var camera = Camera()
-        camera.frame(center: cloud.bounds.center, radius: cloud.bounds.radius)
+        camera.frame(center: renderer.sceneBounds().center, radius: renderer.sceneBounds().radius)
         for step in 0..<8 {
             camera.yaw = Float(step) * 0.8
             camera.pitch = Float(step % 3 - 1) * 0.6
@@ -123,16 +136,17 @@ if verifyGBuffer {
 if benchmark {
     guard let modelPath else { fail("--benchmark needs a model file") }
     do {
-        let cloud = try loadSplatCloud(url: URL(fileURLWithPath: modelPath))
-        try renderer.setCloud(cloud)
+        let cloud = try loadScene(modelPath)
         let (width, height) = snapshotSize
         func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] * 1000 }
-        print("\((modelPath as NSString).lastPathComponent): \(cloud.count) splats at \(width)x\(height), median GPU ms per frame")
-        print("  zoom   moving (all passes)    still (raster only)   visible  tile  tile entries")
+        let copies = gridSide > 1 ? " x \(gridSide * gridSide) instances" : ""
+        print("\((modelPath as NSString).lastPathComponent): \(cloud.count) splats\(copies) at \(width)x\(height), median GPU ms per frame")
+        print(spin ? "  zoom   camera moving          camera still, objects turning   visible  tile  tile entries"
+                   : "  zoom   moving (all passes)    still (raster only)   visible  tile  tile entries")
         var total = 0.0
         for zoom: Float in [1, 0.5, 0.25, 0.1] {
             var camera = Camera()
-            camera.frame(center: cloud.bounds.center, radius: cloud.bounds.radius)
+            camera.frame(center: renderer.sceneBounds().center, radius: renderer.sceneBounds().radius)
             camera.distance *= zoom
             var moving: [Double] = [], still: [Double] = []
             for frame in 0..<12 {
@@ -140,7 +154,10 @@ if benchmark {
                 guard let time = renderer.gpuFrameTime(camera: camera, width: width, height: height) else { fail("render failed") }
                 if frame >= 2 { moving.append(time) }       // skip warm-up frames
             }
-            for _ in 0..<10 {
+            for frame in 0..<10 {
+                if spin {
+                    renderer.setInstances(DemoScene.grid(side: gridSide, radius: cloud.bounds.radius, time: Float(frame) / 60))
+                }
                 guard let time = renderer.gpuFrameTime(camera: camera, width: width, height: height) else { fail("render failed") }
                 still.append(time)
             }
@@ -161,10 +178,9 @@ if benchmark {
 if let snapshotPath {
     guard let modelPath else { fail("--snapshot needs a model file") }
     do {
-        let cloud = try loadSplatCloud(url: URL(fileURLWithPath: modelPath))
-        try renderer.setCloud(cloud)
+        let cloud = try loadScene(modelPath)
         var camera = Camera()
-        camera.frame(center: cloud.bounds.center, radius: cloud.bounds.radius)
+        camera.frame(center: renderer.sceneBounds().center, radius: renderer.sceneBounds().radius)
         camera.distance *= snapshotZoom
         let (width, height) = snapshotSize
         guard var pixels = renderer.snapshot(camera: camera, width: width, height: height) else {
@@ -195,6 +211,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     init(renderer: Renderer, initialURL: URL?) {
         view = ViewerView(renderer: renderer)
+        view.gridSide = gridSide
+        view.spinning = spin
         window = NSWindow(contentRect: view.frame,
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)

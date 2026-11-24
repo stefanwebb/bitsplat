@@ -8,6 +8,13 @@ final class ViewerView: MTKView, MTKViewDelegate {
     private var camera = Camera()
     private var bounds3D: (center: SIMD3<Float>, radius: Float) = (.zero, 1)
 
+    // The scene: the loaded model as a grid of instances, which can be set turning.
+    private var cloud: SplatCloud?
+    var gridSide = 1
+    var spinning = false
+    private var spinTime: Float = 0
+    private var lastFrame = CACurrentMediaTime()
+
     // Frame rate and splat count readout, refreshed twice a second.
     private let statsLabel = OverlayLabel(labelWithString: "")
     private var fps: Double?
@@ -42,7 +49,8 @@ final class ViewerView: MTKView, MTKViewDelegate {
         let rate = fps.map { String(format: "%.0f fps", $0) } ?? "– fps"
         let visible = renderer.statistics.visible
         let lines = ["\(rate)", "\(splatCount.formatted()) splats", "\(visible.formatted()) on screen"]
-        statsLabel.stringValue = (lines + (showOptions ? [""] + renderer.options.summary : ["H  options"])).joined(separator: "\n")
+        let scene = ["G  grid \(gridSide) x \(gridSide)", "P  turning \(spinning ? "on" : "off")"]
+        statsLabel.stringValue = (lines + (showOptions ? [""] + renderer.options.summary + scene : ["H  options"])).joined(separator: "\n")
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -53,10 +61,7 @@ final class ViewerView: MTKView, MTKViewDelegate {
         do {
             let start = Date()
             let cloud = try loadSplatCloud(url: url)
-            try renderer.setCloud(cloud)
-            bounds3D = cloud.bounds
-            splatCount = cloud.count
-            updateStats()
+            try setScene(cloud, side: gridSide)
             camera = Camera()
             camera.frame(center: bounds3D.center, radius: bounds3D.radius)
             window?.title = "\(url.lastPathComponent) — \(cloud.count.formatted()) splats"
@@ -68,6 +73,15 @@ final class ViewerView: MTKView, MTKViewDelegate {
             alert.informativeText = error.localizedDescription
             alert.runModal()
         }
+    }
+
+    private func setScene(_ cloud: SplatCloud, side: Int) throws {
+        try renderer.setScene(models: [cloud], instances: DemoScene.grid(side: side, radius: cloud.bounds.radius, time: spinTime))
+        self.cloud = cloud
+        gridSide = side
+        bounds3D = renderer.sceneBounds()
+        splatCount = cloud.count * side * side
+        updateStats()
     }
 
     @objc func openDocument(_ sender: Any?) {
@@ -82,13 +96,18 @@ final class ViewerView: MTKView, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
+        let now = CACurrentMediaTime()
+        if spinning, let cloud {
+            spinTime += Float(min(now - lastFrame, 0.1))
+            renderer.setInstances(DemoScene.grid(side: gridSide, radius: cloud.bounds.radius, time: spinTime))
+        }
+        lastFrame = now
         guard let drawable = currentDrawable,
               let commands = renderer.draw(camera: camera, target: drawable.texture) else { return }
         commands.present(drawable)
         commands.commit()
 
         fpsFrames += 1
-        let now = CACurrentMediaTime()
         if now - fpsStart >= 0.5 {
             fps = Double(fpsFrames) / (now - fpsStart)
             updateStats()
@@ -134,6 +153,21 @@ final class ViewerView: MTKView, MTKViewDelegate {
             camera = Camera()
             camera.flipped = flipped
             camera.frame(center: bounds3D.center, radius: bounds3D.radius)
+        case "g":                          // show the model as a larger grid of instances
+            guard let cloud else { return }
+            let next = [1: 2, 2: 3, 3: 5][gridSide] ?? 1
+            do {
+                try setScene(cloud, side: next)
+            } catch {
+                try? setScene(cloud, side: 1)
+            }
+            camera.frame(center: bounds3D.center, radius: bounds3D.radius)
+            showOptions = true
+            updateStats()
+        case "p":                          // set the instances turning
+            spinning.toggle()
+            showOptions = true
+            updateStats()
         case "h":                          // show or hide the render options
             showOptions.toggle()
             updateStats()

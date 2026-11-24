@@ -2,9 +2,11 @@
 using namespace metal;
 
 // The renderer is a set of compute kernels; nothing goes through the
-// hardware rasteriser. When the camera moves:
+// hardware rasteriser. A scene is a set of models, each a run of splats, and
+// instances that place a model in the world. When the camera or an instance
+// moves:
 //
-//   cullSplats      project every splat to a screen ellipse, keep the visible
+//   cullSplats      project every instance's splats to screen ellipses, keep the visible
 //   gridChoose      pick a tile size whose lists fit in memory
 //   splitSeed       give each visible splat an entry: the tiles it touches
 //   sort*           depth-sort the entries, nearest first
@@ -26,26 +28,36 @@ struct Splat {
 
 // Must match `Uniforms` in Renderer.swift.
 struct Uniforms {
-    float4x4 view;     // world -> view (camera looks down -z, y up)
-    float2 viewport;   // target size in pixels
-    float focal;       // focal length in pixels
+    float2 viewport;      // target size in pixels
+    float focal;          // focal length in pixels
     float near;
-    float4 depthRow;   // depth above the far bound = dot(depthRow.xyz, position) + depthRow.w
     float4 background;
-    float keyScale;    // maps the depth range onto 0 ... KEY_MAX
-    uint count;        // splats in the model
+    float4 light;         // xyz: direction towards the light in view space, w: ambient level
+    float keyScale;       // maps the depth range onto 0 ... KEY_MAX
+    uint count;           // splats in the scene, over all instances
     uint minTileSize;     // smallest tile edge in pixels: at most 256 tiles across and down
     uint entryCapacity;   // most (tile, splat) entries the buffers can hold
     uint flags;           // FLAG_ bits: features that are switched on
     float filterVariance; // low-pass filter added to every footprint, in square pixels
     float maxCut;         // footprints are drawn out to r^2 = maxCut at most
     uint show;            // SHOW_: what the image shows
-    float4 eye;           // the camera's position in the splats' own space
-    float4 light;         // xyz: direction towards the light in view space, w: ambient level
-    float depthNear;      // the model's depth range, for the depth view
+    float depthNear;      // the scene's depth range, for sort keys and the depth view
     float depthFar;
-    float pad0;
-    float pad1;
+    uint instanceCount;
+    uint pad;
+};
+
+// One placement of a model. Must match `GPUInstance` in Scene.swift.
+struct Instance {
+    float4x4 modelView;   // model -> view (the camera looks down -z, y up)
+    float4 normal0;       // columns of the matrix taking model-space normals to view space
+    float4 normal1;
+    float4 normal2;
+    float4 eye;           // the camera's position in model space
+    uint first;           // number of the instance's first splat among all instances' splats
+    uint splat;           // index of the model's first splat in the splat buffer
+    uint count;
+    uint pad;
 };
 
 // Must match `RenderOptions.flags` in RenderOptions.swift.
@@ -141,20 +153,24 @@ kernel void countPrepare(uint id [[thread_position_in_grid]],
 // Projects a splat to its screen ellipse and that ellipse's bounding box in
 // pixels (y down, clamped to the viewport: x0, y0, x1, y1). Returns false if
 // the splat cannot contribute to the image.
-static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Projected &out, thread ushort4 &box,
-                                thread Surface &surface) {
-    float3 v = (u.view * float4(s.position.xyz, 1)).xyz;
+static inline bool projectSplat(const Splat s, const device Instance &instance, constant Uniforms &u,
+                                thread Projected &out, thread ushort4 &box, thread Surface &surface,
+                                thread float &viewDepth) {
+    float3 v = (instance.modelView * float4(s.position.xyz, 1)).xyz;
     float depth = -v.z;
     if (depth < u.near) return false;
     float2 centre = u.focal * v.xy / depth;
 
     // Project the 3D covariance to a 2D screen-space covariance (EWA):
     // cov2D = J W Sigma W^T J^T, with J the Jacobian of the perspective
-    // projection at the splat centre and W the view rotation.
+    // projection at the splat centre and W the linear part of model -> view
+    // (the instance's rotation and scale, then the camera's rotation).
     float3x3 sigma = float3x3(float3(s.covA.x, s.covA.y, s.covA.z),
                               float3(s.covA.y, s.covB.x, s.covB.y),
                               float3(s.covA.z, s.covB.y, s.covB.z));
-    float3x3 W = float3x3(u.view[0].xyz, u.view[1].xyz, u.view[2].xyz);
+    float3x3 W = float3x3(instance.modelView[0].xyz, instance.modelView[1].xyz, instance.modelView[2].xyz);
+    float3x3 N = float3x3(instance.normal0.xyz, instance.normal1.xyz, instance.normal2.xyz);
+    viewDepth = depth;
     float f = u.focal / depth;
     float3 t0 = float3(f, 0, f * v.x / depth) * W;   // rows of J * W
     float3 t1 = float3(0, f, f * v.y / depth) * W;
@@ -204,7 +220,7 @@ static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Proj
                        q1.y * q1.y + q2.y * q2.y);
     // The surface. Its normal for shading is the splat's own, turned to face
     // the camera.
-    float3 normal = W * float3(s.position.w, s.covA.w, s.covB.w);
+    float3 normal = normalize(N * float3(s.position.w, s.covA.w, s.covB.w));
     if (dot(normal, v) > 0.0) normal = -normal;
     surface.normal = packNormal(normal);
     float3 rgb = s.color.rgb;
@@ -216,11 +232,11 @@ static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Proj
     // splat's own plane; for a round one it faces the camera. A little is
     // added to Sigma so that perfectly flat splats can be inverted, and the
     // adjugate stands in for the inverse since only the direction matters.
-    float3 d = s.position.xyz - u.eye.xyz;
+    float3 d = s.position.xyz - instance.eye.xyz;
     float3x3 thick = sigma;
     float pad = 1e-4 * (sigma[0][0] + sigma[1][1] + sigma[2][2]) + 1e-20;
     thick[0][0] += pad; thick[1][1] += pad; thick[2][2] += pad;
-    float3 across = W * float3(dot(cross(thick[1], thick[2]), d),
+    float3 across = N * float3(dot(cross(thick[1], thick[2]), d),
                                dot(cross(thick[2], thick[0]), d),
                                dot(cross(thick[0], thick[1]), d));
     float through = dot(across, v);                 // positive: d^T Sigma^-1 d, scaled
@@ -282,8 +298,8 @@ kernel void gridReset(uint id [[thread_position_in_grid]],
     }
 }
 
-// Projects every splat and appends the ones that reach the screen to the
-// list to be sorted: the footprint and its bounding box go into the next free
+// Projects every splat of every instance and appends the ones that reach the
+// screen to the list to be sorted: the footprint and its bounding box go into the next free
 // slot, along with a depth key (ascending from near to far). The order of the
 // list is arbitrary; the sort fixes it.
 //
@@ -299,7 +315,8 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
                        constant Uniforms &u [[buffer(4)]],
                        device Projected *projected [[buffer(5)]],
                        device ushort4 *boxes [[buffer(6)]],
-                       device Surface *surfaces [[buffer(7)]]) {
+                       device Surface *surfaces [[buffer(7)]],
+                       const device Instance *instances [[buffer(8)]]) {
     threadgroup atomic_uint sums[TILE_LEVELS];
     if (local < TILE_LEVELS) atomic_store_explicit(&sums[local], 0, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -308,12 +325,19 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
     Projected p;
     ushort4 box;
     Surface surface;
+    float depth;
     if (id < u.count) {
-        Splat s = splats[id];
-        if (projectSplat(s, u, p, box, surface)) {
+        // Find the instance this splat belongs to: the last one that starts at or before it.
+        uint low = 0, high = u.instanceCount;
+        while (high - low > 1) {
+            uint middle = (low + high) / 2;
+            if (instances[middle].first <= id) low = middle; else high = middle;
+        }
+        const device Instance &instance = instances[low];
+        Splat s = splats[instance.splat + (id - instance.first)];
+        if (projectSplat(s, instance, u, p, box, surface, depth)) {
             uint slot = atomic_fetch_add_explicit(visible, 1, memory_order_relaxed);
-            float depth = dot(u.depthRow.xyz, s.position.xyz) + u.depthRow.w;
-            keys[slot] = KEY_MAX - uint(clamp(depth * u.keyScale, 0.0f, float(KEY_MAX)));
+            keys[slot] = uint(clamp((depth - u.depthNear) * u.keyScale, 0.0f, float(KEY_MAX)));
             projected[slot] = p;
             boxes[slot] = box;
             surfaces[slot] = surface;

@@ -4,12 +4,11 @@ import simd
 
 /// Must match `Uniforms` in Shaders.metal.
 struct Uniforms {
-    var view: simd_float4x4
     var viewport: SIMD2<Float>
     var focal: Float
     var near: Float
-    var depthRow: SIMD4<Float>
     var background: SIMD4<Float>
+    var light: SIMD4<Float>
     var keyScale: Float
     var count: UInt32
     var minTileSize: UInt32
@@ -18,12 +17,10 @@ struct Uniforms {
     var filterVariance: Float
     var maxCut: Float
     var show: UInt32
-    var eye: SIMD4<Float>
-    var light: SIMD4<Float>
     var depthNear: Float
     var depthFar: Float
-    var pad0: Float = 0
-    var pad1: Float = 0
+    var instanceCount: UInt32
+    var pad: UInt32 = 0
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -69,9 +66,11 @@ struct ProjectedSplat {
     var color: SIMD4<Float16>
 }
 
-/// Renders a splat cloud with compute kernels only (see Shaders.metal).
+/// Renders a scene of splat models with compute kernels only (see
+/// Shaders.metal). A scene is a set of models, uploaded once, and instances
+/// that each place a model with a transform; instances can be moved cheaply.
 ///
-/// When the camera moves, the splats are projected, culled, depth-sorted and
+/// When the camera or an instance moves, the splats are projected, culled, depth-sorted and
 /// split into a list per screen tile. Every frame, each pixel blends its
 /// tile's splats front to back and stops once it is opaque.
 final class Renderer {
@@ -108,11 +107,22 @@ final class Renderer {
     private static let entriesPerSplat = 4
     private static let fewestEntries = 1 << 22
     private static let mostEntries = 1 << 24
+    private static let mostSplats = 1 << 23     // over all instances
 
+    // The scene: every model's splats in one buffer, and the instances.
     private var splatBuffer: MTLBuffer?
-    private var count = 0
-    private var center = SIMD3<Float>.zero      // bounding sphere, for the key range
-    private var radius: Float = 1
+    private var models: [Model] = []
+    private var instances: [SplatInstance] = []
+    private var count = 0                       // splats over all instances
+    private var sceneVersion = 0                // bumped whenever the scene changes
+
+    private struct Model {
+        var first: Int                          // index of its first splat in the splat buffer
+        var count: Int
+        var center: SIMD3<Float>                // a sphere containing every splat centre
+        var radius: Float
+        var framing: (center: SIMD3<Float>, radius: Float)   // a looser sphere that ignores outliers
+    }
 
     // Visible splats: footprints and their pixel bounding boxes in arbitrary
     // order, then depth keys and (box in tiles, footprint slot) entries as
@@ -146,7 +156,7 @@ final class Renderer {
     static let lightDirection = simd_normalize(SIMD3<Float>(0.45, 0.8, 0.4))
     static let ambient: Float = 0.35
 
-    private var preparedFor: (view: simd_float4x4, size: SIMD2<Float>, options: RenderOptions)?
+    private var preparedFor: (view: simd_float4x4, size: SIMD2<Float>, options: RenderOptions, scene: Int)?
 
     init(device: MTLDevice) throws {
         self.device = device
@@ -211,25 +221,46 @@ final class Renderer {
         return buffer
     }
 
+    /// Shows a single model, placed as it is.
     func setCloud(_ cloud: SplatCloud) throws {
+        try setScene(models: [cloud], instances: [SplatInstance(model: 0, transform: matrix_identity_float4x4)])
+    }
+
+    /// Replaces the scene. Models are uploaded once each, however many
+    /// instances use them.
+    func setScene(models clouds: [SplatCloud], instances: [SplatInstance]) throws {
+        guard instances.allSatisfy({ clouds.indices.contains($0.model) }) else { throw LoadError("An instance names a model that does not exist.") }
+        let total = instances.reduce(0) { $0 + clouds[$1.model].count }
+        guard total <= Renderer.mostSplats else {
+            throw LoadError("The scene has \(total.formatted()) splats; the most supported is \(Renderer.mostSplats.formatted()).")
+        }
         let word = MemoryLayout<UInt32>.stride
         // The fallback of one tile for the whole screen must always fit, and
         // it needs an entry per splat (plus rounding).
-        let entries = max(min(max(cloud.count * Renderer.entriesPerSplat, Renderer.fewestEntries), Renderer.mostEntries),
-                          cloud.count * 2)
+        let entries = max(min(max(total * Renderer.entriesPerSplat, Renderer.fewestEntries), Renderer.mostEntries), total * 2)
         let chunks = (entries + RadixSorter.group - 1) / RadixSorter.group
         let runs = (chunks + RadixSorter.superSize - 1) / RadixSorter.superSize
 
-        guard let splats = cloud.splats.withUnsafeBytes({
-            device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
-        }) else { throw LoadError("Could not allocate GPU memory for \(cloud.count) splats.") }
-        projectedBuffer = try makeBuffer(cloud.count * MemoryLayout<ProjectedSplat>.stride)
-        boxBuffer = try makeBuffer(cloud.count * MemoryLayout<SIMD4<UInt16>>.stride)
-        surfaceBuffer = try makeBuffer(cloud.count * MemoryLayout<SplatSurface>.stride)
-        keyBuffers = [try makeBuffer(cloud.count * word), try makeBuffer(cloud.count * word)]
-        seedBuffers = [try makeBuffer(cloud.count * 2 * word), try makeBuffer(cloud.count * 2 * word)]
+        var all: [GPUSplat] = []
+        all.reserveCapacity(clouds.reduce(0) { $0 + $1.count })
+        var described: [Model] = []
+        for cloud in clouds {
+            let framing = cloud.bounds
+            let reach = cloud.splats.reduce(Float(1e-6)) { max($0, simd_distance($1.position.xyz, framing.center)) }
+            described.append(Model(first: all.count, count: cloud.count, center: framing.center, radius: reach, framing: framing))
+            all.append(contentsOf: cloud.splats)
+        }
+        guard let splats = all.withUnsafeBytes({
+            device.makeBuffer(bytes: $0.baseAddress ?? UnsafeRawPointer(bitPattern: 16)!, length: max($0.count, 16), options: .storageModeShared)
+        }) else { throw LoadError("Could not allocate GPU memory for \(all.count) splats.") }
+
+        projectedBuffer = try makeBuffer(total * MemoryLayout<ProjectedSplat>.stride)
+        boxBuffer = try makeBuffer(total * MemoryLayout<SIMD4<UInt16>>.stride)
+        surfaceBuffer = try makeBuffer(total * MemoryLayout<SplatSurface>.stride)
+        keyBuffers = [try makeBuffer(total * word), try makeBuffer(total * word)]
+        seedBuffers = [try makeBuffer(total * 2 * word), try makeBuffer(total * 2 * word)]
         visibleState = try RadixSorter.makeState(device: device)
-        visibleScratch = try sorter.makeScratch(device: device, capacity: cloud.count)
+        visibleScratch = try sorter.makeScratch(device: device, capacity: total)
 
         entryBuffers = [try makeBuffer(entries * 2 * word), try makeBuffer(entries * 2 * word)]
         entryCapacity = entries
@@ -240,11 +271,55 @@ final class Renderer {
         splitChildTotals = try makeBuffer(Renderer.splitFan * word)
         splitMasks = try makeBuffer(entries * MemoryLayout<UInt16>.stride)
 
-        center = cloud.bounds.center
-        radius = cloud.splats.reduce(Float(1e-6)) { max($0, simd_distance($1.position.xyz, center)) }
         splatBuffer = splats
-        count = cloud.count
-        preparedFor = nil
+        models = described
+        self.instances = instances
+        count = total
+        sceneVersion += 1
+    }
+
+    /// Moves the instances. They must name the same models, in the same
+    /// order, as the instances the scene was set up with.
+    func setInstances(_ moved: [SplatInstance]) {
+        guard moved.count == instances.count, zip(moved, instances).allSatisfy({ $0.model == $1.model }) else {
+            assertionFailure("setInstances cannot add, remove or re-model instances; use setScene")
+            return
+        }
+        instances = moved
+        sceneVersion += 1
+    }
+
+    /// A sphere around every instance: `tight` contains every splat centre,
+    /// and is what the depth sort's key range covers; otherwise outliers are
+    /// ignored, which is better for framing the camera.
+    func sceneBounds(tight: Bool = false) -> (center: SIMD3<Float>, radius: Float) {
+        guard !instances.isEmpty else { return (.zero, 1) }
+        let spheres = instances.map { instance -> (center: SIMD3<Float>, radius: Float) in
+            let model = models[instance.model]
+            let sphere = tight ? (model.center, model.radius) : model.framing
+            let centre = instance.transform * SIMD4(sphere.0, 1)
+            // The stretch is an estimate from below, so the tight sphere gets a margin.
+            return (SIMD3(centre.x, centre.y, centre.z),
+                    sphere.1 * instance.transform.linear.largestStretch * (tight ? 1.02 : 1))
+        }
+        let centre = spheres.reduce(SIMD3<Float>.zero) { $0 + $1.center } / Float(spheres.count)
+        return (centre, spheres.reduce(Float(1e-6)) { max($0, simd_distance($1.center, centre) + $1.radius) })
+    }
+
+    /// What the cull pass needs for each instance under a given view.
+    private func gpuInstances(view: simd_float4x4) -> [GPUInstance] {
+        var first = 0
+        return instances.map { instance in
+            let model = models[instance.model]
+            let modelView = view * instance.transform
+            let normal = modelView.linear.inverse.transpose
+            defer { first += model.count }
+            return GPUInstance(modelView: modelView,
+                               normal0: SIMD4(normal.columns.0, 0), normal1: SIMD4(normal.columns.1, 0),
+                               normal2: SIMD4(normal.columns.2, 0),
+                               eye: modelView.inverse.columns.3,
+                               first: UInt32(first), splat: UInt32(model.first), count: UInt32(model.count))
+        }
     }
 
     /// Splats that reached the screen, the tile size chosen and the tile
@@ -258,20 +333,20 @@ final class Renderer {
 
     private func uniforms(camera: Camera, size: SIMD2<Float>) -> Uniforms {
         let view = camera.viewMatrix
-        // Sort keys cover the part of the bounding sphere's depth range that
-        // lies beyond the near plane, so the 16 bits are spent on depths that
-        // can actually be drawn.
-        let row = SIMD3(view[0][2], view[1][2], view[2][2])
+        // Sort keys cover the part of the scene's depth range that lies
+        // beyond the near plane, so the 16 bits are spent on depths that can
+        // actually be drawn.
+        let (center, radius) = sceneBounds(tight: true)
         let near = camera.distance * 0.01
         let centreDepth = -(view * SIMD4(center, 1)).z
         let nearest = max(centreDepth - radius, near)
         let depthRange = max(centreDepth + radius - nearest, radius * 1e-6)
         let light = view * SIMD4(Renderer.lightDirection, 0)
-        return Uniforms(view: view, viewport: size,
+        return Uniforms(viewport: size,
                         focal: size.y / (2 * tan(camera.fovY / 2)),
                         near: near,
-                        depthRow: SIMD4(row, radius - simd_dot(row, center)),
                         background: Renderer.background,
+                        light: SIMD4(simd_normalize(SIMD3(light.x, light.y, light.z)), Renderer.ambient),
                         keyScale: Renderer.depthKeyMax / depthRange,
                         count: UInt32(count),
                         minTileSize: UInt32(Renderer.minTileSize(for: size)),
@@ -280,10 +355,9 @@ final class Renderer {
                         filterVariance: options.filterVariance,
                         maxCut: options.cutoff,
                         show: options.show.rawValue,
-                        eye: view.inverse.columns.3,
-                        light: SIMD4(simd_normalize(SIMD3(light.x, light.y, light.z)), Renderer.ambient),
                         depthNear: nearest,
-                        depthFar: nearest + depthRange)
+                        depthFar: nearest + depthRange,
+                        instanceCount: UInt32(instances.count))
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -301,12 +375,17 @@ final class Renderer {
         guard let commands = queue.makeCommandBuffer(),
               let encoder = commands.makeComputeCommandEncoder() else { return nil }
         var uniforms = uniforms(camera: camera, size: size)
-        // The tile lists only change with the camera or the target size.
-        // Command buffers run in the order they are committed, so reusing
-        // the buffers from frame to frame is safe.
-        if count > 0, preparedFor?.view != uniforms.view || preparedFor?.size != size || preparedFor?.options != options {
-            encodePrepare(encoder, uniforms: &uniforms)
-            preparedFor = (uniforms.view, size, options)
+        // The tile lists only change with the camera, the target size, the
+        // options or the scene. Command buffers run in the order they are
+        // committed, so reusing the buffers from frame to frame is safe.
+        let view = camera.viewMatrix
+        if count > 0, preparedFor?.view != view || preparedFor?.size != size || preparedFor?.options != options
+            || preparedFor?.scene != sceneVersion {
+            guard encodePrepare(encoder, uniforms: &uniforms, view: view) else {
+                encoder.endEncoding()
+                return nil
+            }
+            preparedFor = (view, size, options, sceneVersion)
         }
 
         if gBuffer != nil { uniforms.flags |= 16 }      // FLAG_GBUFFER
@@ -328,10 +407,16 @@ final class Renderer {
         return commands
     }
 
-    /// Encodes everything that depends on the camera: projection and culling,
-    /// the depth sort, and splitting into tile lists.
-    private func encodePrepare(_ encoder: MTLComputeCommandEncoder, uniforms: inout Uniforms) {
-        guard let visibleState, let visibleScratch, let entryState else { return }
+    /// Encodes everything that depends on the camera and the instances:
+    /// projection and culling, the depth sort, and splitting into tile lists.
+    private func encodePrepare(_ encoder: MTLComputeCommandEncoder, uniforms: inout Uniforms, view: simd_float4x4) -> Bool {
+        // The instances get a fresh buffer each time: an earlier frame's
+        // commands may not have run yet and must still see their own.
+        let placed = gpuInstances(view: view)
+        guard let visibleState, let visibleScratch, let entryState,
+              let instanceBuffer = placed.withUnsafeBytes({
+                  device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+              }) else { return false }
         let uniformBytes = MemoryLayout<Uniforms>.stride
 
         func run(_ kernel: MTLComputePipelineState, threads: Int) {
@@ -370,6 +455,7 @@ final class Renderer {
         encoder.setBuffer(projectedBuffer, offset: 0, index: 5)
         encoder.setBuffer(boxBuffer, offset: 0, index: 6)
         encoder.setBuffer(surfaceBuffer, offset: 0, index: 7)
+        encoder.setBuffer(instanceBuffer, offset: 0, index: 8)
         encoder.dispatchThreadgroups(
             MTLSize(width: (count + RadixSorter.group - 1) / RadixSorter.group, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: RadixSorter.group, height: 1, depth: 1))
@@ -446,7 +532,7 @@ final class Renderer {
             encoder.setBuffer(gridBuffer, offset: 0, index: 11)
             runChunks(splitWriteKernel, of: state, perChild: true)
         }
-
+        return true
     }
 
     /// Renders one frame offscreen and returns the texture and the GPU time taken.
@@ -479,6 +565,7 @@ final class Renderer {
         gBuffer.normal.getBytes(&normals, bytesPerRow: width * 8, from: region, mipmapLevel: 0)
 
         let view = camera.viewMatrix
+        let (center, radius) = sceneBounds(tight: true)
         let centreDepth = -(view * SIMD4(center, 1)).z
         // Depth planes may run up to half the centre's depth off a splat seen edge-on.
         let allowed = (max(centreDepth - radius, 0) * 0.5)...((centreDepth + radius) * 1.5)
@@ -526,13 +613,15 @@ final class Renderer {
               let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else { return nil }
         let size = SIMD2(Float(width), Float(height))
         var uniforms = uniforms(camera: camera, size: size)
-        encodePrepare(encoder, uniforms: &uniforms)
+        let view = camera.viewMatrix
+        guard encodePrepare(encoder, uniforms: &uniforms, view: view) else { encoder.endEncoding(); return nil }
         encoder.endEncoding()
         commands.commit()
         commands.waitUntilCompleted()
-        preparedFor = (uniforms.view, size, options)
+        preparedFor = (view, size, options, sceneVersion)
 
-        let splats = splatBuffer.contents().bindMemory(to: GPUSplat.self, capacity: count)
+        let splats = splatBuffer.contents().bindMemory(to: GPUSplat.self, capacity: models.reduce(0) { $0 + $1.count })
+        let placed = gpuInstances(view: view)
         let projected = projectedBuffer.contents().bindMemory(to: ProjectedSplat.self, capacity: count)
         let seeds = sortedSeeds.contents().bindMemory(to: SIMD2<UInt32>.self, capacity: count)
         let keys = keyBuffers[Renderer.depthPasses % 2].contents().bindMemory(to: UInt32.self, capacity: count)
@@ -553,9 +642,11 @@ final class Renderer {
 
         // --- Culling and depth sort ---
         var expected = 0                    // splats that must be listed, counted independently
-        for index in 0..<count {
-            let v = uniforms.view * SIMD4(splats[index].position.xyz, 1)
-            if -v.z > uniforms.near * 1.001, wellInside(uniforms.focal * SIMD2(v.x, v.y) / -v.z) { expected += 1 }
+        for instance in placed {
+            for index in 0..<Int(instance.count) {
+                let v = instance.modelView * SIMD4(splats[Int(instance.splat) + index].position.xyz, 1)
+                if -v.z > uniforms.near * 1.001, wellInside(uniforms.focal * SIMD2(v.x, v.y) / -v.z) { expected += 1 }
+            }
         }
         var rank = [UInt32](repeating: .max, count: count)     // footprint slot -> depth rank
         var inside = 0

@@ -47,6 +47,16 @@ Features can be switched on and off. On the command line they work with `--snaps
 
 Each splat stands for a small piece of surface: its normal is its thinnest axis, and a plane through its centre gives its exact depth at every pixel it covers. The surface a pixel shows is the splat that carries it past half opacity. `Renderer.draw` can fill a `GBuffer` (view-space depth and normal textures) alongside the image, for an engine to light, shadow or composite with; `--verify-gbuffer` checks that output.
 
+## Scenes and instances
+
+A scene is a set of models, uploaded once each, and any number of instances that place a model with its own transform (`Renderer.setScene`). Any affine transform works, including non-uniform scale. All instances go through one depth sort, so objects that overlap are ordered correctly. `Renderer.setInstances` moves them; a frame in which anything moves costs the same as one in which the camera moves.
+
+```sh
+swift run -c release SplatViewer Samples/toadstool.ply --grid 4 --spin   # 16 turning copies
+```
+
+In the window, `G` cycles the grid size and `P` starts and stops the turning.
+
 ## Formats
 
 | Format | Supported |

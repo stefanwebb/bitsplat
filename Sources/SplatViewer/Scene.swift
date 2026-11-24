@@ -1,0 +1,85 @@
+import Foundation
+import simd
+
+/// One placement of a model in the scene.
+struct SplatInstance {
+    var model: Int                  // index into the scene's models
+    var transform: simd_float4x4    // model -> world; any affine transform
+}
+
+/// Must match `Instance` in Shaders.metal: what the cull pass needs to place
+/// one instance's splats, rebuilt whenever the camera or the instance moves.
+struct GPUInstance {
+    var modelView: simd_float4x4    // model -> view
+    var normal0: SIMD4<Float>       // columns of the matrix taking model-space normals to view space
+    var normal1: SIMD4<Float>
+    var normal2: SIMD4<Float>
+    var eye: SIMD4<Float>           // the camera's position in model space
+    var first: UInt32               // number of the instance's first splat among all instances' splats
+    var splat: UInt32               // index of the model's first splat in the splat buffer
+    var count: UInt32
+    var pad: UInt32 = 0
+}
+
+extension simd_float4x4 {
+    var linear: simd_float3x3 {
+        simd_float3x3(SIMD3(columns.0.x, columns.0.y, columns.0.z),
+                      SIMD3(columns.1.x, columns.1.y, columns.1.z),
+                      SIMD3(columns.2.x, columns.2.y, columns.2.z))
+    }
+
+    static func translation(_ t: SIMD3<Float>) -> simd_float4x4 {
+        var m = matrix_identity_float4x4
+        m.columns.3 = SIMD4(t, 1)
+        return m
+    }
+
+    static func rotationY(_ angle: Float) -> simd_float4x4 {
+        simd_float4x4(simd_quatf(angle: angle, axis: SIMD3(0, 1, 0)))
+    }
+
+    static func scale(_ s: SIMD3<Float>) -> simd_float4x4 {
+        simd_float4x4(diagonal: SIMD4(s, 1))
+    }
+}
+
+extension simd_float3x3 {
+    /// The most this matrix can stretch a vector (its largest singular
+    /// value), found by power iteration.
+    var largestStretch: Float {
+        let square = transpose * self
+        var v = SIMD3<Float>(0.577, 0.577, 0.577)
+        for _ in 0..<12 {
+            let next = square * v
+            let length = simd_length(next)
+            if length < 1e-30 { return 0 }
+            v = next / length
+        }
+        return simd_length(self * v)
+    }
+}
+
+/// Demo scenes built from one model.
+enum DemoScene {
+    /// `side` x `side` copies of a model on the ground plane, each turned and
+    /// scaled a little differently. With `time` they spin, alternate ones in
+    /// opposite directions.
+    static func grid(side: Int, radius: Float, time: Float = 0) -> [SplatInstance] {
+        guard side > 1 else { return [SplatInstance(model: 0, transform: matrix_identity_float4x4)] }
+        let spacing = radius * 2.4
+        var instances: [SplatInstance] = []
+        for row in 0..<side {
+            for column in 0..<side {
+                let index = row * side + column
+                let offset = SIMD3((Float(column) - Float(side - 1) / 2) * spacing, 0,
+                                   (Float(row) - Float(side - 1) / 2) * spacing)
+                let turn = Float(index) * 0.9 + time * ((row + column) % 2 == 0 ? 0.8 : -0.5)
+                // Every third copy is squashed or stretched, to exercise non-uniform scale.
+                let size: SIMD3<Float> = index % 3 == 1 ? SIMD3(1.15, 0.7, 1.15)
+                                       : index % 3 == 2 ? SIMD3(0.8, 1.2, 0.8) : SIMD3(repeating: 1)
+                instances.append(SplatInstance(model: 0, transform: .translation(offset) * .rotationY(turn) * .scale(size)))
+            }
+        }
+        return instances
+    }
+}
