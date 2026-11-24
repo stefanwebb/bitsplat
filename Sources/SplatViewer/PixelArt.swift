@@ -27,6 +27,10 @@ struct PixelArtOptions: Equatable {
     var ramps = false
     var rampColors = 8
     var rampSteps = 4
+    /// Hue shift along each ramp, in degrees at its ends: shadows turn
+    /// towards blue-violet and lights towards yellow, as pixel artists
+    /// paint them, instead of only getting darker and lighter. 0 for none.
+    var hueShift: Float = 20
     /// Snap every pixel to the nearest colour of a small palette.
     var palette = Palette.none
     /// How many colours the palette drawn from the model has.
@@ -68,11 +72,12 @@ struct PixelArtOptions: Equatable {
          "T  winner takes all \(ownerTakesAll ? "on" : "off")",
          "Q  square splats \(squareSplats ? "on" : "off")",
          "M  colour ramps \(ramps ? "\(rampColors) x \(rampSteps) shades" : "off")",
+         "U  hue shift \(hueShift > 0 ? String(format: "%.0f°", hueShift) : "off")",
          "C  palette \(palette.rawValue)\(palette == .model ? ", \(paletteSize) colours" : "")",
          "D  dither \(dither > 0 ? String(format: "%.2f", dither) : "off")"]
     }
 
-    static let usage = "[--pixel-size N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT]"
+    static let usage = "[--pixel-size N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
@@ -94,6 +99,9 @@ struct PixelArtOptions: Equatable {
         case "--ramp-steps":
             guard let n = Int(value() ?? ""), (2...8).contains(n) else { throw LoadError("--ramp-steps expects a number from 2 to 8") }
             rampSteps = n
+        case "--hue-shift":
+            guard let degrees = Float(value() ?? ""), (0...90).contains(degrees) else { throw LoadError("--hue-shift expects 0 to 90 degrees") }
+            hueShift = degrees
         case "--palette":
             guard let choice = Palette(rawValue: value() ?? "") else {
                 throw LoadError("--palette expects one of: \(Palette.allCases.map(\.rawValue).joined(separator: ", "))")
@@ -120,6 +128,7 @@ struct PixelArtOptions: Equatable {
         case "t": ownerTakesAll.toggle()
         case "q": squareSplats.toggle()
         case "m": ramps.toggle()
+        case "u": hueShift = hueShift > 0 ? 0 : 20
         case "c": palette = Palette.allCases[(Palette.allCases.firstIndex(of: palette)! + 1) % Palette.allCases.count]
         case "d": dither = dither > 0 ? 0 : 0.5
         default: return false
@@ -219,13 +228,30 @@ enum RampBuilder {
     /// rgb. The colour itself sits near the top, as the shade a surface has
     /// in the light; lightness runs from well below it to a little above,
     /// and the extremes lose some colourfulness, as shadows and highlights do.
-    static func shades(of color: SIMD3<Float>, steps: Int) -> [SIMD3<Float>] {
+    ///
+    /// With a hue shift, the shades below the colour turn towards a cool
+    /// blue-violet and those above towards a warm yellow, by up to
+    /// `hueShift` degrees at the ends of the ramp and never past the target;
+    /// a colour with no hue of its own is tinted slightly instead.
+    static func shades(of color: SIMD3<Float>, steps: Int, hueShift: Float = 0) -> [SIMD3<Float>] {
         let lab = OKLab.from(srgb: color)
+        let baseChroma = simd_length(SIMD2(lab.y, lab.z)), baseHue = atan2(lab.z, lab.y)
+        let cool: Float = 275 * .pi / 180, warm: Float = 100 * .pi / 180     // OKLab hue angles
         return (0..<steps).map { step in
             let along = (Float(step) + 0.5) / Float(steps) - 0.78      // where the base colour sits
             let lightness = min(max(lab.x + along * 0.6, 0.04), 0.98)
-            let chroma = 1 - 0.35 * abs(along)
-            return OKLab.toSRGB(SIMD3(lightness, lab.y * chroma, lab.z * chroma))
+            var chroma = baseChroma * (1 - 0.35 * abs(along)), hue = baseHue
+            if hueShift > 0 {
+                // How far along the ramp this shade is from the colour, 0 to 1.
+                let reach = min(abs(along) / (along < 0 ? 0.78 : 0.22), 1)
+                let target = along < 0 ? cool : warm
+                var turn = target - hue
+                turn -= 2 * .pi * (turn / (2 * .pi)).rounded()            // the short way round
+                let most = hueShift * .pi / 180 * reach
+                hue += min(max(turn, -most), most)
+                chroma = max(chroma, 0.02 * reach * hueShift / 20)       // greys pick up a tint
+            }
+            return OKLab.toSRGB(SIMD3(lightness, chroma * cos(hue), chroma * sin(hue)))
         }
     }
 }

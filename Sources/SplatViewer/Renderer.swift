@@ -245,16 +245,16 @@ final class Renderer {
     // ramp number written into the splat records. Redone when the choice
     // of ramps or the scene's colours change.
     private var rampBuffer: MTLBuffer?
-    private var rampsFor: (colors: Int, steps: Int, scene: Int)?
+    private var rampsFor: (colors: Int, steps: Int, hueShift: Float, scene: Int)?
     private var rampCount = 1
 
     /// Makes the ramp table, and every splat's ramp number, match the options.
     private func updateRamps() {
         let pixel = options.pixel
         guard pixel.ramps, let splatBuffer else { return }
-        if let rampsFor, rampsFor == (pixel.rampColors, pixel.rampSteps, sceneColorsVersion) { return }
+        if let rampsFor, rampsFor == (pixel.rampColors, pixel.rampSteps, pixel.hueShift, sceneColorsVersion) { return }
         let bases = PaletteBuilder.fit(sceneColors, count: pixel.rampColors)
-        let table = bases.flatMap { RampBuilder.shades(of: $0, steps: pixel.rampSteps) }.map { SIMD4($0, 1) }
+        let table = bases.flatMap { RampBuilder.shades(of: $0, steps: pixel.rampSteps, hueShift: pixel.hueShift) }.map { SIMD4($0, 1) }
         rampBuffer = table.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
         rampCount = bases.count
 
@@ -280,7 +280,7 @@ final class Renderer {
             for splat in 0..<count { bound[splat].ramp = ramp(for: bound[splat].color) }
             skinned[index].stale = true
         }
-        rampsFor = (pixel.rampColors, pixel.rampSteps, sceneColorsVersion)
+        rampsFor = (pixel.rampColors, pixel.rampSteps, pixel.hueShift, sceneColorsVersion)
         sceneVersion += 1
     }
 
