@@ -116,6 +116,7 @@ swift run -c release SplatViewer --demo fox --pixel-art --ramps
 | `anemone` | yes, 105 bones | Smooth tubes on chains of bones, swaying (`Anemone.swift`) |
 | `fish` | yes, 8 bones | Low-poly; a spine bends the body in a wave that grows towards the tail, and two bones flap the side fins |
 | `fox` | yes, 8 bones | Low-poly; stiff body, head and legs each on one bone, trotting, and a tail that bends between two |
+| `meadow` | yes, 14 bones | Low-poly; a grassy field on a chunk of earth with a tree, rocks, tufts of grass and flowers. Wind crosses it in waves: each blade and flower leans with one of eight wind bones, picked by where it stands, and each clump of leaves rocks on its own bone |
 | `tree` | no | Low-poly tree on a mound, with rocks |
 | `crystals` | no | Low-poly crystals growing from a rock |
 

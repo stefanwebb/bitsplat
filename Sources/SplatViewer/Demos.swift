@@ -10,7 +10,7 @@ struct DemoModel {
     /// The bone matrices at a moment in time; `nil` asks for the rest pose.
     let pose: (Float?) -> [simd_float4x4]
 
-    static let names = ["anemone", "tree", "crystals", "fish", "fox"]
+    static let names = ["anemone", "tree", "crystals", "fish", "fox", "meadow"]
 
     static func named(_ name: String) -> DemoModel? {
         switch name {
@@ -21,6 +21,7 @@ struct DemoModel {
         case "crystals": return still(name, LowPoly.crystals())
         case "fish": return LowPoly.fish()
         case "fox": return LowPoly.fox()
+        case "meadow": return LowPoly.meadow()
         default: return nil
         }
     }
@@ -184,7 +185,7 @@ extension simd_float4x4 {
     }
 }
 
-/// The low-poly demos: two that stand still and two that are rigged.
+/// The low-poly demos: two that stand still and three that are rigged.
 enum LowPoly {
     static let spacing: Float = 0.02
     private static let x = SIMD3<Float>(1, 0, 0), y = SIMD3<Float>(0, 1, 0), z = SIMD3<Float>(0, 0, 1)
@@ -423,6 +424,169 @@ enum LowPoly {
             let wag = sin(stride * 0.5), flick = sin(stride * 0.5 - 0.9)
             bones[tail] = trunk * .turn(0.3 * wag, about: y, through: tailRoot) * .turn(0.08 * sin(stride * 2), about: z, through: tailRoot)
             bones[tail + 1] = bones[tail] * .turn(0.4 * flick, about: y, through: tailRoot + tailAlong * tailLength * 0.5)
+            return bones
+        }
+    }
+
+    /// A grassy field on a chunk of earth, with a tree, rocks, tufts of grass
+    /// and flowers. Wind crosses it in waves: every blade and flower leans
+    /// with one of a few wind bones, chosen by where it stands, and each
+    /// clump of leaves rocks on a bone of its own.
+    static func meadow() -> DemoModel {
+        let radius: Float = 3.2, clumps = 5, gusts = 8
+        let leafBone = 1, windBone = 1 + clumps           // bone 0 is the ground and everything stiff
+        let wind = simd_normalize(SIMD3<Float>(1, 0, 0.35)), acrossWind = simd_cross(y, wind)
+        let treeAt = SIMD2<Float>(-0.8, -0.5)
+        var mesh = SkinnedMesh()
+        mesh.boneCount = windBone + gusts
+        var dice = Dice(23)
+
+        // Rolling ground that comes down to a level rim, with a rise under the tree.
+        func height(_ p: SIMD2<Float>) -> Float {
+            let rim = 1 - pow(min(simd_length(p) / radius, 1), 6)
+            let rolling = 0.16 * sin(0.9 * p.x + 0.5) * cos(0.7 * p.y) + 0.07 * sin(2.1 * p.x + 1.3 * p.y)
+            return (rolling + 0.22 * exp(-simd_length_squared(p - treeAt) / 0.6)) * rim
+        }
+        func onGround(_ p: SIMD2<Float>) -> SIMD3<Float> { SIMD3(p.x, height(p), p.y) }
+        func scatter() -> SIMD2<Float> {
+            while true {
+                let p = SIMD2(dice.roll(), dice.roll()) * radius
+                if simd_length(p) < radius - 0.15 { return p }
+            }
+        }
+
+        // The field: a jittered grid of flat triangles, its outer corners
+        // drawn in onto a circle. Colour drifts between lush and dry patches.
+        let lush = SIMD3<Float>(0.36, 0.62, 0.26), dry = SIMD3<Float>(0.58, 0.68, 0.30)
+        let cell: Float = 0.36, span = Int((radius / cell).rounded(.up)) + 1
+        var corners: [SIMD2<Float>] = []
+        for j in -span...span {
+            for i in -span...span {
+                var p = (SIMD2(Float(i), Float(j)) + SIMD2(dice.roll(), dice.roll()) * 0.28) * cell
+                if simd_length(p) > radius { p *= radius / simd_length(p) }
+                corners.append(p)
+            }
+        }
+        let below = SIMD3<Float>(0, -100, 0), side = 2 * span + 1
+        for j in 0..<(side - 1) {
+            for i in 0..<(side - 1) {
+                let quad = [corners[j * side + i], corners[j * side + i + 1], corners[(j + 1) * side + i + 1], corners[(j + 1) * side + i]]
+                if quad.allSatisfy({ simd_length($0) > radius - 1e-3 }) { continue }
+                let split = (i + j) % 2 == 0 ? [[0, 1, 2], [0, 2, 3]] : [[0, 1, 3], [1, 2, 3]]
+                for triangle in split {
+                    let points = triangle.map { quad[$0] }
+                    let centre = (points[0] + points[1] + points[2]) / 3
+                    let patch = 0.5 + 0.5 * sin(1.3 * centre.x - 0.4) * sin(1.1 * centre.y + 1.7)
+                    mesh.addFace(points.map(onGround), color: simd_mix(lush, dry, SIMD3(repeating: patch * 0.7)),
+                                 awayFrom: below, shade: 1 + 0.07 * dice.roll())
+                }
+            }
+        }
+        // The earth underneath.
+        let soil = SIMD3<Float>(0.42, 0.30, 0.22), deep = SIMD3<Float>(0.30, 0.22, 0.19)
+        mesh.addLoft([ring(.zero, x * radius, z * radius, sides: 20),
+                      ring(y * -0.18, x * radius * 0.97, z * radius * 0.97, sides: 20, phase: 0.5)],
+                     color: lush * 0.85, caps: false, variation: 0.06, dice: &dice)
+        mesh.addLoft([ring(y * -0.18, x * radius * 0.97, z * radius * 0.97, sides: 20, phase: 0.5),
+                      ring(y * -0.7, x * radius * 0.8, z * radius * 0.8, sides: 20)],
+                     color: soil, caps: false, variation: 0.1, dice: &dice)
+        mesh.addLoft([ring(y * -0.7, x * radius * 0.8, z * radius * 0.8, sides: 20),
+                      ring(y * -1.25, x * radius * 0.4, z * radius * 0.4, sides: 20, phase: 0.5),
+                      ring(y * -1.5, .zero, .zero, sides: 20)],
+                     color: deep, caps: false, variation: 0.1, dice: &dice)
+
+        // The tree: a leaning trunk, two boughs, and clumps of leaves.
+        let foot = onGround(treeAt) - y * 0.1, bark = SIMD3<Float>(0.45, 0.30, 0.20)
+        let crown = foot + SIMD3(0.18, 2.1, -0.08)
+        mesh.addLoft([ring(foot, x * 0.3, z * 0.3, sides: 6),
+                      ring(foot + SIMD3(0.04, 0.35, 0), x * 0.2, z * 0.2, sides: 6, phase: 0.3),
+                      ring(foot + SIMD3(0.12, 1.2, -0.05), x * 0.15, z * 0.15, sides: 6, phase: 0.6),
+                      ring(crown, x * 0.1, z * 0.1, sides: 6, phase: 0.9)],
+                     color: bark, variation: 0.1, dice: &dice)
+        let leaves: [(SIMD3<Float>, Float, SIMD3<Float>)] = [
+            (SIMD3(0.05, 0.55, 0.0), 1.05, SIMD3(0.25, 0.58, 0.28)),
+            (SIMD3(0.95, 0.1, 0.35), 0.68, SIMD3(0.20, 0.50, 0.26)),
+            (SIMD3(-0.8, 0.2, -0.4), 0.74, SIMD3(0.22, 0.54, 0.27)),
+            (SIMD3(0.0, 1.35, 0.1), 0.62, SIMD3(0.33, 0.66, 0.30)),
+            (SIMD3(-0.2, 0.15, 0.8), 0.6, SIMD3(0.28, 0.62, 0.29)),
+        ]
+        for (index, (offset, size, color)) in leaves.enumerated() {
+            if index == 1 || index == 2 {           // a bough out to each side clump
+                let from = foot + SIMD3(0.12, 1.25, -0.05), to = crown + offset
+                let u = simd_normalize(simd_cross(to - from, y)), v = simd_normalize(simd_cross(to - from, u))
+                mesh.addLoft([ring(from, u * 0.09, v * 0.09, sides: 5), ring(to, u * 0.05, v * 0.05, sides: 5)],
+                             color: bark * 0.92, variation: 0.1, dice: &dice)
+            }
+            mesh.addBlob(center: crown + offset, radii: SIMD3(size, size * 0.82, size), color: color, dice: &dice,
+                         skin: rigid(leafBone + index))
+        }
+
+        // Rocks.
+        let stone = SIMD3<Float>(0.56, 0.56, 0.60)
+        for (at, size) in [(SIMD2<Float>(1.5, 1.2), Float(0.34)), (SIMD2(1.95, 0.95), 0.18), (SIMD2(-2.1, 1.0), 0.24),
+                           (SIMD2(0.4, -2.3), 0.28), (SIMD2(-1.6, -1.9), 0.15), (SIMD2(2.3, -1.1), 0.2)] {
+            mesh.addBlob(center: onGround(at) + y * size * 0.3, radii: SIMD3(size, size * 0.7, size), color: stone, detail: 0,
+                         jitter: 0.2, variation: 0.1, dice: &dice)
+        }
+
+        // Whatever grows leans with the gust that is passing over it: none
+        // at the root, fully at the top. Gusts are numbered along the wind,
+        // so a lean travels across the field.
+        func leaning(from root: SIMD3<Float>, tall: Float, dice: inout Dice) -> Skin {
+            let along = simd_dot(root, wind) * 1.1 + 0.5 * dice.roll()
+            let gust = ((Int((along / (2 * .pi) * Float(gusts)).rounded(.down)) % gusts) + gusts) % gusts
+            return { point in
+                let rise = min(max((point.y - root.y) / tall, 0), 1)
+                return (SIMD4(0, UInt32(windBone + gust), 0, 0), SIMD4(1 - rise * rise, rise * rise, 0, 0))
+            }
+        }
+
+        // Tufts of grass: a few flat blades each, fanned out, in two pieces so they can bend.
+        for _ in 0..<320 {
+            let at = scatter()
+            if simd_distance(at, treeAt) < 0.35 { continue }
+            let root = onGround(at) - y * 0.02
+            let green = simd_mix(SIMD3<Float>(0.30, 0.60, 0.22), SIMD3<Float>(0.62, 0.74, 0.30), SIMD3(repeating: 0.5 + 0.5 * dice.roll()))
+            let turn = dice.roll() * .pi
+            for blade in 0..<3 {
+                let angle = turn + Float(blade) * 2.1 + 0.3 * dice.roll()
+                let out = SIMD3(cos(angle), 0, sin(angle)), flat = SIMD3(-sin(angle), 0, cos(angle))
+                let tall = 0.3 + 0.1 * dice.roll(), wide = 0.05 + 0.012 * dice.roll(), lean = tall * (0.4 + 0.2 * dice.roll())
+                let base = root + out * 0.03, middle = base + out * lean * 0.3 + y * tall * 0.55, tip = base + out * lean + y * tall
+                let skin = leaning(from: root, tall: tall, dice: &dice)
+                mesh.addFin([base - flat * wide, base + flat * wide, middle + flat * wide * 0.7, middle - flat * wide * 0.7],
+                            color: green * 0.9, skin: skin)
+                mesh.addFin([middle - flat * wide * 0.7, middle + flat * wide * 0.7, tip], color: green * 1.12, skin: skin)
+            }
+        }
+
+        // Flowers: a stem and a head.
+        let petals = [SIMD3<Float>(0.98, 0.96, 0.90), SIMD3(0.98, 0.82, 0.25), SIMD3(0.93, 0.42, 0.55), SIMD3(0.80, 0.25, 0.22), SIMD3(0.62, 0.50, 0.92)]
+        for index in 0..<46 {
+            let at = scatter()
+            if simd_distance(at, treeAt) < 0.5 { continue }
+            let root = onGround(at) - y * 0.02, tall = 0.36 + 0.1 * dice.roll()
+            let skin = leaning(from: root, tall: tall, dice: &dice)
+            mesh.addLoft([ring(root, x * 0.018, z * 0.018, sides: 3), ring(root + y * tall, x * 0.014, z * 0.014, sides: 3, phase: 0.5)],
+                         color: SIMD3(0.28, 0.52, 0.22), caps: false, dice: &dice, skin: skin)
+            mesh.addBlob(center: root + y * (tall + 0.02), radii: SIMD3(0.065, 0.045, 0.065), color: petals[index % petals.count],
+                         detail: 0, jitter: 0.1, variation: 0.08, dice: &dice, skin: skin)
+        }
+
+        let model = BoundModel(mesh: mesh, spacing: 0.03, reach: 1.05)
+        return DemoModel(name: "meadow", model: model, isAnimated: true) { time in
+            var bones = [simd_float4x4](repeating: matrix_identity_float4x4, count: windBone + gusts)
+            guard let time else { return bones }
+            for (index, (offset, _, _)) in leaves.enumerated() {
+                let phase = Float(index) * 0.9
+                bones[leafBone + index] = .turn(0.03 * sin(time * 1.1 - phase) + 0.012 * sin(time * 2.7 + phase), about: acrossWind, through: crown)
+                    * .turn(0.03 * sin(time * 1.7 + phase * 2), about: y, through: crown + offset)
+            }
+            for gust in 0..<gusts {
+                let phase = Float(gust) / Float(gusts) * 2 * .pi
+                let push = 0.035 + 0.075 * sin(time * 2.0 - phase) + 0.025 * sin(time * 4.3 - 2 * phase + 1)
+                bones[windBone + gust] = .translation(wind * push + acrossWind * 0.02 * sin(time * 3.1 + phase))
+            }
             return bones
         }
     }
