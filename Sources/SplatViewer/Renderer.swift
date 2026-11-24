@@ -16,15 +16,22 @@ struct Uniforms {
     var entryCapacity: UInt32
 }
 
-/// Must match `TileGrid` in Shaders.metal: the tile size the GPU chose.
+/// The start of `TileGrid` in Shaders.metal: the tile size the GPU chose. The
+/// per-level totals that follow are only used on the GPU.
 struct TileGrid {
     var size: UInt32 = 0
     var wide: UInt32 = 0
     var high: UInt32 = 0
     var pad: UInt32 = 0
-    var wanted: (UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32) = (0, 0, 0, 0, 0, 0, 0, 0)
 
-    static let wantedOffset = 16
+    static let totalsOffset = 16
+    static let byteCount = 16 + 2 * 8 * MemoryLayout<UInt32>.stride
+}
+
+/// Must match `SplitRound` in Shaders.metal.
+struct SplitRound {
+    var shift: UInt32
+    var last: UInt32
 }
 
 /// Must match `Projected` in Shaders.metal: a visible splat's screen footprint.
@@ -38,8 +45,8 @@ struct ProjectedSplat {
 /// Renders a splat cloud with compute kernels only (see Shaders.metal).
 ///
 /// When the camera moves, the splats are projected, culled, depth-sorted and
-/// binned into screen tiles. Every frame, each pixel blends its tile's splats
-/// front to back and stops once it is opaque.
+/// split into a list per screen tile. Every frame, each pixel blends its
+/// tile's splats front to back and stops once it is opaque.
 final class Renderer {
     static let colorFormat: MTLPixelFormat = .bgra8Unorm   // blend in display space, as trained
     static let background = SIMD4<Float>(0.07, 0.08, 0.10, 1)
@@ -49,23 +56,25 @@ final class Renderer {
     private let sorter: RadixSorter
     private let cullKernel: MTLComputePipelineState
     private let gridResetKernel: MTLComputePipelineState
-    private let tileMeasureKernel: MTLComputePipelineState
     private let gridChooseKernel: MTLComputePipelineState
-    private let tileCountKernel: MTLComputePipelineState
-    private let tileScanGroupsKernel: MTLComputePipelineState
-    private let tileScanRunsKernel: MTLComputePipelineState
-    private let tileEmitKernel: MTLComputePipelineState
+    private let splitSeedKernel: MTLComputePipelineState
+    private let splitCountKernel: MTLComputePipelineState
+    private let splitScanRunsKernel: MTLComputePipelineState
+    private let splitScanChildrenKernel: MTLComputePipelineState
+    private let splitScanTotalsKernel: MTLComputePipelineState
+    private let splitWriteKernel: MTLComputePipelineState
     private let tileClearKernel: MTLComputePipelineState
-    private let tileRangesKernel: MTLComputePipelineState
     private let rasterKernel: MTLComputePipelineState
 
     private static let depthPasses = 2          // 8 bits each over a 16-bit depth key
     private static let depthKeyMax: Float = 65_535
-    private static let tilePasses = 2           // 8 bits each, so at most 65,536 tiles
-    private static let smallestTile = 4         // pixels; doubled until the tiles fit
-    // Capacity for (tile, splat) entries. A generous budget matters: when the
-    // entries do not fit, the GPU falls back to larger tiles, and very large
-    // tiles make every pixel walk a very long list.
+    private static let tileSide = 256           // most tiles across or down; must match TILE_SIDE
+    private static let smallestTile = 4         // pixels; doubled until the tile lists fit
+    private static let splitRounds = 4          // each divides a region 4 x 4, so 256 x 256 in all
+    private static let splitFan = 16            // must match SPLIT_FAN
+    // Capacity for tile entries. A generous budget matters: when the entries
+    // do not fit, the GPU falls back to larger tiles, and very large tiles
+    // make every pixel walk a very long list.
     private static let entriesPerSplat = 4
     private static let fewestEntries = 1 << 22
     private static let mostEntries = 1 << 24
@@ -75,31 +84,29 @@ final class Renderer {
     private var center = SIMD3<Float>.zero      // bounding sphere, for the key range
     private var radius: Float = 1
 
-    // Visible splats: footprints in arbitrary order, then depth keys and
-    // footprint slot numbers as pairs of buffers the sort ping-pongs between.
+    // Visible splats: footprints and their pixel bounding boxes in arbitrary
+    // order, then depth keys and (box in tiles, footprint slot) entries as
+    // pairs of buffers the sort ping-pongs between.
     private var projectedBuffer: MTLBuffer?
+    private var boxBuffer: MTLBuffer?
     private var keyBuffers: [MTLBuffer] = []
-    private var slotBuffers: [MTLBuffer] = []
-    private var sortedSlots: MTLBuffer { slotBuffers[Renderer.depthPasses % 2] }
+    private var seedBuffers: [MTLBuffer] = []
+    private var sortedSeeds: MTLBuffer { seedBuffers[Renderer.depthPasses % 2] }
     private var visibleState: MTLBuffer?        // CountState: visible splats
     private var visibleScratch: RadixSorter.Scratch?
 
-    // Tile entries: per visible splat, where its entries start (split over
-    // three levels of running totals), then the entries themselves as
-    // (tile, footprint slot) pairs for the sort, and each tile's range.
-    private var offsetBuffer: MTLBuffer?
-    private var groupTotalBuffer: MTLBuffer?
-    private var runTotalBuffer: MTLBuffer?
-    private var entryTileBuffers: [MTLBuffer] = []
-    private var entrySlotBuffers: [MTLBuffer] = []
-    private var sortedEntrySlots: MTLBuffer { entrySlotBuffers[Renderer.tilePasses % 2] }
-    private var sortedEntryTiles: MTLBuffer { entryTileBuffers[Renderer.tilePasses % 2] }
-    private var entryState: MTLBuffer?          // CountState: tile entries
-    private var entryScratch: RadixSorter.Scratch?
+    // Tile lists. The splitting rounds start from the depth-sorted entries
+    // and ping-pong between two buffers; the last round leaves the finished
+    // lists, slot numbers only, in the first.
+    private var entryBuffers: [MTLBuffer] = []
     private var entryCapacity = 0
-    private var gridBuffer: MTLBuffer?          // TileGrid: the tile size in use
-    private var rangeBuffer: MTLBuffer?         // per tile: first and one-past-last entry
-    private var rangeTiles = 0
+    private var roundStates: [MTLBuffer] = []   // CountState: entries after each round but the last
+    private var entryState: MTLBuffer?          // CountState: finished entries
+    private var splitCounts: MTLBuffer?         // per chunk and child number
+    private var splitRunTotals: MTLBuffer?
+    private var splitChildTotals: MTLBuffer?
+    private let gridBuffer: MTLBuffer           // TileGrid: the tile size in use
+    private let rangeBuffer: MTLBuffer          // per tile: a TileRange
 
     private var preparedFor: (view: simd_float4x4, size: SIMD2<Float>)?
 
@@ -119,18 +126,27 @@ final class Renderer {
         sorter = try RadixSorter(device: device, library: library)
         cullKernel = try kernel("cullSplats")
         gridResetKernel = try kernel("gridReset")
-        tileMeasureKernel = try kernel("tileMeasure")
         gridChooseKernel = try kernel("gridChoose")
-        tileCountKernel = try kernel("tileCount")
-        tileScanGroupsKernel = try kernel("tileScanGroups")
-        tileScanRunsKernel = try kernel("tileScanRuns")
-        tileEmitKernel = try kernel("tileEmit")
+        splitSeedKernel = try kernel("splitSeed")
+        splitCountKernel = try kernel("splitCount")
+        splitScanRunsKernel = try kernel("splitScanRuns")
+        splitScanChildrenKernel = try kernel("splitScanChildren")
+        splitScanTotalsKernel = try kernel("splitScanTotals")
+        splitWriteKernel = try kernel("splitWrite")
         tileClearKernel = try kernel("tileClear")
-        tileRangesKernel = try kernel("tileRanges")
         rasterKernel = try kernel("rasterTiles")
-        guard tileCountKernel.maxTotalThreadsPerThreadgroup >= RadixSorter.group else {
-            throw LoadError("This GPU cannot run thread groups of \(RadixSorter.group) for tile binning.")
+        guard cullKernel.maxTotalThreadsPerThreadgroup >= RadixSorter.group else {
+            throw LoadError("This GPU cannot run thread groups of \(RadixSorter.group) for culling.")
         }
+        let tiles = Renderer.tileSide * Renderer.tileSide
+        guard let grid = device.makeBuffer(length: TileGrid.byteCount, options: .storageModeShared),
+              let ranges = device.makeBuffer(length: tiles * MemoryLayout<SIMD2<UInt32>>.stride, options: .storageModeShared) else {
+            throw LoadError("Could not allocate GPU memory for the tile grid.")
+        }
+        memset(grid.contents(), 0, grid.length)
+        memset(ranges.contents(), 0, ranges.length)     // empty ranges, for drawing with nothing loaded
+        gridBuffer = grid
+        rangeBuffer = ranges
     }
 
     private func makeBuffer(_ bytes: Int) throws -> MTLBuffer {
@@ -142,28 +158,30 @@ final class Renderer {
 
     func setCloud(_ cloud: SplatCloud) throws {
         let word = MemoryLayout<UInt32>.stride
-        let groups = (cloud.count + RadixSorter.group - 1) / RadixSorter.group
-        let runs = (groups + RadixSorter.superSize - 1) / RadixSorter.superSize
-        let entries = min(max(cloud.count * Renderer.entriesPerSplat, Renderer.fewestEntries), Renderer.mostEntries)
+        // The fallback of one tile for the whole screen must always fit, and
+        // it needs an entry per splat (plus rounding).
+        let entries = max(min(max(cloud.count * Renderer.entriesPerSplat, Renderer.fewestEntries), Renderer.mostEntries),
+                          cloud.count * 2)
+        let chunks = (entries + RadixSorter.group - 1) / RadixSorter.group
+        let runs = (chunks + RadixSorter.superSize - 1) / RadixSorter.superSize
 
         guard let splats = cloud.splats.withUnsafeBytes({
             device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
         }) else { throw LoadError("Could not allocate GPU memory for \(cloud.count) splats.") }
         projectedBuffer = try makeBuffer(cloud.count * MemoryLayout<ProjectedSplat>.stride)
+        boxBuffer = try makeBuffer(cloud.count * MemoryLayout<SIMD4<UInt16>>.stride)
         keyBuffers = [try makeBuffer(cloud.count * word), try makeBuffer(cloud.count * word)]
-        slotBuffers = [try makeBuffer(cloud.count * word), try makeBuffer(cloud.count * word)]
+        seedBuffers = [try makeBuffer(cloud.count * 2 * word), try makeBuffer(cloud.count * 2 * word)]
         visibleState = try RadixSorter.makeState(device: device)
         visibleScratch = try sorter.makeScratch(device: device, capacity: cloud.count)
 
-        offsetBuffer = try makeBuffer(cloud.count * word)
-        groupTotalBuffer = try makeBuffer(groups * word)
-        runTotalBuffer = try makeBuffer(runs * word)
-        entryTileBuffers = [try makeBuffer(entries * word), try makeBuffer(entries * word)]
-        entrySlotBuffers = [try makeBuffer(entries * word), try makeBuffer(entries * word)]
-        entryState = try RadixSorter.makeState(device: device)
-        entryScratch = try sorter.makeScratch(device: device, capacity: entries)
+        entryBuffers = [try makeBuffer(entries * 2 * word), try makeBuffer(entries * 2 * word)]
         entryCapacity = entries
-        gridBuffer = try makeBuffer(MemoryLayout<TileGrid>.stride)
+        roundStates = try (1..<Renderer.splitRounds).map { _ in try RadixSorter.makeState(device: device) }
+        entryState = try RadixSorter.makeState(device: device)
+        splitCounts = try makeBuffer(chunks * Renderer.splitFan * word)
+        splitRunTotals = try makeBuffer(runs * Renderer.splitFan * word)
+        splitChildTotals = try makeBuffer(Renderer.splitFan * word)
 
         center = cloud.bounds.center
         radius = cloud.splats.reduce(Float(1e-6)) { max($0, simd_distance($1.position.xyz, center)) }
@@ -172,14 +190,13 @@ final class Renderer {
         preparedFor = nil
     }
 
-    /// Splats that reached the screen, and tile entries wanted and kept, as
-    /// of the last frame the GPU finished. Entries beyond the buffer capacity
-    /// are dropped, farthest splats first.
-    var statistics: (visible: Int, tileSize: Int, entriesWanted: Int, entriesKept: Int) {
-        guard let visibleState, let entryState, let gridBuffer else { return (0, 0, 0, 0) }
-        let entries = entryState.contents().load(as: CountState.self)
+    /// Splats that reached the screen, the tile size chosen and the tile
+    /// entries written, as of the last frame the GPU finished.
+    var statistics: (visible: Int, tileSize: Int, entries: Int) {
+        guard let visibleState, let entryState else { return (0, 0, 0) }
         return (Int(visibleState.contents().load(as: CountState.self).count),
-                Int(gridBuffer.contents().load(as: TileGrid.self).size), Int(entries.wanted), Int(entries.count))
+                Int(gridBuffer.contents().load(as: TileGrid.self).size),
+                Int(entryState.contents().load(as: CountState.self).count))
     }
 
     private func uniforms(camera: Camera, size: SIMD2<Float>) -> Uniforms {
@@ -202,16 +219,10 @@ final class Renderer {
                         entryCapacity: UInt32(entryCapacity))
     }
 
-    private static func tileCount(for size: SIMD2<Float>, tile: Int) -> Int {
-        ((Int(size.x) + tile - 1) / tile) * ((Int(size.y) + tile - 1) / tile)
-    }
-
-    /// The tile sort has 16-bit keys, so the smallest usable tile is the
-    /// first doubling that divides the target into at most 65,536 tiles.
+    /// The smallest tile that divides the target into at most 256 tiles
+    /// across and down, which is as far as the splitting rounds reach.
     private static func minTileSize(for size: SIMD2<Float>) -> Int {
-        var tile = smallestTile
-        while tileCount(for: size, tile: tile) > 1 << (8 * tilePasses) { tile *= 2 }
-        return tile
+        max(smallestTile, (Int(max(size.x, size.y)) + tileSide - 1) / tileSide)
     }
 
     /// Encodes one frame into `target` and returns the command buffer,
@@ -222,25 +233,18 @@ final class Renderer {
         guard let commands = queue.makeCommandBuffer(),
               let encoder = commands.makeComputeCommandEncoder() else { return nil }
         var uniforms = uniforms(camera: camera, size: size)
-        do {
-            // The tile lists only change with the camera or the target size.
-            // Command buffers run in the order they are committed, so reusing
-            // the buffers from frame to frame is safe.
-            if count > 0, preparedFor?.view != uniforms.view || preparedFor?.size != size {
-                try encodePrepare(encoder, uniforms: &uniforms)
-                preparedFor = (uniforms.view, size)
-            }
-            if rangeBuffer == nil { rangeBuffer = try makeBuffer(16) }   // placeholders when nothing is loaded
-            if gridBuffer == nil { gridBuffer = try makeBuffer(MemoryLayout<TileGrid>.stride) }
-        } catch {
-            encoder.endEncoding()
-            return nil
+        // The tile lists only change with the camera or the target size.
+        // Command buffers run in the order they are committed, so reusing
+        // the buffers from frame to frame is safe.
+        if count > 0, preparedFor?.view != uniforms.view || preparedFor?.size != size {
+            encodePrepare(encoder, uniforms: &uniforms)
+            preparedFor = (uniforms.view, size)
         }
 
         encoder.setComputePipelineState(rasterKernel)
         encoder.setTexture(target, index: 0)
-        encoder.setBuffer(projectedBuffer ?? rangeBuffer, offset: 0, index: 0)
-        encoder.setBuffer(count > 0 ? sortedEntrySlots : rangeBuffer, offset: 0, index: 1)
+        encoder.setBuffer(projectedBuffer ?? rangeBuffer, offset: 0, index: 0)   // placeholders when nothing is loaded
+        encoder.setBuffer(count > 0 ? entryBuffers[0] : rangeBuffer, offset: 0, index: 1)
         encoder.setBuffer(rangeBuffer, offset: 0, index: 2)
         encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 3)
         encoder.setBuffer(gridBuffer, offset: 0, index: 4)
@@ -253,16 +257,10 @@ final class Renderer {
     }
 
     /// Encodes everything that depends on the camera: projection and culling,
-    /// the depth sort, and binning into tiles.
-    private func encodePrepare(_ encoder: MTLComputeCommandEncoder, uniforms: inout Uniforms) throws {
-        guard let visibleState, let visibleScratch, let entryState, let entryScratch, let gridBuffer else { return }
+    /// the depth sort, and splitting into tile lists.
+    private func encodePrepare(_ encoder: MTLComputeCommandEncoder, uniforms: inout Uniforms) {
+        guard let visibleState, let visibleScratch, let entryState else { return }
         let uniformBytes = MemoryLayout<Uniforms>.stride
-        // Room for the most tiles the GPU could choose.
-        let tiles = Renderer.tileCount(for: uniforms.viewport, tile: Int(uniforms.minTileSize))
-        if rangeBuffer == nil || rangeTiles != tiles {
-            rangeBuffer = try makeBuffer(tiles * MemoryLayout<SIMD2<UInt32>>.stride)
-            rangeTiles = tiles
-        }
 
         func run(_ kernel: MTLComputePipelineState, threads: Int) {
             encoder.setComputePipelineState(kernel)
@@ -277,86 +275,98 @@ final class Renderer {
                 indirectBuffer: state, indirectBufferOffset: CountState.groupDispatchOffset,
                 threadsPerThreadgroup: MTLSize(width: RadixSorter.group, height: 1, depth: 1))
         }
+        // One thread per 256 elements of a GPU-side count, or 16 of them.
+        func runChunks(_ kernel: MTLComputePipelineState, of state: MTLBuffer, perChild: Bool = false) {
+            encoder.setComputePipelineState(kernel)
+            encoder.dispatchThreadgroups(
+                indirectBuffer: state,
+                indirectBufferOffset: perChild ? CountState.splitDispatchOffset : CountState.chunkDispatchOffset,
+                threadsPerThreadgroup: MTLSize(width: CountState.chunkWidth, height: 1, depth: 1))
+        }
 
-        // 1. Project and cull into a compact list of footprints.
+        // 1. Project and cull into a compact list of footprints, totalling
+        //    the tile entries they would need at each tile size.
         sorter.encodeReset(encoder, state: visibleState)
+        encoder.setBuffer(gridBuffer, offset: 0, index: 0)
+        run(gridResetKernel, threads: 1)
+        encoder.setComputePipelineState(cullKernel)
         encoder.setBuffer(splatBuffer, offset: 0, index: 0)
         encoder.setBuffer(keyBuffers[0], offset: 0, index: 1)
-        encoder.setBuffer(slotBuffers[0], offset: 0, index: 2)
+        encoder.setBuffer(gridBuffer, offset: TileGrid.totalsOffset, index: 2)
         encoder.setBuffer(visibleState, offset: 0, index: 3)
         encoder.setBytes(&uniforms, length: uniformBytes, index: 4)
         encoder.setBuffer(projectedBuffer, offset: 0, index: 5)
-        run(cullKernel, threads: count)
+        encoder.setBuffer(boxBuffer, offset: 0, index: 6)
+        encoder.dispatchThreadgroups(
+            MTLSize(width: (count + RadixSorter.group - 1) / RadixSorter.group, height: 1, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: RadixSorter.group, height: 1, depth: 1))
         sorter.encodePrepare(encoder, state: visibleState)
 
-        // 2. Depth-sort them, nearest first.
-        sorter.encodeSort(encoder, keys: keyBuffers, values: slotBuffers,
-                          state: visibleState, scratch: visibleScratch, passes: Renderer.depthPasses)
-
-        // 3. Choose the smallest tile size whose entries fit the buffers.
-        encoder.setBuffer(gridBuffer, offset: 0, index: 0)
-        run(gridResetKernel, threads: 1)
-        encoder.setBuffer(projectedBuffer, offset: 0, index: 0)
-        encoder.setBuffer(visibleState, offset: 0, index: 1)
-        encoder.setBuffer(gridBuffer, offset: TileGrid.wantedOffset, index: 2)
-        encoder.setBytes(&uniforms, length: uniformBytes, index: 3)
-        runGroups(tileMeasureKernel, of: visibleState)
+        // 2. Choose the smallest tile size whose entries fit the buffers.
         encoder.setBuffer(gridBuffer, offset: 0, index: 0)
         encoder.setBytes(&uniforms, length: uniformBytes, index: 1)
         run(gridChooseKernel, threads: 1)
 
-        // 4. Count the tiles each splat touches and turn the counts into the
-        //    position of its first entry.
-        encoder.setBuffer(projectedBuffer, offset: 0, index: 0)
-        encoder.setBuffer(sortedSlots, offset: 0, index: 1)
-        encoder.setBuffer(offsetBuffer, offset: 0, index: 2)
-        encoder.setBuffer(groupTotalBuffer, offset: 0, index: 3)
-        encoder.setBuffer(visibleState, offset: 0, index: 4)
-        encoder.setBytes(&uniforms, length: uniformBytes, index: 5)
-        encoder.setBuffer(gridBuffer, offset: 0, index: 6)
-        runGroups(tileCountKernel, of: visibleState)
-
-        encoder.setComputePipelineState(tileScanGroupsKernel)
-        encoder.setBuffer(groupTotalBuffer, offset: 0, index: 0)
-        encoder.setBuffer(runTotalBuffer, offset: 0, index: 1)
+        // 3. Give each footprint an entry, the tiles it touches, and sort the
+        //    entries by depth, nearest first. That is the list for the whole grid.
+        encoder.setBuffer(boxBuffer, offset: 0, index: 0)
+        encoder.setBuffer(seedBuffers[0], offset: 0, index: 1)
         encoder.setBuffer(visibleState, offset: 0, index: 2)
-        encoder.dispatchThreadgroups(
-            indirectBuffer: visibleState, indirectBufferOffset: CountState.superDispatchOffset,
-            threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+        encoder.setBuffer(gridBuffer, offset: 0, index: 3)
+        runGroups(splitSeedKernel, of: visibleState)
+        sorter.encodeSort(encoder, keys: keyBuffers, values: seedBuffers,
+                          state: visibleState, scratch: visibleScratch, passes: Renderer.depthPasses)
 
-        encoder.setBuffer(runTotalBuffer, offset: 0, index: 0)
-        encoder.setBuffer(entryState, offset: 0, index: 1)
-        encoder.setBuffer(visibleState, offset: 0, index: 2)
-        encoder.setBytes(&uniforms, length: uniformBytes, index: 3)
-        run(tileScanRunsKernel, threads: 1)
-        sorter.encodePrepare(encoder, state: entryState)
-
-        // 5. Write the entries, in depth order.
-        encoder.setBuffer(projectedBuffer, offset: 0, index: 0)
-        encoder.setBuffer(sortedSlots, offset: 0, index: 1)
-        encoder.setBuffer(offsetBuffer, offset: 0, index: 2)
-        encoder.setBuffer(groupTotalBuffer, offset: 0, index: 3)
-        encoder.setBuffer(runTotalBuffer, offset: 0, index: 4)
-        encoder.setBuffer(entryTileBuffers[0], offset: 0, index: 5)
-        encoder.setBuffer(entrySlotBuffers[0], offset: 0, index: 6)
-        encoder.setBuffer(visibleState, offset: 0, index: 7)
-        encoder.setBytes(&uniforms, length: uniformBytes, index: 8)
-        encoder.setBuffer(gridBuffer, offset: 0, index: 9)
-        runGroups(tileEmitKernel, of: visibleState)
-
-        // 6. Stable-sort the entries by tile; depth order survives within a tile.
-        sorter.encodeSort(encoder, keys: entryTileBuffers, values: entrySlotBuffers,
-                          state: entryState, scratch: entryScratch, passes: Renderer.tilePasses)
-
-        // 7. Find each tile's range of entries.
+        // 4. Split every region 4 x 4, four times over, down to single tiles.
+        //    The last round fills in each tile's range of entries.
         encoder.setBuffer(rangeBuffer, offset: 0, index: 0)
-        encoder.setBuffer(gridBuffer, offset: 0, index: 1)
-        run(tileClearKernel, threads: max(tiles, 1))
+        run(tileClearKernel, threads: Renderer.tileSide * Renderer.tileSide)
+        let states = [visibleState] + roundStates + [entryState]
+        for round in 0..<Renderer.splitRounds {
+            let source = round == 0 ? sortedSeeds : entryBuffers[round % 2], target = entryBuffers[1 - round % 2]
+            let state = states[round], produced = states[round + 1]
+            var parameters = SplitRound(shift: UInt32(2 * (Renderer.splitRounds - 1 - round)),
+                                        last: round == Renderer.splitRounds - 1 ? 1 : 0)
+            let parameterBytes = MemoryLayout<SplitRound>.stride
 
-        encoder.setBuffer(sortedEntryTiles, offset: 0, index: 0)
-        encoder.setBuffer(rangeBuffer, offset: 0, index: 1)
-        encoder.setBuffer(entryState, offset: 0, index: 2)
-        runGroups(tileRangesKernel, of: entryState)
+            encoder.setBuffer(source, offset: 0, index: 0)
+            encoder.setBuffer(splitCounts, offset: 0, index: 1)
+            encoder.setBuffer(state, offset: 0, index: 2)
+            encoder.setBytes(&parameters, length: parameterBytes, index: 3)
+            runChunks(splitCountKernel, of: state)
+
+            // One thread group per run; its 16 threads take one child number each.
+            encoder.setComputePipelineState(splitScanRunsKernel)
+            encoder.setBuffer(splitCounts, offset: 0, index: 0)
+            encoder.setBuffer(splitRunTotals, offset: 0, index: 1)
+            encoder.setBuffer(state, offset: 0, index: 2)
+            encoder.dispatchThreadgroups(
+                indirectBuffer: state, indirectBufferOffset: CountState.superDispatchOffset,
+                threadsPerThreadgroup: MTLSize(width: 1, height: Renderer.splitFan, depth: 1))
+
+            encoder.setBuffer(splitRunTotals, offset: 0, index: 0)
+            encoder.setBuffer(splitChildTotals, offset: 0, index: 1)
+            encoder.setBuffer(state, offset: 0, index: 2)
+            run(splitScanChildrenKernel, threads: Renderer.splitFan)
+
+            encoder.setBuffer(splitChildTotals, offset: 0, index: 0)
+            encoder.setBuffer(produced, offset: 0, index: 1)
+            encoder.setBytes(&uniforms, length: uniformBytes, index: 2)
+            run(splitScanTotalsKernel, threads: 1)
+
+            encoder.setBuffer(source, offset: 0, index: 0)
+            encoder.setBuffer(splitCounts, offset: 0, index: 1)
+            encoder.setBuffer(splitRunTotals, offset: 0, index: 2)
+            encoder.setBuffer(splitChildTotals, offset: 0, index: 3)
+            encoder.setBuffer(target, offset: 0, index: 4)
+            encoder.setBuffer(target, offset: 0, index: 5)
+            encoder.setBuffer(rangeBuffer, offset: 0, index: 6)
+            encoder.setBuffer(state, offset: 0, index: 7)
+            encoder.setBytes(&parameters, length: parameterBytes, index: 8)
+            encoder.setBytes(&uniforms, length: uniformBytes, index: 9)
+            runChunks(splitWriteKernel, of: state, perChild: true)
+        }
+
     }
 
     /// Renders one frame offscreen and returns the texture and the GPU time taken.
@@ -391,11 +401,11 @@ final class Renderer {
     /// the CPU. Returns nil if it could not run, otherwise what failed (nil
     /// when everything is right).
     func verify(camera: Camera, width: Int, height: Int) -> (failure: String?, visible: Int, entries: Int)? {
-        guard let splatBuffer, let projectedBuffer, let visibleState, let entryState, count > 0,
+        guard let splatBuffer, let projectedBuffer, let boxBuffer, let visibleState, let entryState, count > 0,
               let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else { return nil }
         let size = SIMD2(Float(width), Float(height))
         var uniforms = uniforms(camera: camera, size: size)
-        do { try encodePrepare(encoder, uniforms: &uniforms) } catch { encoder.endEncoding(); return nil }
+        encodePrepare(encoder, uniforms: &uniforms)
         encoder.endEncoding()
         commands.commit()
         commands.waitUntilCompleted()
@@ -403,9 +413,10 @@ final class Renderer {
 
         let splats = splatBuffer.contents().bindMemory(to: GPUSplat.self, capacity: count)
         let projected = projectedBuffer.contents().bindMemory(to: ProjectedSplat.self, capacity: count)
-        let order = sortedSlots.contents().bindMemory(to: UInt32.self, capacity: count)
+        let seeds = sortedSeeds.contents().bindMemory(to: SIMD2<UInt32>.self, capacity: count)
         let keys = keyBuffers[Renderer.depthPasses % 2].contents().bindMemory(to: UInt32.self, capacity: count)
         let visible = Int(visibleState.contents().load(as: CountState.self).count)
+        let boxes = boxBuffer.contents().bindMemory(to: SIMD4<UInt16>.self, capacity: count)
         let entryCounts = entryState.contents().load(as: CountState.self)
         let entries = Int(entryCounts.count)
         func fail(_ message: String) -> (failure: String?, visible: Int, entries: Int) { (message, visible, entries) }
@@ -428,7 +439,7 @@ final class Renderer {
         var rank = [UInt32](repeating: .max, count: count)     // footprint slot -> depth rank
         var inside = 0
         for i in 0..<visible {
-            let slot = Int(order[i])
+            let slot = Int(seeds[i].y)
             guard slot < visible, rank[slot] == .max else { return fail("a footprint is listed twice or out of range") }
             rank[slot] = UInt32(i)
             let p = projected[slot]
@@ -442,44 +453,60 @@ final class Renderer {
             return fail("\(inside) on-screen footprints, expected \(expected)")
         }
 
-        // --- Tile binning ---
-        let grid = gridBuffer!.contents().load(as: TileGrid.self)
-        let tile = Float(grid.size)
+        // --- Tile lists ---
+        let grid = gridBuffer.contents().load(as: TileGrid.self)
+        let tile = Int(grid.size), side = Renderer.tileSide
         let wide = Int(grid.wide), high = Int(grid.high)
-        guard grid.size >= uniforms.minTileSize, wide * high <= rangeTiles else { return fail("the tile grid is invalid") }
-        var wanted = 0                      // entries the footprints call for
+        guard tile >= Int(uniforms.minTileSize), wide <= side, high <= side, wide >= 1, high >= 1,
+              wide == (width + tile - 1) / tile, high == (height + tile - 1) / tile else { return fail("the tile grid is invalid") }
+        // The entries each tile should have, from the footprints' boxes.
+        var expectedLength = [UInt32](repeating: 0, count: side * side)
+        var wanted = 0
         for slot in 0..<visible {
-            let p = projected[slot], r = reach(p)
+            let p = projected[slot], r = reach(p), box = boxes[slot]
             let c = SIMD2(p.centre.x + half.x, half.y - p.centre.y)
             let lo = simd_clamp(c - r, .zero, size - 1), hi = simd_clamp(c + r, .zero, size - 1)
-            let x0 = min(Int(lo.x / tile), wide - 1), x1 = min(Int(hi.x / tile), wide - 1)
-            let y0 = min(Int(lo.y / tile), high - 1), y1 = min(Int(hi.y / tile), high - 1)
-            wanted += (x1 - x0 + 1) * (y1 - y0 + 1)
+            // The GPU derives the box from the ellipse axes, not the conic,
+            // so allow for rounding either side of a pixel edge.
+            let exact = SIMD4(lo.x, lo.y, hi.x, hi.y), got = SIMD4<Float>(box)
+            guard simd_reduce_max(simd_abs(got - exact.rounded(.down))) <= 1 else { return fail("a footprint's bounding box is wrong") }
+            for y in (Int(box.y) / tile)...(Int(box.w) / tile) {
+                for x in (Int(box.x) / tile)...(Int(box.z) / tile) { expectedLength[y * side + x] += 1 }
+            }
+            wanted += (Int(box.z) / tile - Int(box.x) / tile + 1) * (Int(box.w) / tile - Int(box.y) / tile + 1)
         }
-        // CPU and GPU can round a box edge into different tiles.
-        guard abs(wanted - Int(entryCounts.wanted)) <= max(8, wanted / 1000) else {
-            return fail("\(entryCounts.wanted) tile entries, expected about \(wanted)")
-        }
-        guard entries == min(Int(entryCounts.wanted), entryCapacity) else { return fail("the entry count ignores the capacity") }
+        guard wanted <= entryCapacity else { return fail("the tile size chosen needs \(wanted) entries but only \(entryCapacity) fit") }
+        guard entries == wanted, Int(entryCounts.wanted) == wanted else { return fail("\(entryCounts.wanted) tile entries, expected \(wanted)") }
 
-        let entryTiles = sortedEntryTiles.contents().bindMemory(to: UInt32.self, capacity: max(entries, 1))
-        let entrySlots = sortedEntrySlots.contents().bindMemory(to: UInt32.self, capacity: max(entries, 1))
-        let ranges = rangeBuffer!.contents().bindMemory(to: SIMD2<UInt32>.self, capacity: wide * high)
-        var covered = 0
-        for t in 0..<(wide * high) {
-            let range = ranges[t]
+        // Each tile's list must hold exactly the footprints whose box touches
+        // it, nearest first. Right length, no repeats and every member
+        // touching the tile together mean the list is exactly right. No two
+        // lists may share an entry.
+        let entrySlots = entryBuffers[0].contents().bindMemory(to: UInt32.self, capacity: max(entries, 1))
+        let ranges = rangeBuffer.contents().bindMemory(to: SIMD2<UInt32>.self, capacity: side * side)
+        var claimed = [Bool](repeating: false, count: entries)
+        for t in 0..<(side * side) {
+            var range = ranges[t]
+            let x = t % side, y = t / side
+            if range.x == .max, range.y == 0 { range = .zero }      // an empty tile
             guard range.x <= range.y, Int(range.y) <= entries else { return fail("a tile range is out of bounds") }
-            covered += Int(range.y - range.x)
+            guard range.y - range.x == expectedLength[t] else {
+                return fail("tile \(x),\(y) lists \(range.y - range.x) splats, expected \(expectedLength[t])")
+            }
             var previous: UInt32?
             for i in Int(range.x)..<Int(range.y) {
-                guard Int(entryTiles[i]) == t else { return fail("an entry is in the wrong tile's range") }
+                guard !claimed[i] else { return fail("two tiles' lists overlap") }
+                claimed[i] = true
                 let slot = Int(entrySlots[i])
                 guard slot < visible else { return fail("an entry names a footprint that does not exist") }
+                let box = boxes[slot]
+                guard (Int(box.x) / tile...Int(box.z) / tile).contains(x), (Int(box.y) / tile...Int(box.w) / tile).contains(y) else {
+                    return fail("a tile lists a splat that does not touch it")
+                }
                 if let previous, rank[slot] <= previous { return fail("a tile's entries are not nearest first") }
                 previous = rank[slot]
             }
         }
-        guard covered == entries else { return fail("tile ranges cover \(covered) of \(entries) entries") }
         return (nil, visible, entries)
     }
 }

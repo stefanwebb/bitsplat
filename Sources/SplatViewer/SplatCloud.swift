@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-/// One splat as the vertex shader reads it. Must match `Splat` in Shaders.metal.
+/// One splat as the shaders read it. Must match `Splat` in Shaders.metal.
 struct GPUSplat {
     var position: SIMD4<Float>
     var covA: SIMD4<Float>     // xx, xy, xz

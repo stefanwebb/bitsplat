@@ -106,9 +106,8 @@ if benchmark {
             }
             total += median(moving)
             let stats = renderer.statistics
-            print(String(format: "  %4.2fx  %8.2f               %8.2f        %9d  %4d  %10d%@", zoom, median(moving), median(still),
-                         stats.visible, stats.tileSize, stats.entriesWanted,
-                         stats.entriesWanted > stats.entriesKept ? "  (only \(stats.entriesKept) fit: far splats dropped)" : ""))
+            print(String(format: "  %4.2fx  %8.2f               %8.2f        %9d  %4d  %10d", zoom, median(moving), median(still),
+                         stats.visible, stats.tileSize, stats.entries))
         }
         print(String(format: "  total moving: %.2f ms", total))
         exit(0)

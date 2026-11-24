@@ -9,13 +9,19 @@ struct CountState {
     var wanted: UInt32 = 0
     var groupDispatch: (UInt32, UInt32, UInt32, UInt32) = (0, 0, 0, 0)
     var superDispatch: (UInt32, UInt32, UInt32, UInt32) = (0, 0, 0, 0)
+    var chunkDispatch: (UInt32, UInt32, UInt32, UInt32) = (0, 0, 0, 0)
+    var splitDispatch: (UInt32, UInt32, UInt32, UInt32) = (0, 0, 0, 0)
 
     static let groupDispatchOffset = 16
     static let superDispatchOffset = 32
+    static let chunkDispatchOffset = 48
+    static let splitDispatchOffset = 64
+    static let chunkWidth = 32      // must match CHUNK_WIDTH
 }
 
 /// A stable GPU radix sort of (key, value) pairs whose count is only known on
-/// the GPU. See the kernels in Shaders.metal for how it works.
+/// the GPU; a value is two 32-bit words. See the kernels in Shaders.metal for
+/// how it works. It sorts the visible splats' tile-list entries by depth.
 final class RadixSorter {
     static let group = 256      // must match SORT_GROUP
     static let radix = 256      // must match SORT_RADIX

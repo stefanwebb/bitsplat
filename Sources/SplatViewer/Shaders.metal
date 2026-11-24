@@ -5,12 +5,10 @@ using namespace metal;
 // hardware rasteriser. When the camera moves:
 //
 //   cullSplats      project every splat to a screen ellipse, keep the visible
-//   sort*           depth-sort the visible splats, nearest first
-//   tileMeasure     pick a tile size whose lists fit in memory
-//   tileCount ...   work out which screen tiles each splat touches
-//   tileEmit        write one (tile, splat) entry per touched tile
-//   sort*           stable-sort the entries by tile, keeping depth order
-//   tileRanges      find where each tile's entries start and end
+//   gridChoose      pick a tile size whose lists fit in memory
+//   splitSeed       give each visible splat an entry: the tiles it touches
+//   sort*           depth-sort the entries, nearest first
+//   split*          split the sorted entries into a list per screen tile
 //
 // and every frame:
 //
@@ -35,7 +33,7 @@ struct Uniforms {
     float4 background;
     float keyScale;    // maps the depth range onto 0 ... KEY_MAX
     uint count;        // splats in the model
-    uint minTileSize;     // smallest tile edge in pixels the tile sort can address
+    uint minTileSize;     // smallest tile edge in pixels: at most 256 tiles across and down
     uint entryCapacity;   // most (tile, splat) entries the buffers can hold
 };
 
@@ -52,6 +50,8 @@ struct Projected {
 #define SORT_RADIX 256u
 #define SORT_SUPER 256u    // groups per first-level scan
 #define SORT_WORDS (SORT_GROUP / 32u)
+#define CHUNK_WIDTH 32u    // threads per thread group when each thread takes a whole group
+#define SPLIT_FAN 16u      // children a region is split into: 4 x 4
 #define KEY_MAX 65535u     // depth keys are 16 bits: two sort passes
 
 // MARK: Counts
@@ -65,10 +65,25 @@ struct CountState {
     uint count;            // elements to process
     uint groupCount;       // thread groups of SORT_GROUP covering them
     uint superCount;       // runs of SORT_SUPER groups
-    uint wanted;           // for tile entries: the count before clamping to capacity
+    uint wanted;           // the count before clamping to capacity
     uint groupDispatch[4]; // indirect dispatch arguments: one thread group per group
     uint superDispatch[4]; // indirect dispatch arguments: one thread group per run
+    uint chunkDispatch[4]; // indirect dispatch arguments: one thread per group, CHUNK_WIDTH to a thread group
+    uint splitDispatch[4]; // the same, in SPLIT_FAN rows
 };
+
+static inline void prepareCounts(device CountState &state) {
+    uint groups = (state.count + SORT_GROUP - 1) / SORT_GROUP;
+    uint supers = (groups + SORT_SUPER - 1) / SORT_SUPER;
+    state.groupCount = groups;
+    state.superCount = supers;
+    state.groupDispatch[0] = groups; state.groupDispatch[1] = 1; state.groupDispatch[2] = 1;
+    state.superDispatch[0] = supers; state.superDispatch[1] = 1; state.superDispatch[2] = 1;
+    state.chunkDispatch[0] = (groups + CHUNK_WIDTH - 1) / CHUNK_WIDTH;
+    state.chunkDispatch[1] = 1; state.chunkDispatch[2] = 1;
+    state.splitDispatch[0] = state.chunkDispatch[0];
+    state.splitDispatch[1] = SPLIT_FAN; state.splitDispatch[2] = 1;
+}
 
 kernel void countReset(uint id [[thread_position_in_grid]],
                        device CountState &state [[buffer(0)]]) {
@@ -77,20 +92,15 @@ kernel void countReset(uint id [[thread_position_in_grid]],
 
 kernel void countPrepare(uint id [[thread_position_in_grid]],
                          device CountState &state [[buffer(0)]]) {
-    if (id != 0) return;
-    uint groups = (state.count + SORT_GROUP - 1) / SORT_GROUP;
-    uint supers = (groups + SORT_SUPER - 1) / SORT_SUPER;
-    state.groupCount = groups;
-    state.superCount = supers;
-    state.groupDispatch[0] = groups; state.groupDispatch[1] = 1; state.groupDispatch[2] = 1;
-    state.superDispatch[0] = supers; state.superDispatch[1] = 1; state.superDispatch[2] = 1;
+    if (id == 0) prepareCounts(state);
 }
 
 // MARK: Projection and culling
 
-// Projects a splat to its screen ellipse. Returns false if it cannot
-// contribute to the image.
-static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Projected &out) {
+// Projects a splat to its screen ellipse and that ellipse's bounding box in
+// pixels (y down, clamped to the viewport: x0, y0, x1, y1). Returns false if
+// the splat cannot contribute to the image.
+static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Projected &out, thread ushort4 &box) {
     float3 v = (u.view * float4(s.position.xyz, 1)).xyz;
     float depth = -v.z;
     if (depth < u.near) return false;
@@ -136,102 +146,89 @@ static inline bool projectSplat(const Splat s, constant Uniforms &u, thread Proj
                        q1.x * q1.y + q2.x * q2.y,
                        q1.y * q1.y + q2.y * q2.y);
     out.color = half4(s.color);
+    float2 pixel = float2(centre.x + 0.5 * u.viewport.x, 0.5 * u.viewport.y - centre.y);
+    float2 last = u.viewport - 1.0;
+    float2 lo = clamp(pixel - reach, float2(0), last), hi = clamp(pixel + reach, float2(0), last);
+    box = ushort4(uint4(uint2(lo), uint2(hi)));
     return true;
 }
 
-// Projects every splat and appends the ones that reach the screen to the
-// list to be sorted: the footprint goes into the next free slot, and the sort
-// receives the slot number with a depth key (ascending from near to far). The
-// order of the list is arbitrary; the sort fixes it.
-kernel void cullSplats(uint id [[thread_position_in_grid]],
-                       const device Splat *splats [[buffer(0)]],
-                       device uint *keys [[buffer(1)]],
-                       device uint *slots [[buffer(2)]],
-                       device atomic_uint *visible [[buffer(3)]],   // CountState.count
-                       constant Uniforms &u [[buffer(4)]],
-                       device Projected *projected [[buffer(5)]]) {
-    if (id >= u.count) return;
-    Splat s = splats[id];
-    Projected p;
-    if (!projectSplat(s, u, p)) return;
-
-    uint slot = atomic_fetch_add_explicit(visible, 1, memory_order_relaxed);
-    float depth = dot(u.depthRow.xyz, s.position.xyz) + u.depthRow.w;
-    keys[slot] = KEY_MAX - uint(clamp(depth * u.keyScale, 0.0f, float(KEY_MAX)));
-    slots[slot] = slot;
-    projected[slot] = p;
-}
-
-// MARK: Tile binning
+// MARK: Tile size
 //
-// The screen is divided into square tiles. Each visible splat is entered
-// into the list of every tile its bounding box touches. Entries are written
-// in depth order and then stable-sorted by tile, so each tile's entries end
-// up contiguous and still nearest first.
-//
-// Small tiles make short lists, which is what the rasteriser wants, but big
-// splats then need many entries each. So the tile size is chosen per camera
-// move: the smallest of TILE_LEVELS doublings whose entries fit the buffers.
+// The screen is divided into square tiles, at most TILE_SIDE across and down.
+// Each visible splat goes into the list of every tile its bounding box
+// touches. Small tiles make short lists, which is what the rasteriser wants,
+// but big splats then need many entries each. So the tile size is chosen per
+// camera move: the smallest of TILE_LEVELS sizes whose entries fit the
+// buffers. If none does, the whole screen becomes one tile, which always fits.
 
-#define TILE_LEVELS 6u
-#define TILE_UNIT_SHIFT 4u     // entry totals are kept in units of 16
-#define TILE_MEASURE_CAP 4096u // per splat, when totalling; keeps the sums in range
+#define TILE_SIDE 256u
+#define TILE_LEVELS 8u         // 1, 1.5, 2, 3, 4, 6, 8 and 12 times the smallest tile
+#define TILE_UNIT_SHIFT 6u     // entry totals are kept in units of 64, so they fit 32 bits
 
 // Must match `TileGrid` in Renderer.swift.
 struct TileGrid {
-    uint size;                 // chosen tile edge in pixels
+    uint size;                     // chosen tile edge in pixels
     uint wide;
     uint high;
     uint pad;
-    uint wanted[8];            // per level: entries needed, in units (see above)
+    uint wanted[TILE_LEVELS];      // per level: entries needed, in units (see above), rounded up
+    uint overflowed[TILE_LEVELS];  // per level: set if that total did not fit 32 bits
 };
 
-// A footprint's bounding box in pixels, y down, clamped to the viewport: lo.xy, hi.xy.
-static inline float4 footprintBox(const Projected p, float2 viewport) {
-    float det = p.conic.x * p.conic.z - p.conic.y * p.conic.y;
-    float2 reach = 2.0 * sqrt(float2(p.conic.z, p.conic.x) / det);
-    float2 c = float2(p.centre.x + 0.5 * viewport.x, 0.5 * viewport.y - p.centre.y);
-    float2 last = viewport - 1.0;
-    return float4(clamp(c - reach, float2(0), last), clamp(c + reach, float2(0), last));
-}
-
-static inline uint2 tilesAcross(float2 viewport, uint size) {
-    return (uint2(viewport) + size - 1) / size;
-}
-
-// The inclusive range of tiles a box touches: x0, y0, x1, y1.
-static inline uint4 tileRect(float4 box, uint size, uint2 tiles) {
-    return uint4(min(uint2(box.xy) / size, tiles - 1), min(uint2(box.zw) / size, tiles - 1));
-}
-
-static inline uint tileArea(uint4 rect) {
-    return (rect.z - rect.x + 1) * (rect.w - rect.y + 1);
+// The two smallest tile sizes; the rest are these doubled, and doubled again.
+static inline uint2 tileBases(uint minTileSize) {
+    return uint2(minTileSize, (3 * minTileSize + 1) / 2);
 }
 
 kernel void gridReset(uint id [[thread_position_in_grid]],
                       device TileGrid &grid [[buffer(0)]]) {
     if (id != 0) return;
-    for (uint level = 0; level < TILE_LEVELS; level++) grid.wanted[level] = 0;
+    for (uint level = 0; level < TILE_LEVELS; level++) {
+        grid.wanted[level] = 0;
+        grid.overflowed[level] = 0;
+    }
 }
 
-// Per visible splat: totals the entries it would need at each tile size.
-kernel void tileMeasure(uint group [[threadgroup_position_in_grid]],
-                        uint local [[thread_index_in_threadgroup]],
-                        const device Projected *projected [[buffer(0)]],
-                        const device CountState &visible [[buffer(1)]],
-                        device atomic_uint *wanted [[buffer(2)]],     // TileGrid.wanted
-                        constant Uniforms &u [[buffer(3)]]) {
+// Projects every splat and appends the ones that reach the screen to the
+// list to be sorted: the footprint and its bounding box go into the next free
+// slot, along with a depth key (ascending from near to far). The order of the
+// list is arbitrary; the sort fixes it.
+//
+// Also totals the tile entries the visible splats would need at each tile
+// size. Threads work in groups of SORT_GROUP so that each group adds to the
+// shared totals once rather than once per splat.
+kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
+                       uint local [[thread_index_in_threadgroup]],
+                       const device Splat *splats [[buffer(0)]],
+                       device uint *keys [[buffer(1)]],
+                       device atomic_uint *totals [[buffer(2)]],    // TileGrid.wanted, then .overflowed
+                       device atomic_uint *visible [[buffer(3)]],   // CountState.count
+                       constant Uniforms &u [[buffer(4)]],
+                       device Projected *projected [[buffer(5)]],
+                       device ushort4 *boxes [[buffer(6)]]) {
     threadgroup atomic_uint sums[TILE_LEVELS];
     if (local < TILE_LEVELS) atomic_store_explicit(&sums[local], 0, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    uint slot = group * SORT_GROUP + local;
-    if (slot < visible.count) {
-        float4 box = footprintBox(projected[slot], u.viewport);
-        for (uint level = 0; level < TILE_LEVELS; level++) {
-            uint size = u.minTileSize << level;
-            uint tiles = min(tileArea(tileRect(box, size, tilesAcross(u.viewport, size))), TILE_MEASURE_CAP);
-            atomic_fetch_add_explicit(&sums[level], tiles, memory_order_relaxed);
+    uint id = group * SORT_GROUP + local;
+    Projected p;
+    ushort4 box;
+    if (id < u.count) {
+        Splat s = splats[id];
+        if (projectSplat(s, u, p, box)) {
+            uint slot = atomic_fetch_add_explicit(visible, 1, memory_order_relaxed);
+            float depth = dot(u.depthRow.xyz, s.position.xyz) + u.depthRow.w;
+            keys[slot] = KEY_MAX - uint(clamp(depth * u.keyScale, 0.0f, float(KEY_MAX)));
+            projected[slot] = p;
+            boxes[slot] = box;
+
+            uint2 bases = tileBases(u.minTileSize);
+            uint4 rect[2] = { uint4(box) / bases.x, uint4(box) / bases.y };
+            for (uint level = 0; level < TILE_LEVELS; level++) {
+                uint4 r = rect[level & 1] >> (level / 2);
+                atomic_fetch_add_explicit(&sums[level], (r.z - r.x + 1) * (r.w - r.y + 1), memory_order_relaxed);
+            }
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -240,7 +237,12 @@ kernel void tileMeasure(uint group [[threadgroup_position_in_grid]],
     if (local < TILE_LEVELS) {
         uint total = atomic_load_explicit(&sums[local], memory_order_relaxed);
         uint units = (total + (1u << TILE_UNIT_SHIFT) - 1) >> TILE_UNIT_SHIFT;
-        if (units > 0) atomic_fetch_add_explicit(&wanted[local], units, memory_order_relaxed);
+        if (units > 0) {
+            uint before = atomic_fetch_add_explicit(&totals[local], units, memory_order_relaxed);
+            if (before + units < before) {
+                atomic_store_explicit(&totals[TILE_LEVELS + local], 1, memory_order_relaxed);
+            }
+        }
     }
 }
 
@@ -250,133 +252,207 @@ kernel void gridChoose(uint id [[thread_position_in_grid]],
                        constant Uniforms &u [[buffer(1)]]) {
     if (id != 0) return;
     uint level = 0;
-    while (level < TILE_LEVELS - 1 && grid.wanted[level] > (u.entryCapacity >> TILE_UNIT_SHIFT)) level++;
-    grid.size = u.minTileSize << level;
-    uint2 tiles = tilesAcross(u.viewport, grid.size);
+    while (level < TILE_LEVELS
+           && (grid.overflowed[level] != 0 || grid.wanted[level] > (u.entryCapacity >> TILE_UNIT_SHIFT))) level++;
+    grid.size = level < TILE_LEVELS ? tileBases(u.minTileSize)[level & 1] << (level / 2)
+                                    : u.minTileSize * TILE_SIDE;
+    uint2 tiles = (uint2(u.viewport) + grid.size - 1) / grid.size;
     grid.wide = tiles.x;
     grid.high = tiles.y;
 }
 
-static inline uint saturatingAdd(uint a, uint b) {
-    uint sum = a + b;
-    return sum < a ? 0xffffffffu : sum;
+// MARK: Tile lists
+//
+// The lists are built by splitting rather than sorting. The depth-sorted
+// splats start as one list for the whole TILE_SIDE x TILE_SIDE grid. Each of
+// four rounds splits every region into 4 x 4 children: an entry is copied to
+// each child its box touches, with the box clipped to that child. Copies keep
+// their relative order, so every list stays nearest first, and after four
+// rounds a region is a single tile. The depth sort moves the entries
+// themselves, so its output is already the list for the whole grid.
+//
+// A round writes its output child number by child number: first every
+// region's child 0, then every region's child 1, and so on. Entries of one
+// region stay together in that layout, so a round never needs to know where
+// regions begin or end. It only needs, for each of the 16 child numbers, how
+// many entries come earlier. Entries are handled in chunks of SORT_GROUP, one
+// thread per chunk:
+//
+//   splitCount     per chunk, count the copies it makes for each child number
+//   splitScan*     turn the counts into each chunk's first output positions
+//   splitWrite     per chunk and child number, copy the entries there
+//
+// splitWrite reads each chunk 16 times over so that every thread writes one
+// contiguous run. Reading is cheap; a thread writing to 16 places at once is
+// not.
+//
+// An entry is two words: the box in tiles (x0, y0, x1, y1, a byte each) and
+// the footprint's slot number. The last round writes only the slot numbers,
+// and notes where each tile's list starts and ends as it goes.
+
+// Must match `SplitRound` in Renderer.swift.
+struct SplitRound {
+    uint shift;    // log2 of a child's edge in tiles: 6, 4, 2, then 0
+    uint last;     // non-zero in the round whose children are single tiles
+};
+
+// Where a tile's list lies in the finished entries. Several threads can
+// contribute to one tile, each widening the range to cover what it wrote.
+// Read elsewhere as two plain words.
+struct TileRange {
+    atomic_uint first;     // 0xffffffff while the tile is empty
+    atomic_uint end;       // one past the last entry
+};
+
+static inline void widenRange(device TileRange &range, uint first, uint end) {
+    atomic_fetch_min_explicit(&range.first, first, memory_order_relaxed);
+    atomic_fetch_max_explicit(&range.end, end, memory_order_relaxed);
 }
 
-// Per depth-sorted splat: how many tiles it touches, as a running total
-// within its thread group (offsets), plus each group's total.
-kernel void tileCount(uint group [[threadgroup_position_in_grid]],
-                      uint local [[thread_index_in_threadgroup]],
-                      const device Projected *projected [[buffer(0)]],
-                      const device uint *sortedSlots [[buffer(1)]],
-                      device uint *offsets [[buffer(2)]],
-                      device uint *groupTotals [[buffer(3)]],
-                      const device CountState &visible [[buffer(4)]],
-                      constant Uniforms &u [[buffer(5)]],
-                      const device TileGrid &grid [[buffer(6)]]) {
-    threadgroup uint sums[SORT_GROUP];
-    threadgroup uint next[SORT_GROUP];
-    uint i = group * SORT_GROUP + local;
-    uint tiles = 0;
-    if (i < visible.count) {
-        tiles = tileArea(tileRect(footprintBox(projected[sortedSlots[i]], u.viewport),
-                                  grid.size, uint2(grid.wide, grid.high)));
-    }
-    // Prefix sum across the group in log2(SORT_GROUP) doubling steps.
-    sums[local] = tiles;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint step = 1; step < SORT_GROUP; step <<= 1) {
-        next[local] = sums[local] + (local >= step ? sums[local - step] : 0);
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        sums[local] = next[local];
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    if (i < visible.count) offsets[i] = sums[local] - tiles;
-    if (local == SORT_GROUP - 1) groupTotals[group] = sums[local];
+static inline uint4 unpackBox(uint box) {
+    return uint4(box, box >> 8, box >> 16, box >> 24) & 255u;
 }
 
-// One thread per run of SORT_SUPER groups: replaces each group total with
-// the total of earlier groups in the run, and records the run's total.
-kernel void tileScanGroups(uint run [[threadgroup_position_in_grid]],
-                           device uint *groupTotals [[buffer(0)]],
-                           device uint *runTotals [[buffer(1)]],
-                           const device CountState &visible [[buffer(2)]]) {
-    uint end = min((run + 1) * SORT_SUPER, visible.groupCount);
-    uint sum = 0;
-    for (uint group = run * SORT_SUPER; group < end; group++) {
-        uint n = groupTotals[group];
-        groupTotals[group] = sum;
-        sum = saturatingAdd(sum, n);
-    }
-    runTotals[run] = sum;
+// Per visible splat: its entry, the value the depth sort carries.
+kernel void splitSeed(uint slot [[thread_position_in_grid]],
+                      const device ushort4 *boxes [[buffer(0)]],
+                      device uint2 *entries [[buffer(1)]],
+                      const device CountState &visible [[buffer(2)]],
+                      const device TileGrid &grid [[buffer(3)]]) {
+    if (slot >= visible.count) return;
+    uint4 rect = uint4(boxes[slot]) / grid.size;
+    entries[slot] = uint2(rect.x | rect.y << 8 | rect.z << 16 | rect.w << 24, slot);
 }
 
-// A single thread: replaces each run total with the total of earlier runs,
-// and sets the number of entries to be written.
-kernel void tileScanRuns(uint id [[thread_position_in_grid]],
-                         device uint *runTotals [[buffer(0)]],
-                         device CountState &entries [[buffer(1)]],
-                         const device CountState &visible [[buffer(2)]],
-                         constant Uniforms &u [[buffer(3)]]) {
-    if (id != 0) return;
-    uint sum = 0;
-    for (uint run = 0; run < visible.superCount; run++) {
-        uint n = runTotals[run];
-        runTotals[run] = sum;
-        sum = saturatingAdd(sum, n);
-    }
-    entries.wanted = sum;
-    // Entries are numbered nearest splat first, so anything beyond the
-    // capacity belongs to the farthest splats.
-    entries.count = min(sum, u.entryCapacity);
-}
-
-// Per depth-sorted splat: writes one (tile, footprint slot) entry per tile.
-kernel void tileEmit(uint i [[thread_position_in_grid]],
-                     const device Projected *projected [[buffer(0)]],
-                     const device uint *sortedSlots [[buffer(1)]],
-                     const device uint *offsets [[buffer(2)]],
-                     const device uint *groupTotals [[buffer(3)]],
-                     const device uint *runTotals [[buffer(4)]],
-                     device uint *entryTiles [[buffer(5)]],
-                     device uint *entrySlots [[buffer(6)]],
-                     const device CountState &visible [[buffer(7)]],
-                     constant Uniforms &u [[buffer(8)]],
-                     const device TileGrid &grid [[buffer(9)]]) {
-    if (i >= visible.count) return;
-    uint group = i / SORT_GROUP;
-    uint entry = saturatingAdd(saturatingAdd(runTotals[group / SORT_SUPER], groupTotals[group]), offsets[i]);
-    if (entry >= u.entryCapacity) return;
-    uint slot = sortedSlots[i];
-    uint4 rect = tileRect(footprintBox(projected[slot], u.viewport), grid.size, uint2(grid.wide, grid.high));
-    for (uint y = rect.y; y <= rect.w; y++) {
-        for (uint x = rect.x; x <= rect.z; x++) {
-            if (entry >= u.entryCapacity) return;
-            entryTiles[entry] = y * grid.wide + x;
-            entrySlots[entry] = slot;
-            entry++;
+// counts[chunk * SPLIT_FAN + child] = copies the chunk makes for that child number.
+kernel void splitCount(uint chunk [[thread_position_in_grid]],
+                       const device uint2 *entries [[buffer(0)]],
+                       device uint *counts [[buffer(1)]],
+                       const device CountState &state [[buffer(2)]],
+                       constant SplitRound &round [[buffer(3)]]) {
+    if (chunk >= state.groupCount) return;
+    uint made[SPLIT_FAN];
+    for (uint child = 0; child < SPLIT_FAN; child++) made[child] = 0;
+    uint end = min((chunk + 1) * SORT_GROUP, state.count);
+    for (uint i = chunk * SORT_GROUP; i < end; i++) {
+        // Which of the 4 x 4 children the box touches. The box lies inside
+        // one region, so only these two bits of each coordinate vary.
+        uint4 span = (unpackBox(entries[i].x) >> round.shift) & 3u;
+        for (uint y = span.y; y <= span.w; y++) {
+            for (uint x = span.x; x <= span.z; x++) made[y * 4 + x]++;
         }
     }
+    for (uint child = 0; child < SPLIT_FAN; child++) counts[chunk * SPLIT_FAN + child] = made[child];
 }
 
-// Per tile: empties its range. A range is two words, first entry and one past
-// the last, kept as separate words because different threads write each.
+// One thread per (run of SORT_SUPER chunks, child number): replaces each
+// count with the copies made earlier in the run, and records the run's total.
+kernel void splitScanRuns(uint2 id [[thread_position_in_grid]],
+                          device uint *counts [[buffer(0)]],
+                          device uint *runTotals [[buffer(1)]],
+                          const device CountState &state [[buffer(2)]]) {
+    uint run = id.x, child = id.y;
+    uint end = min((run + 1) * SORT_SUPER, state.groupCount);
+    uint sum = 0;
+    for (uint chunk = run * SORT_SUPER; chunk < end; chunk++) {
+        uint n = counts[chunk * SPLIT_FAN + child];
+        counts[chunk * SPLIT_FAN + child] = sum;
+        sum += n;
+    }
+    runTotals[run * SPLIT_FAN + child] = sum;
+}
+
+// One thread per child number: replaces each run total with the copies made
+// in earlier runs, and records the child number's overall total.
+kernel void splitScanChildren(uint child [[thread_position_in_grid]],
+                              device uint *runTotals [[buffer(0)]],
+                              device uint *childTotals [[buffer(1)]],
+                              const device CountState &state [[buffer(2)]]) {
+    if (child >= SPLIT_FAN) return;
+    uint sum = 0;
+    for (uint run = 0; run < state.superCount; run++) {
+        uint n = runTotals[run * SPLIT_FAN + child];
+        runTotals[run * SPLIT_FAN + child] = sum;
+        sum += n;
+    }
+    childTotals[child] = sum;
+}
+
+// A single thread: turns the totals into each child number's first output
+// position, and sets the number of entries the round produces.
+kernel void splitScanTotals(uint id [[thread_position_in_grid]],
+                            device uint *childTotals [[buffer(0)]],
+                            device CountState &produced [[buffer(1)]],
+                            constant Uniforms &u [[buffer(2)]]) {
+    if (id != 0) return;
+    uint sum = 0;
+    for (uint child = 0; child < SPLIT_FAN; child++) {
+        uint n = childTotals[child];
+        childTotals[child] = sum;
+        sum += n;
+    }
+    produced.wanted = sum;
+    produced.count = min(sum, u.entryCapacity);   // the tile size was chosen so that everything fits
+    prepareCounts(produced);
+}
+
+// Per chunk and child number: copies the chunk's entries that touch that
+// child. The last round writes the finished lists instead: slot numbers only,
+// and the range of positions each tile received.
+kernel void splitWrite(uint2 id [[thread_position_in_grid]],
+                       const device uint2 *entries [[buffer(0)]],
+                       const device uint *counts [[buffer(1)]],
+                       const device uint *runTotals [[buffer(2)]],
+                       const device uint *childTotals [[buffer(3)]],
+                       device uint2 *children [[buffer(4)]],
+                       device uint *entrySlots [[buffer(5)]],
+                       device TileRange *ranges [[buffer(6)]],
+                       const device CountState &state [[buffer(7)]],
+                       constant SplitRound &round [[buffer(8)]],
+                       constant Uniforms &u [[buffer(9)]]) {
+    uint chunk = id.x, child = id.y;
+    if (chunk >= state.groupCount) return;
+    uint at = childTotals[child]
+            + runTotals[(chunk / SORT_SUPER) * SPLIT_FAN + child]
+            + counts[chunk * SPLIT_FAN + child];
+    uint2 which = uint2(child & 3u, child >> 2);
+    uint edge = 1u << round.shift;                 // a child's edge in tiles
+    uint end = min((chunk + 1) * SORT_GROUP, state.count);
+    uint tile = 0, tileFirst = at;                 // last round: the tile being written, and where it began
+    bool wrote = false;
+    for (uint i = chunk * SORT_GROUP; i < end; i++) {
+        uint2 entry = entries[i];
+        uint4 box = unpackBox(entry.x);
+        uint4 span = (box >> round.shift) & 3u;
+        if (any(which < span.xy) || any(which > span.zw)) continue;
+        if (at >= u.entryCapacity) break;
+        // The child's first tile: the region the box lies in, then across and down.
+        uint2 lo = (box.xy & ~(4 * edge - 1)) + which * edge;
+        if (round.last != 0) {
+            // Entries of one region are consecutive, so a tile's are too.
+            uint here = lo.y * TILE_SIDE + lo.x;
+            if (wrote && here != tile) {
+                widenRange(ranges[tile], tileFirst, at);
+                tileFirst = at;
+            }
+            tile = here;
+            wrote = true;
+            entrySlots[at] = entry.y;
+        } else {
+            uint2 from = max(box.xy, lo), to = min(box.zw, lo + edge - 1);
+            children[at] = uint2(from.x | from.y << 8 | to.x << 16 | to.y << 24, entry.y);
+        }
+        at++;
+    }
+    if (wrote) widenRange(ranges[tile], tileFirst, at);
+}
+
+// Per tile: empties its range.
 kernel void tileClear(uint tile [[thread_position_in_grid]],
-                      device uint *ranges [[buffer(0)]],
-                      const device TileGrid &grid [[buffer(1)]]) {
-    if (tile >= grid.wide * grid.high) return;
-    ranges[2 * tile] = 0;
-    ranges[2 * tile + 1] = 0;
-}
-
-// Per tile-sorted entry: records where each tile's entries start and end.
-kernel void tileRanges(uint i [[thread_position_in_grid]],
-                       const device uint *entryTiles [[buffer(0)]],
-                       device uint *ranges [[buffer(1)]],
-                       const device CountState &entries [[buffer(2)]]) {
-    if (i >= entries.count) return;
-    uint tile = entryTiles[i];
-    if (i == 0 || entryTiles[i - 1] != tile) ranges[2 * tile] = i;
-    if (i == entries.count - 1 || entryTiles[i + 1] != tile) ranges[2 * tile + 1] = i + 1;
+                      device TileRange *ranges [[buffer(0)]]) {
+    if (tile >= TILE_SIDE * TILE_SIDE) return;
+    atomic_store_explicit(&ranges[tile].first, 0xffffffffu, memory_order_relaxed);
+    atomic_store_explicit(&ranges[tile].end, 0, memory_order_relaxed);
 }
 
 // MARK: Rasterisation
@@ -394,7 +470,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
     if (pixel.x >= uint(u.viewport.x) || pixel.y >= uint(u.viewport.y)) return;
     uint2 range = uint2(0);
     if (u.count > 0) {             // otherwise nothing is loaded and the buffers are placeholders
-        uint tile = (pixel.y / grid.size) * grid.wide + pixel.x / grid.size;
+        uint tile = (pixel.y / grid.size) * TILE_SIDE + pixel.x / grid.size;
         range = uint2(ranges[2 * tile], ranges[2 * tile + 1]);
     }
     // The pixel's sample point, relative to the viewport centre, y up.
@@ -419,7 +495,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
 // MARK: Radix sort
 //
 // A stable least-significant-digit radix sort of (key, value) pairs, 8 bits
-// per pass. Every element gets its own GPU thread. Threads work in groups of
+// per pass. A value is two words: here, a tile-list entry. Every element gets its own GPU thread. Threads work in groups of
 // SORT_GROUP consecutive elements and cooperate through threadgroup memory:
 //
 //   sortHistogram     per group, count how often each digit occurs
@@ -505,9 +581,9 @@ kernel void sortDigitOffsets(uint id [[thread_position_in_grid]],
 kernel void sortScatter(uint group [[threadgroup_position_in_grid]],
                         uint local [[thread_index_in_threadgroup]],
                         const device uint *keysIn [[buffer(0)]],
-                        const device uint *valuesIn [[buffer(1)]],
+                        const device uint2 *valuesIn [[buffer(1)]],
                         device uint *keysOut [[buffer(2)]],
-                        device uint *valuesOut [[buffer(3)]],
+                        device uint2 *valuesOut [[buffer(3)]],
                         const device uint *table [[buffer(4)]],
                         const device uint *superTable [[buffer(5)]],
                         const device uint *totals [[buffer(6)]],
