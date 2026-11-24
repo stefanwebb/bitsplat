@@ -78,6 +78,12 @@ It worked (every tile list still checked out), but it never applied in any bench
 
 The top two rounds are still the least productive: they copy nearly every entry while multiplying few. Replacing them needs a different idea, not fewer of the same.
 
+### Choosing the tile size by estimated cost
+
+The tile size is the smallest that fits the entry buffers. The alternative tried: estimate each candidate size's cost as entries x (build cost per entry + tile area x rasterising cost per entry and pixel), and take the cheapest that fits.
+
+With the build cost set from the galaxy's measurements (worth 175 pixels of rasterising), it chose larger tiles for big splats and was slower or no faster in every case: for example 25 graveyards at one zoom level went from 13.2 to 15.8 ms per moving frame, because entries fell from 7.0M to 4.3M (saving about 0.9 ms of building) while rasterising rose by 3.5 ms. Rasterising costs more per entry and pixel on opaque models than on the galaxy, by about 3.5 times, so no single constant is right; and with a constant small enough to be safe the rule picks the smallest size anyway. The smallest size that fits is already the best simple rule here.
+
 ## Smaller findings
 
 - Laying the radix sort's count table out group by group, not digit by digit, saved 0.6 to 1.4 ms per moving frame.
