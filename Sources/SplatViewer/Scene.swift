@@ -83,3 +83,61 @@ enum DemoScene {
         return instances
     }
 }
+
+/// What is on show: a model from a file, or a built-in animated model.
+enum SceneContent {
+    case cloud(SplatCloud, name: String)
+    case anemone(Anemone)
+
+    static let demos = ["anemone"]
+
+    static func demo(_ name: String) throws -> SceneContent {
+        switch name {
+        case "anemone": return .anemone(Anemone())
+        default: throw LoadError("Unknown demo \(name). The demos are: \(demos.joined(separator: ", ")).")
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .cloud(_, let name): return name
+        case .anemone: return "anemone demo"
+        }
+    }
+
+    /// Splats in one copy of the model.
+    var splatCount: Int {
+        switch self {
+        case .cloud(let cloud, _): return cloud.count
+        case .anemone(let anemone): return anemone.model.splats.count
+        }
+    }
+
+    /// The model's size, for spacing a grid of copies.
+    var radius: Float {
+        switch self {
+        case .cloud(let cloud, _): return cloud.bounds.radius
+        case .anemone(let anemone): return anemone.model.bounds.radius
+        }
+    }
+
+    /// Whether the model itself moves over time (as opposed to its instances).
+    var isAnimated: Bool {
+        if case .anemone = self { return true }
+        return false
+    }
+
+    /// Makes this the renderer's scene, as a grid of `side` x `side` copies.
+    func install(in renderer: Renderer, side: Int, turned time: Float = 0) throws {
+        let instances = DemoScene.grid(side: side, radius: radius, time: time)
+        switch self {
+        case .cloud(let cloud, _): try renderer.setScene(models: [cloud], instances: instances)
+        case .anemone(let anemone): try renderer.setScene(models: [], bound: [anemone.model], instances: instances)
+        }
+    }
+
+    /// Poses an animated model for a moment in time; nil is its rest pose.
+    func pose(in renderer: Renderer, time: Float?) {
+        if case .anemone(let anemone) = self { renderer.setPose(anemone.pose(time: time), ofBound: 0) }
+    }
+}

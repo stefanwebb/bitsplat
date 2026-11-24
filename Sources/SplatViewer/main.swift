@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 //   SplatViewer model.ply --verify-sort                         (check the GPU culling, depth sort and tile lists)
 //   SplatViewer model.ply --benchmark [--size 1920x1440]        (GPU frame times at several zoom levels)
 //   SplatViewer model.ply --verify-gbuffer                      (check the depth and normal output)
+// In place of a model file, --demo anemone shows a built-in animated model.
 // Any of these also takes render options; see RenderOptions.swift.
 
 func fail(_ message: String) -> Never {
@@ -24,6 +25,8 @@ var benchmark = false
 var verifyGBuffer = false
 var gridSide = 1                    // show the model as a grid of this many instances a side
 var spin = false                    // keep the instances turning
+var demo: String?                   // a built-in animated model instead of a file
+var poseTime: Float?                // the moment an animated model is posed for; nil is its rest pose
 var renderOptions = RenderOptions()
 var arguments = CommandLine.arguments.dropFirst()
 while let argument = arguments.popFirst() {
@@ -49,9 +52,17 @@ while let argument = arguments.popFirst() {
         gridSide = side
     case "--spin":
         spin = true
+    case "--demo":
+        guard let name = arguments.popFirst(), SceneContent.demos.contains(name) else {
+            fail("--demo expects one of: \(SceneContent.demos.joined(separator: ", "))")
+        }
+        demo = name
+    case "--time":
+        guard let time = Float(arguments.popFirst() ?? "") else { fail("--time expects a number of seconds") }
+        poseTime = time
     case "-h", "--help":
         print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z]] [--verify-sort] [--benchmark]")
-        print("scene: [--grid N] [--spin]")
+        print("scene: [--demo anemone [--time SECONDS]] [--grid N] [--spin]")
         print("render options: \(RenderOptions.usage)")
         exit(0)
     default:
@@ -69,19 +80,27 @@ let renderer: Renderer
 do { renderer = try Renderer(device: device) } catch { fail("\(error.localizedDescription)") }
 renderer.options = renderOptions
 
-/// Loads a model and sets up the scene: one instance, or a grid of them.
-func loadScene(_ path: String) throws -> SplatCloud {
-    let cloud = try loadSplatCloud(url: URL(fileURLWithPath: path))
-    try renderer.setScene(models: [cloud], instances: DemoScene.grid(side: gridSide, radius: cloud.bounds.radius))
-    return cloud
+/// Loads the model or builds the demo, and sets up the scene: one instance,
+/// or a grid of them, posed for `poseTime` if the model is animated.
+func loadScene(for mode: String) throws -> SceneContent {
+    let content: SceneContent
+    if let demo {
+        content = try .demo(demo)
+    } else if let modelPath {
+        content = .cloud(try loadSplatCloud(url: URL(fileURLWithPath: modelPath)), name: (modelPath as NSString).lastPathComponent)
+    } else {
+        fail("\(mode) needs a model file or --demo")
+    }
+    try content.install(in: renderer, side: gridSide)
+    content.pose(in: renderer, time: poseTime)
+    return content
 }
 
 // MARK: Sort check
 
 if verifySort {
-    guard let modelPath else { fail("--verify-sort needs a model file") }
     do {
-        let cloud = try loadScene(modelPath)
+        let cloud = try loadScene(for: "--verify-sort")
         var camera = Camera()
         camera.frame(center: renderer.sceneBounds().center, radius: renderer.sceneBounds().radius)
         var fewest = Int.max, most = 0, mostEntries = 0
@@ -97,7 +116,7 @@ if verifySort {
             most = max(most, result.visible)
             mostEntries = max(mostEntries, result.entries)
         }
-        print("\((modelPath as NSString).lastPathComponent): \(cloud.count) splats, \(fewest)-\(most) visible, "
+        print("\(cloud.name): \(cloud.splatCount) splats, \(fewest)-\(most) visible, "
               + "up to \(mostEntries) tile entries; culling, depth order and tile lists are correct")
         exit(0)
     } catch {
@@ -108,9 +127,8 @@ if verifySort {
 // MARK: G-buffer check
 
 if verifyGBuffer {
-    guard let modelPath else { fail("--verify-gbuffer needs a model file") }
     do {
-        _ = try loadScene(modelPath)
+        let cloud = try loadScene(for: "--verify-gbuffer")
         var camera = Camera()
         camera.frame(center: renderer.sceneBounds().center, radius: renderer.sceneBounds().radius)
         for step in 0..<8 {
@@ -124,7 +142,7 @@ if verifyGBuffer {
             print(String(format: "  viewpoint %d: %2.0f%% of pixels show a surface, depth %.3f to %.3f (camera %.3f from the centre)",
                          step, result.coverage * 100, result.depths.lowerBound, result.depths.upperBound, camera.distance))
         }
-        print("\((modelPath as NSString).lastPathComponent): depths and normals are consistent")
+        print("\(cloud.name): depths and normals are consistent")
         exit(0)
     } catch {
         fail(error.localizedDescription)
@@ -134,14 +152,13 @@ if verifyGBuffer {
 // MARK: Benchmark
 
 if benchmark {
-    guard let modelPath else { fail("--benchmark needs a model file") }
     do {
-        let cloud = try loadScene(modelPath)
+        let cloud = try loadScene(for: "--benchmark")
         let (width, height) = snapshotSize
         func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] * 1000 }
         let copies = gridSide > 1 ? " x \(gridSide * gridSide) instances" : ""
-        print("\((modelPath as NSString).lastPathComponent): \(cloud.count) splats\(copies) at \(width)x\(height), median GPU ms per frame")
-        print(spin ? "  zoom   camera moving          camera still, objects turning   visible  tile  tile entries"
+        print("\(cloud.name): \(cloud.splatCount) splats\(copies) at \(width)x\(height), median GPU ms per frame")
+        print(spin || cloud.isAnimated ? "  zoom   camera moving          camera still, scene moving      visible  tile  tile entries"
                    : "  zoom   moving (all passes)    still (raster only)   visible  tile  tile entries")
         var total = 0.0
         for zoom: Float in [1, 0.5, 0.25, 0.1] {
@@ -156,8 +173,9 @@ if benchmark {
             }
             for frame in 0..<10 {
                 if spin {
-                    renderer.setInstances(DemoScene.grid(side: gridSide, radius: cloud.bounds.radius, time: Float(frame) / 60))
+                    renderer.setInstances(DemoScene.grid(side: gridSide, radius: cloud.radius, time: Float(frame) / 60))
                 }
+                if cloud.isAnimated { cloud.pose(in: renderer, time: (poseTime ?? 0) + Float(frame) / 60) }
                 guard let time = renderer.gpuFrameTime(camera: camera, width: width, height: height) else { fail("render failed") }
                 still.append(time)
             }
@@ -176,9 +194,8 @@ if benchmark {
 // MARK: Headless snapshot
 
 if let snapshotPath {
-    guard let modelPath else { fail("--snapshot needs a model file") }
     do {
-        let cloud = try loadScene(modelPath)
+        let cloud = try loadScene(for: "--snapshot")
         var camera = Camera()
         camera.frame(center: renderer.sceneBounds().center, radius: renderer.sceneBounds().radius)
         camera.distance *= snapshotZoom
@@ -195,7 +212,7 @@ if let snapshotPath {
             fail("could not encode the PNG")
         }
         try png.write(to: URL(fileURLWithPath: snapshotPath))
-        print("Wrote \(snapshotPath) (\(cloud.count) splats, \(width)x\(height))")
+        print("Wrote \(snapshotPath) (\(cloud.splatCount) splats, \(width)x\(height))")
         exit(0)
     } catch {
         fail(error.localizedDescription)
@@ -213,6 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view = ViewerView(renderer: renderer)
         view.gridSide = gridSide
         view.spinning = spin
+        view.demo = demo
         window = NSWindow(contentRect: view.frame,
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
@@ -226,7 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
         NSApp.activate(ignoringOtherApps: true)
-        if let initialURL { view.open(initialURL) } else { view.openDocument(nil) }
+        if view.demo != nil { view.openDemo() } else if let initialURL { view.open(initialURL) } else { view.openDocument(nil) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

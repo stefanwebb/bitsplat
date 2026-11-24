@@ -1,0 +1,96 @@
+import Foundation
+import simd
+
+/// A triangle mesh whose vertices follow bones: the carrier for bound splats.
+struct SkinnedMesh {
+    var positions: [SIMD3<Float>] = []
+    var colors: [SIMD3<Float>] = []             // per vertex, display space
+    var bones: [SIMD4<UInt32>] = []             // per vertex: up to four bones ...
+    var weights: [SIMD4<Float>] = []            // ... and their weights, summing to 1
+    var triangles: [SIMD3<UInt32>] = []         // counter-clockwise seen from outside
+    var boneCount = 1
+
+    mutating func addVertex(_ position: SIMD3<Float>, color: SIMD3<Float>,
+                            bones: SIMD4<UInt32> = .zero, weights: SIMD4<Float> = SIMD4(1, 0, 0, 0)) -> UInt32 {
+        positions.append(position)
+        colors.append(color)
+        self.bones.append(bones)
+        self.weights.append(weights)
+        return UInt32(positions.count - 1)
+    }
+}
+
+/// Must match `BoundSplat` in Shaders.metal. A splat tied to a mesh triangle
+/// (after GaMeS): it sits at `v1 + u (v2 - v1) + v (v3 - v1)`, and its
+/// covariance is `J C J^T`, where J has the two edges as columns and C is the
+/// 2 x 2 footprint in the triangle's own (u, v) coordinates. Both follow any
+/// affine motion of the triangle exactly, so nothing about a splat has to be
+/// re-authored when the mesh deforms.
+struct BoundSplat {
+    var face: UInt32
+    var u: Float
+    var v: Float
+    var cuu: Float
+    var cuv: Float
+    var cvv: Float
+    var color: UInt32       // rgba, 8 bits each, r lowest
+    var pad: UInt32 = 0
+}
+
+/// Must match `SkinVertex` in Shaders.metal.
+struct SkinVertex {
+    var position: SIMD4<Float>
+    var bones: SIMD4<UInt32>
+    var weights: SIMD4<Float>
+}
+
+/// A model made of splats bound to a skinned mesh. The renderer rebuilds the
+/// splats from the mesh on the GPU whenever the pose changes; in the rest
+/// pose that is simply how the model is baked.
+struct BoundModel {
+    var mesh: SkinnedMesh
+    var splats: [BoundSplat] = []
+    /// How far beyond its rest pose the model can reach when posed, as a
+    /// multiple of the rest pose's radius. Used for framing and sort range.
+    var reach: Float = 1
+
+    /// Covers a mesh with splats. Each triangle is divided into n x n smaller
+    /// triangles, n chosen so that their edges are at most `spacing` long,
+    /// and one splat goes at the centre of each: a regular lattice, so
+    /// neighbouring triangles are covered evenly. A splat is shaped like its
+    /// small triangle (the Gaussian with the same second moments), enlarged
+    /// by `coverage` so that neighbours overlap into a closed surface.
+    init(mesh: SkinnedMesh, spacing: Float, coverage: Float = 1.5, opacity: Float = 1, reach: Float = 1) {
+        self.mesh = mesh
+        self.reach = reach
+        for (face, triangle) in mesh.triangles.enumerated() {
+            let a = mesh.positions[Int(triangle.x)], b = mesh.positions[Int(triangle.y)], c = mesh.positions[Int(triangle.z)]
+            let longest = max(simd_distance(a, b), simd_distance(b, c), simd_distance(c, a))
+            guard longest > 0, simd_length(simd_cross(b - a, c - a)) > 1e-12 else { continue }
+            let n = min(max(1, Int((longest / spacing).rounded(.up))), 64)
+            // A uniform triangle's covariance in (u, v) is [[2, -1], [-1, 2]] / 36.
+            let scale = coverage * coverage / Float(n * n) / 36
+            let colors = (mesh.colors[Int(triangle.x)], mesh.colors[Int(triangle.y)], mesh.colors[Int(triangle.z)])
+            func add(_ u: Float, _ v: Float) {
+                let rgb = simd_clamp(colors.0 * (1 - u - v) + colors.1 * u + colors.2 * v, .zero, SIMD3(repeating: 1))
+                let bytes = SIMD4<UInt32>(SIMD4<Float>(rgb, opacity) * 255 + 0.5)
+                splats.append(BoundSplat(face: UInt32(face), u: u, v: v, cuu: 2 * scale, cuv: -scale, cvv: 2 * scale,
+                                         color: bytes.x | bytes.y << 8 | bytes.z << 16 | bytes.w << 24))
+            }
+            for i in 0..<n {
+                for j in 0..<(n - i) {
+                    add((Float(i) + 1 / 3) / Float(n), (Float(j) + 1 / 3) / Float(n))          // upright small triangle
+                    if i + j < n - 1 { add((Float(i) + 2 / 3) / Float(n), (Float(j) + 2 / 3) / Float(n)) }   // inverted one
+                }
+            }
+        }
+    }
+
+    /// A sphere around the rest pose, enlarged by `reach`.
+    var bounds: (center: SIMD3<Float>, radius: Float) {
+        guard !mesh.positions.isEmpty else { return (.zero, 1) }
+        let center = mesh.positions.reduce(SIMD3<Float>.zero, +) / Float(mesh.positions.count)
+        let radius = mesh.positions.reduce(Float(1e-4)) { max($0, simd_distance($1, center)) }
+        return (center, radius * reach)
+    }
+}

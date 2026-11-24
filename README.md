@@ -57,6 +57,17 @@ swift run -c release SplatViewer Samples/toadstool.ply --grid 4 --spin   # 16 tu
 
 In the window, `G` cycles the grid size and `P` starts and stops the turning.
 
+## Mesh-bound models and animation
+
+A model can be made of splats bound to a skinned triangle mesh instead of fixed splats (`MeshSplats.swift`, after GaMeS). Each bound splat stores its triangle, its position within it and a 2 x 2 footprint in the triangle's own coordinates, so it follows any deformation of the triangle exactly. `BoundModel(mesh:spacing:)` covers a mesh with a regular lattice of splats, the number per triangle chosen from its size. `Renderer.setPose` takes one matrix per bone; two compute passes then move the mesh's vertices and rebuild every splat, normals included. The rest pose is built the same way.
+
+```sh
+swift run -c release SplatViewer --demo anemone            # a generated, skinned model, waving
+swift run -c release SplatViewer --demo anemone --snapshot out.png --time 2.2 --lit
+```
+
+`--demo anemone` stands in for a model file anywhere one is accepted. In the window, `A` stops and starts the animation.
+
 ## Formats
 
 | Format | Supported |
@@ -92,5 +103,6 @@ swift run -c release SplatViewer Models/pixel-dino-splats/trex-moss.ply
 - The tile lists are built by splitting, not by a second sort. The depth-sorted splats start as one list for the whole screen; four rounds each divide every region into 4 x 4 children and copy each splat to the children it touches, keeping the order, until a region is one tile.
 - The screen has at most 256 tiles across and down. The tile size is chosen on the GPU each time the camera moves: the smallest of eight sizes, from 1 to 12 times the smallest allowed (4 pixels on small targets, 12 at 3024 pixels wide), whose tile lists fit the buffers. If none fits, the whole screen becomes one tile.
 - `GPUSort.swift` wraps the radix sort so it can run on a count that only the GPU knows.
+- `Scene.swift` has instances and the demo scenes, `MeshSplats.swift` the mesh-bound format, `Anemone.swift` the animated demo model, and `RenderOptions.swift` the switchable features.
 - `Shaders.metal` holds all the kernels, in the order they run. It is compiled at build time into `default.metallib`.
 - `ViewerView.swift` is the `MTKView` with the orbit camera and input; it redraws every display refresh.

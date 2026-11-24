@@ -83,6 +83,8 @@ final class Renderer {
     var options = RenderOptions()
     private let queue: MTLCommandQueue
     private let sorter: RadixSorter
+    private let skinKernel: MTLComputePipelineState
+    private let rebuildKernel: MTLComputePipelineState
     private let cullKernel: MTLComputePipelineState
     private let gridResetKernel: MTLComputePipelineState
     private let gridChooseKernel: MTLComputePipelineState
@@ -115,6 +117,21 @@ final class Renderer {
     private var instances: [SplatInstance] = []
     private var count = 0                       // splats over all instances
     private var sceneVersion = 0                // bumped whenever the scene changes
+
+    // Models bound to a skinned mesh, whose splats are rebuilt on the GPU.
+    private var skinned: [Skinned] = []
+
+    private struct Skinned {
+        let model: Int                          // index into `models`
+        let vertices: MTLBuffer                 // SkinVertex
+        let triangles: MTLBuffer                // three vertex indices and a spare word
+        let bound: MTLBuffer                    // BoundSplat
+        let posed: MTLBuffer                    // the vertices where the bones have carried them
+        let vertexCount: Int
+        let boneCount: Int
+        var pose: [simd_float4x4]               // one matrix per bone
+        var stale = true                        // the splat buffer does not match the pose yet
+    }
 
     private struct Model {
         var first: Int                          // index of its first splat in the splat buffer
@@ -172,6 +189,8 @@ final class Renderer {
             return try device.makeComputePipelineState(function: function)
         }
         sorter = try RadixSorter(device: device, library: library)
+        skinKernel = try kernel("skinVertices")
+        rebuildKernel = try kernel("rebuildSplats")
         cullKernel = try kernel("cullSplats")
         gridResetKernel = try kernel("gridReset")
         gridChooseKernel = try kernel("gridChoose")
@@ -227,10 +246,12 @@ final class Renderer {
     }
 
     /// Replaces the scene. Models are uploaded once each, however many
-    /// instances use them.
-    func setScene(models clouds: [SplatCloud], instances: [SplatInstance]) throws {
-        guard instances.allSatisfy({ clouds.indices.contains($0.model) }) else { throw LoadError("An instance names a model that does not exist.") }
-        let total = instances.reduce(0) { $0 + clouds[$1.model].count }
+    /// instances use them. Mesh-bound models are numbered after the plain
+    /// ones and start in their rest pose.
+    func setScene(models clouds: [SplatCloud], bound: [BoundModel] = [], instances: [SplatInstance]) throws {
+        let sizes = clouds.map(\.count) + bound.map(\.splats.count)
+        guard instances.allSatisfy({ sizes.indices.contains($0.model) }) else { throw LoadError("An instance names a model that does not exist.") }
+        let total = instances.reduce(0) { $0 + sizes[$1.model] }
         guard total <= Renderer.mostSplats else {
             throw LoadError("The scene has \(total.formatted()) splats; the most supported is \(Renderer.mostSplats.formatted()).")
         }
@@ -242,13 +263,41 @@ final class Renderer {
         let runs = (chunks + RadixSorter.superSize - 1) / RadixSorter.superSize
 
         var all: [GPUSplat] = []
-        all.reserveCapacity(clouds.reduce(0) { $0 + $1.count })
+        all.reserveCapacity(sizes.reduce(0, +))
         var described: [Model] = []
         for cloud in clouds {
             let framing = cloud.bounds
             let reach = cloud.splats.reduce(Float(1e-6)) { max($0, simd_distance($1.position.xyz, framing.center)) }
             described.append(Model(first: all.count, count: cloud.count, center: framing.center, radius: reach, framing: framing))
             all.append(contentsOf: cloud.splats)
+        }
+        // A bound model reserves room in the splat buffer; the first pose fills it in.
+        var posable: [Skinned] = []
+        for model in bound {
+            let mesh = model.mesh
+            guard mesh.bones.count == mesh.positions.count, mesh.weights.count == mesh.positions.count,
+                  mesh.bones.allSatisfy({ $0.max() < UInt32(mesh.boneCount) }),
+                  mesh.triangles.allSatisfy({ $0.max() < UInt32(mesh.positions.count) }),
+                  !mesh.positions.isEmpty, !model.splats.isEmpty else { throw LoadError("A mesh-bound model is malformed or empty.") }
+            let vertices = (0..<mesh.positions.count).map {
+                SkinVertex(position: SIMD4(mesh.positions[$0], 1), bones: mesh.bones[$0], weights: mesh.weights[$0])
+            }
+            let triangles = mesh.triangles.map { SIMD4($0, 0) }
+            func upload<T>(_ values: [T]) throws -> MTLBuffer {
+                guard let buffer = values.withUnsafeBytes({
+                    device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+                }) else { throw LoadError("Could not allocate GPU memory for a mesh-bound model.") }
+                return buffer
+            }
+            posable.append(Skinned(model: described.count,
+                                   vertices: try upload(vertices), triangles: try upload(triangles), bound: try upload(model.splats),
+                                   posed: try makeBuffer(vertices.count * MemoryLayout<SIMD4<Float>>.stride),
+                                   vertexCount: vertices.count, boneCount: mesh.boneCount,
+                                   pose: [simd_float4x4](repeating: matrix_identity_float4x4, count: mesh.boneCount)))
+            let bounds = model.bounds
+            described.append(Model(first: all.count, count: model.splats.count, center: bounds.center, radius: bounds.radius, framing: bounds))
+            all.append(contentsOf: [GPUSplat](repeating: GPUSplat(position: .zero, covA: .zero, covB: .zero, color: .zero),
+                                              count: model.splats.count))
         }
         guard let splats = all.withUnsafeBytes({
             device.makeBuffer(bytes: $0.baseAddress ?? UnsafeRawPointer(bitPattern: 16)!, length: max($0.count, 16), options: .storageModeShared)
@@ -273,6 +322,7 @@ final class Renderer {
 
         splatBuffer = splats
         models = described
+        skinned = posable
         self.instances = instances
         count = total
         sceneVersion += 1
@@ -287,6 +337,51 @@ final class Renderer {
         }
         instances = moved
         sceneVersion += 1
+    }
+
+    /// Poses a mesh-bound model: one matrix per bone, taking rest-pose
+    /// positions to posed ones. `index` counts the bound models given to
+    /// setScene. The splats are rebuilt on the GPU before the next frame.
+    func setPose(_ pose: [simd_float4x4], ofBound index: Int) {
+        guard skinned.indices.contains(index), pose.count == skinned[index].boneCount else {
+            assertionFailure("setPose needs one matrix per bone of an existing bound model")
+            return
+        }
+        skinned[index].pose = pose
+        skinned[index].stale = true
+        sceneVersion += 1
+    }
+
+    /// Encodes the passes that bring every re-posed model's splats up to
+    /// date: move the mesh's vertices, then rebuild the splats bound to it.
+    private func encodePoses(_ encoder: MTLComputeCommandEncoder) {
+        for index in skinned.indices where skinned[index].stale {
+            let item = skinned[index], model = models[item.model]
+            // A fresh buffer per pose, as for instances: earlier frames may still be waiting to read theirs.
+            guard let bones = item.pose.withUnsafeBytes({
+                device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+            }) else { continue }
+            func run(_ kernel: MTLComputePipelineState, threads: Int) {
+                encoder.setComputePipelineState(kernel)
+                encoder.dispatchThreads(
+                    MTLSize(width: threads, height: 1, depth: 1),
+                    threadsPerThreadgroup: MTLSize(width: min(threads, kernel.threadExecutionWidth), height: 1, depth: 1))
+            }
+            var vertexCount = UInt32(item.vertexCount), splatCount = UInt32(model.count)
+            encoder.setBuffer(item.vertices, offset: 0, index: 0)
+            encoder.setBuffer(bones, offset: 0, index: 1)
+            encoder.setBuffer(item.posed, offset: 0, index: 2)
+            encoder.setBytes(&vertexCount, length: MemoryLayout<UInt32>.stride, index: 3)
+            run(skinKernel, threads: item.vertexCount)
+
+            encoder.setBuffer(item.bound, offset: 0, index: 0)
+            encoder.setBuffer(item.triangles, offset: 0, index: 1)
+            encoder.setBuffer(item.posed, offset: 0, index: 2)
+            encoder.setBuffer(splatBuffer, offset: model.first * MemoryLayout<GPUSplat>.stride, index: 3)
+            encoder.setBytes(&splatCount, length: MemoryLayout<UInt32>.stride, index: 4)
+            run(rebuildKernel, threads: model.count)
+            skinned[index].stale = false
+        }
     }
 
     /// A sphere around every instance: `tight` contains every splat centre,
@@ -379,6 +474,7 @@ final class Renderer {
         // options or the scene. Command buffers run in the order they are
         // committed, so reusing the buffers from frame to frame is safe.
         let view = camera.viewMatrix
+        encodePoses(encoder)
         if count > 0, preparedFor?.view != view || preparedFor?.size != size || preparedFor?.options != options
             || preparedFor?.scene != sceneVersion {
             guard encodePrepare(encoder, uniforms: &uniforms, view: view) else {
@@ -614,6 +710,7 @@ final class Renderer {
         let size = SIMD2(Float(width), Float(height))
         var uniforms = uniforms(camera: camera, size: size)
         let view = camera.viewMatrix
+        encodePoses(encoder)
         guard encodePrepare(encoder, uniforms: &uniforms, view: view) else { encoder.endEncoding(); return nil }
         encoder.endEncoding()
         commands.commit()

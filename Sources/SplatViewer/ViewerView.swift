@@ -9,10 +9,13 @@ final class ViewerView: MTKView, MTKViewDelegate {
     private var bounds3D: (center: SIMD3<Float>, radius: Float) = (.zero, 1)
 
     // The scene: the loaded model as a grid of instances, which can be set turning.
-    private var cloud: SplatCloud?
+    private var content: SceneContent?
     var gridSide = 1
     var spinning = false
+    var demo: String?
+    private var animating = true            // an animated model keeps moving
     private var spinTime: Float = 0
+    private var poseTime: Float = 0
     private var lastFrame = CACurrentMediaTime()
 
     // Frame rate and splat count readout, refreshed twice a second.
@@ -49,7 +52,8 @@ final class ViewerView: MTKView, MTKViewDelegate {
         let rate = fps.map { String(format: "%.0f fps", $0) } ?? "– fps"
         let visible = renderer.statistics.visible
         let lines = ["\(rate)", "\(splatCount.formatted()) splats", "\(visible.formatted()) on screen"]
-        let scene = ["G  grid \(gridSide) x \(gridSide)", "P  turning \(spinning ? "on" : "off")"]
+        var scene = ["G  grid \(gridSide) x \(gridSide)", "P  turning \(spinning ? "on" : "off")"]
+        if content?.isAnimated == true { scene.append("A  animation \(animating ? "on" : "off")") }
         statsLabel.stringValue = (lines + (showOptions ? [""] + renderer.options.summary + scene : ["H  options"])).joined(separator: "\n")
     }
 
@@ -61,10 +65,7 @@ final class ViewerView: MTKView, MTKViewDelegate {
         do {
             let start = Date()
             let cloud = try loadSplatCloud(url: url)
-            try setScene(cloud, side: gridSide)
-            camera = Camera()
-            camera.frame(center: bounds3D.center, radius: bounds3D.radius)
-            window?.title = "\(url.lastPathComponent) — \(cloud.count.formatted()) splats"
+            try show(.cloud(cloud, name: url.lastPathComponent))
             print(String(format: "Loaded %@: %d splats in %.2fs",
                          url.lastPathComponent, cloud.count, Date().timeIntervalSince(start)))
         } catch {
@@ -75,12 +76,31 @@ final class ViewerView: MTKView, MTKViewDelegate {
         }
     }
 
-    private func setScene(_ cloud: SplatCloud, side: Int) throws {
-        try renderer.setScene(models: [cloud], instances: DemoScene.grid(side: side, radius: cloud.bounds.radius, time: spinTime))
-        self.cloud = cloud
+    /// Shows the built-in demo named on the command line.
+    func openDemo() {
+        guard let demo else { return }
+        do {
+            renderer.options.lit = true         // the demo's colours are flat; its shading comes from the light
+            try show(.demo(demo))
+        } catch {
+            print("error: \(error.localizedDescription)")
+        }
+    }
+
+    private func show(_ content: SceneContent) throws {
+        try setScene(content, side: gridSide)
+        camera = Camera()
+        camera.frame(center: bounds3D.center, radius: bounds3D.radius)
+        window?.title = "\(content.name) — \(content.splatCount.formatted()) splats"
+    }
+
+    private func setScene(_ content: SceneContent, side: Int) throws {
+        try content.install(in: renderer, side: side, turned: spinTime)
+        content.pose(in: renderer, time: poseTime)
+        self.content = content
         gridSide = side
         bounds3D = renderer.sceneBounds()
-        splatCount = cloud.count * side * side
+        splatCount = content.splatCount * side * side
         updateStats()
     }
 
@@ -97,9 +117,14 @@ final class ViewerView: MTKView, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         let now = CACurrentMediaTime()
-        if spinning, let cloud {
-            spinTime += Float(min(now - lastFrame, 0.1))
-            renderer.setInstances(DemoScene.grid(side: gridSide, radius: cloud.bounds.radius, time: spinTime))
+        let elapsed = Float(min(now - lastFrame, 0.1))
+        if spinning, let content {
+            spinTime += elapsed
+            renderer.setInstances(DemoScene.grid(side: gridSide, radius: content.radius, time: spinTime))
+        }
+        if animating, let content, content.isAnimated {
+            poseTime += elapsed
+            content.pose(in: renderer, time: poseTime)
         }
         lastFrame = now
         guard let drawable = currentDrawable,
@@ -154,14 +179,18 @@ final class ViewerView: MTKView, MTKViewDelegate {
             camera.flipped = flipped
             camera.frame(center: bounds3D.center, radius: bounds3D.radius)
         case "g":                          // show the model as a larger grid of instances
-            guard let cloud else { return }
+            guard let content else { return }
             let next = [1: 2, 2: 3, 3: 5][gridSide] ?? 1
             do {
-                try setScene(cloud, side: next)
+                try setScene(content, side: next)
             } catch {
-                try? setScene(cloud, side: 1)
+                try? setScene(content, side: 1)
             }
             camera.frame(center: bounds3D.center, radius: bounds3D.radius)
+            showOptions = true
+            updateStats()
+        case "a":                          // stop or start an animated model
+            animating.toggle()
             showOptions = true
             updateStats()
         case "p":                          // set the instances turning

@@ -4,8 +4,10 @@ using namespace metal;
 // The renderer is a set of compute kernels; nothing goes through the
 // hardware rasteriser. A scene is a set of models, each a run of splats, and
 // instances that place a model in the world. When the camera or an instance
-// moves:
+// or a model is posed:
 //
+//   skinVertices    for models bound to a mesh: move the mesh's vertices with their bones
+//   rebuildSplats   and rebuild each bound splat from its triangle
 //   cullSplats      project every instance's splats to screen ellipses, keep the visible
 //   gridChoose      pick a tile size whose lists fit in memory
 //   splitSeed       give each visible splat an entry: the tiles it touches
@@ -146,6 +148,70 @@ kernel void countReset(uint id [[thread_position_in_grid]],
 kernel void countPrepare(uint id [[thread_position_in_grid]],
                          device CountState &state [[buffer(0)]]) {
     if (id == 0) prepareCounts(state);
+}
+
+// MARK: Mesh-bound splats
+//
+// A model can be made of splats bound to a skinned triangle mesh instead of
+// fixed splats (after GaMeS). Posing it takes two passes: move the vertices,
+// then rebuild every splat from its triangle. The rebuilt splats land in the
+// ordinary splat buffer, so the rest of the renderer does not know the
+// difference.
+
+// Must match `SkinVertex` in MeshSplats.swift.
+struct SkinVertex {
+    float4 position;
+    uint4 bones;
+    float4 weights;
+};
+
+// Must match `BoundSplat` in MeshSplats.swift.
+struct BoundSplat {
+    uint face;
+    float u, v;            // position in the triangle: v1 + u (v2 - v1) + v (v3 - v1)
+    float cuu, cuv, cvv;   // covariance in (u, v) coordinates
+    uint color;            // rgba, 8 bits each, r lowest
+    uint pad;
+};
+
+// Per vertex: the weighted sum of where each of its bones would carry it.
+kernel void skinVertices(uint id [[thread_position_in_grid]],
+                         const device SkinVertex *vertices [[buffer(0)]],
+                         const device float4x4 *bones [[buffer(1)]],
+                         device float4 *skinned [[buffer(2)]],
+                         constant uint &count [[buffer(3)]]) {
+    if (id >= count) return;
+    SkinVertex source = vertices[id];
+    float4 p = float4(0);
+    for (uint i = 0; i < 4; i++) {
+        if (source.weights[i] > 0.0) p += source.weights[i] * (bones[source.bones[i]] * source.position);
+    }
+    skinned[id] = p;
+}
+
+// Per bound splat: its centre, covariance and normal from its triangle as it
+// is now. With the triangle's edges as the columns of J, the covariance is
+// J C J^T, which is exact however the triangle has been moved or stretched.
+kernel void rebuildSplats(uint id [[thread_position_in_grid]],
+                          const device BoundSplat *bound [[buffer(0)]],
+                          const device uint4 *triangles [[buffer(1)]],
+                          const device float4 *skinned [[buffer(2)]],
+                          device Splat *splats [[buffer(3)]],
+                          constant uint &count [[buffer(4)]]) {
+    if (id >= count) return;
+    BoundSplat b = bound[id];
+    uint4 triangle = triangles[b.face];
+    float3 origin = skinned[triangle.x].xyz;
+    float3 e1 = skinned[triangle.y].xyz - origin, e2 = skinned[triangle.z].xyz - origin;
+    float3 normal = normalize(cross(e1, e2));
+    // J C J^T = cuu e1 e1^T + cuv (e1 e2^T + e2 e1^T) + cvv e2 e2^T
+    float3 a = b.cuu * e1 + b.cuv * e2, c = b.cuv * e1 + b.cvv * e2;
+    Splat s;
+    s.position = float4(origin + b.u * e1 + b.v * e2, normal.x);
+    s.covA = float4(a.x * e1.x + c.x * e2.x, a.x * e1.y + c.x * e2.y, a.x * e1.z + c.x * e2.z, normal.y);
+    s.covB = float4(a.y * e1.y + c.y * e2.y, a.y * e1.z + c.y * e2.z, a.z * e1.z + c.z * e2.z, normal.z);
+    s.color = float4(b.color & 255u, (b.color >> 8) & 255u, (b.color >> 16) & 255u, b.color >> 24) / 255.0;
+    splats[id] = s;
 }
 
 // MARK: Projection and culling
