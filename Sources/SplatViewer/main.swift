@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 //   SplatViewer model.ply --verify-gbuffer                      (check the depth and normal output)
 //   SplatViewer model.ply --sort-error                          (measure the depth-order error left in the image)
 //   SplatViewer model.ply --shimmer                             (measure how much a slow pan makes the picture crawl)
+//   SplatViewer model.ply --flicker                             (measure pixels that flip colour and flip back in a slow turn)
 // In place of a model file, --demo anemone shows a built-in animated model.
 // Any of these also takes render options; see RenderOptions.swift.
 
@@ -28,6 +29,7 @@ var benchmark = false
 var verifyGBuffer = false
 var measureSortError = false
 var measureShimmer = false
+var measureFlicker = false
 var gridSide = 1                    // show the model as a grid of this many instances a side
 var spin = false                    // keep the instances turning
 var demo: String?                   // a built-in animated model instead of a file
@@ -58,6 +60,8 @@ while let argument = arguments.popFirst() {
         measureSortError = true
     case "--shimmer":
         measureShimmer = true
+    case "--flicker":
+        measureFlicker = true
     case "--grid":
         guard let side = Int(arguments.popFirst() ?? ""), (1...64).contains(side) else { fail("--grid expects a number from 1 to 64") }
         gridSide = side
@@ -267,6 +271,45 @@ if measureShimmer {
         }
         print(String(format: "%@: panning 0.43 art pixels a frame for %d frames, %.2f%% of the drawn pixels changed per frame other than by moving",
                      scene.name, frames, 100 * changed / max(drawn, 1)))
+        exit(0)
+    } catch {
+        fail(error.localizedDescription)
+    }
+}
+
+// MARK: Flicker
+
+// Turns the camera very slowly and counts pixels that change colour and
+// change straight back: A, B, A over three frames. A real change in what a
+// pixel shows goes one way; this is the picture dithering in time.
+if measureFlicker {
+    do {
+        let scene = try loadScene(for: "--flicker")
+        var camera = Camera()
+        let framing = renderer.sceneBounds()
+        camera.frame(center: framing.center, radius: framing.radius)
+        camera.distance *= snapshotZoom
+        let (width, height) = snapshotSize
+        var frames: [[UInt8]] = []
+        var flickers = 0.0, changes = 0.0, pixelFrames = 0.0
+        let count = 60
+        for _ in 0..<count {
+            if scene.isAnimated { scene.pose(in: renderer, time: poseTime) }
+            guard let pixels = renderer.snapshot(camera: camera, width: width, height: height) else { fail("render failed") }
+            frames.append(pixels)
+            if frames.count == 3 {
+                for i in stride(from: 0, to: pixels.count, by: 4) {
+                    func same(_ a: [UInt8], _ b: [UInt8]) -> Bool { a[i] == b[i] && a[i + 1] == b[i + 1] && a[i + 2] == b[i + 2] }
+                    pixelFrames += 1
+                    if !same(frames[1], frames[2]) { changes += 1 }
+                    if same(frames[0], frames[2]) && !same(frames[0], frames[1]) { flickers += 1 }
+                }
+                frames.removeFirst()
+            }
+            camera.yaw += 0.0015
+        }
+        print(String(format: "%@: turning 0.0015 rad a frame for %d frames, %.3f%% of pixels changed per frame and %.3f%% changed and changed straight back",
+                     scene.name, count, 100 * changes / pixelFrames, 100 * flickers / pixelFrames))
         exit(0)
     } catch {
         fail(error.localizedDescription)

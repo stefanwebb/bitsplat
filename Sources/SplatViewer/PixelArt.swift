@@ -48,6 +48,11 @@ struct PixelArtOptions: Equatable {
     var palette = Palette.none
     /// How many colours the palette drawn from the model has.
     var paletteSize = 16
+    /// Hysteresis on the palette: a pixel keeps the palette colour that bit
+    /// of the scene had in the last frame while that colour is still nearly
+    /// as close as the nearest, so pixels on the boundary between two
+    /// colours do not flicker as the picture moves.
+    var hysteresis = false
     /// Ordered dithering, 0 to 1: a colour between two palette entries
     /// becomes a 4 x 4 pattern of both. At 1 every in-between colour is
     /// mixed in proportion; lower values mix only those near the midpoint,
@@ -89,10 +94,11 @@ struct PixelArtOptions: Equatable {
          "S  snap to grid \(snap ? "on" : "off")",
          "O  outlines \(creases ? "and creases" : outlines ? "on" : "off")",
          "C  palette \(palette.rawValue)\(palette == .model ? ", \(paletteSize) colours" : "")",
-         "D  dither \(dither > 0 ? String(format: "%.2f", dither) : "off")"]
+         "D  dither \(dither > 0 ? String(format: "%.2f", dither) : "off")",
+         "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-size N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT]"
+    static let usage = "[--pixel-size N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
@@ -130,6 +136,7 @@ struct PixelArtOptions: Equatable {
                 throw LoadError("--palette-size expects a number from 2 to \(PixelArtOptions.mostColors)")
             }
             paletteSize = size
+        case "--hysteresis": hysteresis = true
         case "--dither":
             guard let amount = Float(value() ?? ""), (0...1).contains(amount) else { throw LoadError("--dither expects an amount from 0 to 1") }
             dither = amount
@@ -151,6 +158,7 @@ struct PixelArtOptions: Equatable {
         case "u": hueShift = hueShift > 0 ? 0 : 20
         case "c": palette = Palette.allCases[(Palette.allCases.firstIndex(of: palette)! + 1) % Palette.allCases.count]
         case "d": dither = dither > 0 ? 0 : 0.5
+        case "y": hysteresis.toggle()
         default: return false
         }
         return true
@@ -174,9 +182,9 @@ struct StyliseUniforms {
     var chromaWeight: Float = 1     // how much colourfulness counts when matching, against lightness
     var lightnessScale: Float = 1   // lightness is put through scale * L + offset before matching
     var lightnessOffset: Float = 0
-    var outlines: UInt32 = 0        // bit 0: draw outlines; bit 1: draw creases
+    var outlines: UInt32 = 0        // bit 0: draw outlines; bit 1: draw creases; bit 2: last frame's palette choices are usable
     var anchor: SIMD2<Int32> = .zero    // the art pixel a fixed point of the scene is pinned to
-    var pad: SIMD2<Int32> = .zero
+    var history: SIMD2<Int32> = .zero   // how far that pixel has moved since last frame
 }
 
 /// Colour in OKLab, where distances match how different colours look.

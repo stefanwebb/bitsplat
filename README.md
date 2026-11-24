@@ -31,6 +31,7 @@ swift run -c release SplatViewer Samples/toadstool.ply --verify-sort   # check t
 swift run -c release SplatViewer Samples/toadstool.ply --benchmark     # GPU frame times at several zoom levels
 swift run -c release SplatViewer Samples/toadstool.ply --sort-error    # how far out of depth order splats are blended
 swift run -c release SplatViewer Samples/toadstool.ply --shimmer --pixel-size 4 --hard-edges   # how much a slow pan makes the picture crawl
+swift run -c release SplatViewer Samples/toadstool.ply --flicker --pixel-size 4 --hard-edges --palette model   # pixels that flip colour and flip back in a slow turn
 swift run -c release SplatViewer Samples/toadstool.ply --snapshot out.png --orbit 6   # turn the camera into the view over 6 frames first
 ```
 
@@ -72,6 +73,7 @@ A second set of options turns the render into pixel art. Each is separate, so th
 | `--outlines`, `--creases` | `O` | off | Outlines one art pixel wide, found from each art pixel's depth and normal: along silhouettes and wherever a nearer surface stands in front of a farther one, drawn on the nearer surface in a much darker shade of its own colour. `--creases` also marks where a surface turns sharply, in a slightly darker shade; that suits smooth forms and is busy on grass. |
 | `--palette NAME` | `C` | none | Palette: every pixel becomes the nearest colour (in OKLab) of a small palette. `model` fits one to the model's own colours (`--palette-size N`, default 16, including the background); `pico8`, `sweetie16` and `gameboy` are fixed. A palette that is a single ramp, like `gameboy`, is matched by lightness alone. |
 | `--dither A` | `D` | 0.5 | Ordered dithering, 0 to 1: a colour between its two nearest palette entries becomes a 4 x 4 pattern of both. Lower values mix only colours near the midpoint; 0 turns it off. |
+| `--hysteresis` | `Y` | off | Palette hysteresis: a pixel keeps the palette colour that bit of the scene had last frame while it is still nearly as close as the nearest, so pixels on the boundary between two colours do not flip back and forth as the picture moves. It follows the scene across pans when `--snap` is on. |
 
 ## Scenes and instances
 

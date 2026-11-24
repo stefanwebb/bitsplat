@@ -1119,15 +1119,18 @@ struct Stylise {
     float chromaWeight;  // how much colourfulness counts when matching, against lightness
     float lightnessScale;    // lightness is put through scale * L + offset before matching
     float lightnessOffset;
-    uint outlines;       // bit 0: draw outlines; bit 1: draw creases
+    uint outlines;       // bit 0: draw outlines; bit 1: draw creases; bit 2: last frame's palette choices are usable
     int2 anchor;         // the art pixel a fixed point of the scene is pinned to; patterns are laid out from it
-    int2 pad;
+    int2 history;        // how far that pixel has moved since last frame
 };
 
 // A neighbour is behind a pixel if it is this much farther, as a share of the
 // pixel's depth, and a crease is where normals differ by more than this.
 #define OUTLINE_DEPTH_STEP 0.04
 #define OUTLINE_CREASE_COSINE 0.55
+// Last frame's palette entry is kept while its (squared) distance is within
+// this factor of the nearest entry's.
+#define HYSTERESIS 1.7
 
 // The 4 x 4 ordered-dither pattern: every level from 0 to 15 once, arranged
 // so that neighbours differ as much as possible.
@@ -1145,6 +1148,8 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
                        texture2d<float, access::write> styled [[texture(1)]],
                        texture2d<float, access::read> depths [[texture(2)]],
                        texture2d<float, access::read> normals [[texture(3)]],
+                       texture2d<uint, access::read> chosenBefore [[texture(4)]],
+                       texture2d<uint, access::write> chosen [[texture(5)]],
                        const device PaletteEntry *palette [[buffer(0)]],
                        constant Stylise &s [[buffer(1)]]) {
     if (pixel.x >= s.size.x || pixel.y >= s.size.y) return;
@@ -1192,6 +1197,25 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
                 next = distance; second = i;
             }
         }
+        // Hysteresis: a pixel whose colour lies near the boundary between
+        // two entries would flip between them from frame to frame as the
+        // picture shifts by a hair. If the entry this bit of the scene had
+        // last frame is still nearly as close as the nearest, it keeps it.
+        if (s.outlines & 4u) {
+            int2 from = int2(pixel) - s.history;
+            if (all(from >= 0) && all(from < int2(s.size))) {
+                uint before = chosenBefore.read(uint2(from)).r;
+                if (before < s.paletteCount && before != best) {
+                    float3 d = lab - palette[before].lab.xyz;
+                    float distance = dot(d * d, weight);
+                    if (distance <= nearest * HYSTERESIS + 2e-5) {
+                        second = best; next = nearest;
+                        best = before; nearest = distance;
+                    }
+                }
+            }
+        }
+        chosen.write(uint4(best), pixel);
         // Dither between the two nearest entries. How far the pixel lies
         // from the nearest towards the second, 0 to a half, is how often the
         // second should show; the pattern decides which pixels those are.

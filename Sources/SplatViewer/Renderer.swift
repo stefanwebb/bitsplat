@@ -228,12 +228,16 @@ final class Renderer {
         let color: MTLTexture                   // the scene on the art grid
         let styled: MTLTexture                  // after the pass that works on finished art pixels
         let surface: GBuffer                    // depth and normal on the art grid, for outlines
+        let chosen: [MTLTexture]                // each pixel's palette entry, this frame and last, taking turns
     }
 
     // The palette in use, rebuilt when the choice or the scene's colours change.
     private let styliseKernel: MTLComputePipelineState
     private var paletteBuffer: MTLBuffer?
     private var paletteCount = 0
+    // Which of the two palette-choice textures last frame wrote, where the
+    // scene's anchor was then, and which palette it was for.
+    private var paletteHistory: (turn: Int, anchor: SIMD2<Int32>, palette: PixelArtOptions.Palette, size: Int, colors: Int)?
     private var paletteMatch: (chromaWeight: Float, lightnessScale: Float, lightnessOffset: Float) = (1, 1, 0)
     private var paletteFor: (palette: PixelArtOptions.Palette, size: Int, colors: Int)?
     private var sceneColors: [SIMD3<Float>] = []        // a sample of the models' own colours
@@ -418,8 +422,10 @@ final class Renderer {
             return device.makeTexture(descriptor: descriptor)
         }
         guard let color = texture(.rgba16Float), let styled = texture(Renderer.colorFormat),
-              let surface = Renderer.makeGBuffer(device: device, width: width, height: height) else { return nil }
-        art = ArtTargets(color: color, styled: styled, surface: surface)
+              let surface = Renderer.makeGBuffer(device: device, width: width, height: height),
+              let first = texture(.r8Uint), let second = texture(.r8Uint) else { return nil }
+        art = ArtTargets(color: color, styled: styled, surface: surface, chosen: [first, second])
+        paletteHistory = nil
         return art
     }
 
@@ -854,6 +860,18 @@ final class Renderer {
                                           lightnessOffset: paletteMatch.lightnessOffset,
                                           outlines: (pixel.outlines ? 1 : 0) | (pixel.creases ? 2 : 0),
                                           anchor: anchor)
+            // Last frame's palette choices can be used if there was a last
+            // frame on this grid with this palette.
+            var turn = 0
+            if let history = paletteHistory, pixel.hysteresis,
+               (history.palette, history.size, history.colors) == (pixel.palette, pixel.paletteSize, sceneColorsVersion) {
+                stylise.outlines |= 4
+                stylise.history = anchor &- history.anchor
+                turn = 1 - history.turn
+            }
+            encoder.setTexture(art.chosen[1 - turn], index: 4)
+            encoder.setTexture(art.chosen[turn], index: 5)
+            paletteHistory = (turn, anchor, pixel.palette, pixel.paletteSize, sceneColorsVersion)
             encoder.setComputePipelineState(styliseKernel)
             encoder.setTexture(art.color, index: 0)
             encoder.setTexture(art.styled, index: 1)
