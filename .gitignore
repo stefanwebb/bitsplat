@@ -2,3 +2,4 @@
 .swiftpm/
 .DS_Store
 *.png
+Samples/stress/

@@ -2,21 +2,44 @@ import AppKit
 import MetalKit
 import UniformTypeIdentifiers
 
-/// The Metal view: owns the camera, handles input, and redraws on demand.
+/// The Metal view: owns the camera, handles input, and redraws every display refresh.
 final class ViewerView: MTKView, MTKViewDelegate {
     private let renderer: Renderer
     private var camera = Camera()
     private var bounds3D: (center: SIMD3<Float>, radius: Float) = (.zero, 1)
+
+    // Frame rate and splat count readout; the rate is refreshed twice a second.
+    private let statsLabel = OverlayLabel(labelWithString: "")
+    private var fps: Double?
+    private var splatCount = 0
+    private var fpsFrames = 0
+    private var fpsStart = CACurrentMediaTime()
 
     init(renderer: Renderer) {
         self.renderer = renderer
         super.init(frame: NSRect(x: 0, y: 0, width: 960, height: 720), device: renderer.device)
         colorPixelFormat = Renderer.colorFormat
         clearColor = Renderer.background
-        isPaused = true                    // draw only when something changes
-        enableSetNeedsDisplay = true
+        preferredFramesPerSecond = NSScreen.main?.maximumFramesPerSecond ?? 60
         delegate = self
+
+        statsLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        statsLabel.textColor = .white
+        statsLabel.drawsBackground = true
+        statsLabel.backgroundColor = NSColor.black.withAlphaComponent(0.45)
+        statsLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(statsLabel)
+        NSLayoutConstraint.activate([
+            statsLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            statsLabel.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+        ])
+        updateStats()
         registerForDraggedTypes([.fileURL])
+    }
+
+    private func updateStats() {
+        let rate = fps.map { String(format: "%.0f fps", $0) } ?? "– fps"
+        statsLabel.stringValue = "\(rate)\n\(splatCount.formatted()) splats"
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -29,12 +52,13 @@ final class ViewerView: MTKView, MTKViewDelegate {
             let cloud = try loadSplatCloud(url: url)
             try renderer.setCloud(cloud)
             bounds3D = cloud.bounds
+            splatCount = cloud.count
+            updateStats()
             camera = Camera()
             camera.frame(center: bounds3D.center, radius: bounds3D.radius)
             window?.title = "\(url.lastPathComponent) — \(cloud.count.formatted()) splats"
             print(String(format: "Loaded %@: %d splats in %.2fs",
                          url.lastPathComponent, cloud.count, Date().timeIntervalSince(start)))
-            needsDisplay = true
         } catch {
             let alert = NSAlert()
             alert.messageText = "Could not open \(url.lastPathComponent)"
@@ -52,7 +76,7 @@ final class ViewerView: MTKView, MTKViewDelegate {
 
     // MARK: Drawing
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { needsDisplay = true }
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
         guard let pass = currentRenderPassDescriptor, let drawable = currentDrawable else { return }
@@ -60,6 +84,15 @@ final class ViewerView: MTKView, MTKViewDelegate {
         guard let commands = renderer.draw(camera: camera, pass: pass, size: size) else { return }
         commands.present(drawable)
         commands.commit()
+
+        fpsFrames += 1
+        let now = CACurrentMediaTime()
+        if now - fpsStart >= 0.5 {
+            fps = Double(fpsFrames) / (now - fpsStart)
+            updateStats()
+            fpsFrames = 0
+            fpsStart = now
+        }
     }
 
     // MARK: Input
@@ -71,7 +104,6 @@ final class ViewerView: MTKView, MTKViewDelegate {
             pan(event)
         } else {
             camera.orbit(dx: Float(event.deltaX), dy: Float(event.deltaY))
-            needsDisplay = true
         }
     }
 
@@ -79,18 +111,15 @@ final class ViewerView: MTKView, MTKViewDelegate {
 
     private func pan(_ event: NSEvent) {
         camera.pan(dx: Float(event.deltaX), dy: -Float(event.deltaY), viewHeight: Float(bounds.height))
-        needsDisplay = true
     }
 
     override func scrollWheel(with event: NSEvent) {
         let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY * 0.005 : event.scrollingDeltaY * 0.05
         camera.zoom(factor: Float(exp(-delta)))
-        needsDisplay = true
     }
 
     override func magnify(with event: NSEvent) {
         camera.zoom(factor: Float(1 - event.magnification))
-        needsDisplay = true
     }
 
     override func keyDown(with event: NSEvent) {
@@ -107,7 +136,6 @@ final class ViewerView: MTKView, MTKViewDelegate {
             super.keyDown(with: event)
             return
         }
-        needsDisplay = true
     }
 
     // MARK: Drag and drop
@@ -126,4 +154,9 @@ final class ViewerView: MTKView, MTKViewDelegate {
         open(url)
         return true
     }
+}
+
+/// A label that lets mouse events through to the view underneath.
+private final class OverlayLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

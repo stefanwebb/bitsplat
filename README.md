@@ -21,6 +21,8 @@ With no argument the app opens a file picker. You can also drop a file on the wi
 | `R` | Reset the view |
 | `F` | Flip the model (for files that load upside down) |
 
+The frame rate and the number of splats in the model are shown in the top-left corner. The view redraws every display refresh, so the figure tops out at the display's refresh rate.
+
 Render a PNG without opening a window:
 
 ```sh
