@@ -433,7 +433,7 @@ enum LowPoly {
     /// with one of a few wind bones, chosen by where it stands, and each
     /// clump of leaves rocks on a bone of its own.
     static func meadow() -> DemoModel {
-        let half: Float = 2.9, clumps = 5, gusts = 8          // the field is a square, 2 x half on a side
+        let half: Float = 5.5, clumps = 5, gusts = 8          // the field is a square, 2 x half on a side
         let leafBone = 1, windBone = 1 + clumps           // bone 0 is the ground and everything stiff
         let wind = simd_normalize(SIMD3<Float>(1, 0, 0.35)), acrossWind = simd_cross(y, wind)
         let treeAt = SIMD2<Float>(-0.8, -0.5)
@@ -458,7 +458,7 @@ enum LowPoly {
         // The field: a jittered grid of flat triangles, its outer corners
         // drawn in onto the square's edge. Colour drifts between lush and dry patches.
         let lush = SIMD3<Float>(0.36, 0.62, 0.26), dry = SIMD3<Float>(0.58, 0.68, 0.30)
-        let cell: Float = 0.36, span = Int((half / cell).rounded(.up)) + 1
+        let cell: Float = 0.5, span = Int((half / cell).rounded(.up)) + 1
         var corners: [SIMD2<Float>] = []
         for j in -span...span {
             for i in -span...span {
@@ -542,7 +542,7 @@ enum LowPoly {
         }
 
         // Tufts of grass: a few flat blades each, fanned out, in two pieces so they can bend.
-        for _ in 0..<560 {
+        for _ in 0..<1500 {
             let at = scatter()
             if simd_distance(at, treeAt) < 0.35 { continue }
             let root = onGround(at) - y * 0.02
@@ -562,7 +562,7 @@ enum LowPoly {
 
         // Flowers: a stem and a head.
         let petals = [SIMD3<Float>(0.98, 0.96, 0.90), SIMD3(0.98, 0.82, 0.25), SIMD3(0.93, 0.42, 0.55), SIMD3(0.80, 0.25, 0.22), SIMD3(0.62, 0.50, 0.92)]
-        for index in 0..<18 {
+        for index in 0..<6 {
             let at = scatter()
             if simd_distance(at, treeAt) < 0.5 { continue }
             let root = onGround(at) - y * 0.02, tall = 0.36 + 0.1 * dice.roll()
@@ -573,7 +573,7 @@ enum LowPoly {
                          detail: 0, jitter: 0.1, variation: 0.08, dice: &dice, skin: skin)
         }
 
-        let model = BoundModel(mesh: mesh, spacing: 0.03, reach: 1.05)
+        let model = BoundModel(mesh: mesh, spacing: 0.04, reach: 1.05)
         return DemoModel(name: "meadow", model: model, isAnimated: true) { time in
             var bones = [simd_float4x4](repeating: matrix_identity_float4x4, count: windBone + gusts)
             guard let time else { return bones }
