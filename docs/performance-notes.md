@@ -70,6 +70,14 @@ With a fixed margin of one block it made the galaxy's moving frames 20% faster (
 
 A side effect worth keeping: making each rasteriser thread group one 16x16 block, which this needed, sped the rasteriser up by about 10% on its own.
 
+### Skipping a splitting round
+
+Tile lists are built in four rounds, each dividing regions 4 x 4, which reaches 256 tiles a side. Three rounds reach 64, enough whenever the chosen tile is at least four times the smallest allowed. Since the GPU chooses the tile size inside the same pass, the CPU picked the round count from the size wanted on the previous frame and capped the grid to match.
+
+It worked (every tile list still checked out), but it never applied in any benchmark case: across the galaxy and graveyard at 3024x1890, 1920x1440 and 960x720, the chosen tile was always between one and three times the smallest, because the smallest is already sized to give about 250 tiles a side. It would only help extreme close-ups of very large splats. The frame-to-frame feedback it needs was not worth carrying for that, so it was not kept.
+
+The top two rounds are still the least productive: they copy nearly every entry while multiplying few. Replacing them needs a different idea, not fewer of the same.
+
 ## Smaller findings
 
 - Laying the radix sort's count table out group by group, not digit by digit, saved 0.6 to 1.4 ms per moving frame.
