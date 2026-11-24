@@ -927,17 +927,25 @@ final class Renderer {
         // there; `certain` and `possible` bracket that for rounding.
         let exact = grid.exact != 0
         guard options.exactTileTest || !exact else { return fail("the ellipse test ran although it is switched off") }
-        func nearestR2(_ p: ProjectedSplat, tileX: Int, tileY: Int) -> Float {
+        /// The smallest r² of a footprint over a tile's pixel centres, as the
+        /// GPU works it out, and the allowance the GPU makes for rounding.
+        func nearestR2(_ p: ProjectedSplat, tileX: Int, tileY: Int) -> (r2: Float, allowance: Float) {
             let x0 = Float(tileX * tile), y0 = Float(tileY * tile)
             let x1 = min(Float((tileX + 1) * tile), size.x) - 1, y1 = min(Float((tileY + 1) * tile), size.y) - 1
             let lo = SIMD2(x0 + 0.5 - half.x, half.y - y1 - 0.5) - p.centre
             let hi = SIMD2(x1 + 0.5 - half.x, half.y - y0 - 0.5) - p.centre
-            func r2(_ d: SIMD2<Float>) -> Float { p.conic.0 * d.x * d.x + 2 * p.conic.1 * d.x * d.y + p.conic.2 * d.y * d.y }
+            func r2(_ d: SIMD2<Float>) -> (r2: Float, allowance: Float) {
+                (p.conic.0 * d.x * d.x + 2 * p.conic.1 * d.x * d.y + p.conic.2 * d.y * d.y,
+                 1e-5 * (p.conic.0 * d.x * d.x + 2 * abs(p.conic.1 * d.x * d.y) + p.conic.2 * d.y * d.y))
+            }
             let nearest = simd_clamp(SIMD2<Float>.zero, lo, hi)
-            if nearest == .zero { return 0 }
-            var best = Float.greatestFiniteMagnitude
+            if nearest == .zero { return (0, 0) }
+            var best = (r2: Float.greatestFiniteMagnitude, allowance: Float(0))
             if nearest.x != 0 { best = r2(SIMD2(nearest.x, min(max(-p.conic.1 * nearest.x / p.conic.2, lo.y), hi.y))) }
-            if nearest.y != 0 { best = min(best, r2(SIMD2(min(max(-p.conic.1 * nearest.y / p.conic.0, lo.x), hi.x), nearest.y))) }
+            if nearest.y != 0 {
+                let other = r2(SIMD2(min(max(-p.conic.1 * nearest.y / p.conic.0, lo.x), hi.x), nearest.y))
+                if other.r2 - other.allowance < best.r2 - best.allowance { best = other }
+            }
             return best
         }
         var expectedLength = [UInt32](repeating: 0, count: side * side)
@@ -957,15 +965,18 @@ final class Renderer {
                     expectedLength[y * side + x] += 1
                     if exact {
                         let nearest = nearestR2(p, tileX: x, tileY: y)
-                        if nearest < p.cut * 0.9975 {
+                        // Certainly listed, possibly listed (the GPU gives
+                        // itself the allowance), or certainly clear.
+                        let lowest = nearest.r2 - 1.5 * nearest.allowance
+                        if nearest.r2 < p.cut * 0.9975 {
                             certain[slot] += 1
                             mustList.insert(UInt64(slot) << 16 | UInt64(y * side + x))
                         }
-                        if nearest < p.cut * 1.0025 { possible[slot] += 1 }
+                        if lowest < p.cut * 1.0025 { possible[slot] += 1 }
                         // Where the formula says the splat stays clear of a
                         // tile, check that against the rasteriser's own
                         // arithmetic at every pixel of the tile.
-                        if nearest >= p.cut * 1.0025 {
+                        if lowest >= p.cut * 1.0025 {
                             for py in (y * tile)..<min((y + 1) * tile, height) {
                                 for px in (x * tile)..<min((x + 1) * tile, width) {
                                     let d = SIMD2(Float(px) + 0.5 - half.x, half.y - Float(py) - 0.5) - p.centre
