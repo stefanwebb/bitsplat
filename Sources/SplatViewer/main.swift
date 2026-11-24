@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 // Usage:
 //   SplatViewer [model.ply|.splat|.spz]
 //   SplatViewer model.ply --snapshot out.png [--size 960x720]   (headless render)
+//   SplatViewer model.ply --verify-sort                         (check and time the GPU depth sort)
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("error: \(message)\n".utf8))
@@ -14,6 +15,7 @@ func fail(_ message: String) -> Never {
 var modelPath: String?
 var snapshotPath: String?
 var snapshotSize = (width: 960, height: 720)
+var verifySort = false
 var arguments = CommandLine.arguments.dropFirst()
 while let argument = arguments.popFirst() {
     switch argument {
@@ -24,8 +26,10 @@ while let argument = arguments.popFirst() {
         let parts = (arguments.popFirst() ?? "").split(separator: "x").compactMap { Int($0) }
         guard parts.count == 2, parts.allSatisfy({ (1...16384).contains($0) }) else { fail("--size expects WIDTHxHEIGHT") }
         snapshotSize = (parts[0], parts[1])
+    case "--verify-sort":
+        verifySort = true
     case "-h", "--help":
-        print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH]]")
+        print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH]] [--verify-sort]")
         exit(0)
     default:
         modelPath = argument
@@ -35,6 +39,34 @@ while let argument = arguments.popFirst() {
 guard let device = MTLCreateSystemDefaultDevice() else { fail("Metal is not available on this Mac") }
 let renderer: Renderer
 do { renderer = try Renderer(device: device) } catch { fail("\(error.localizedDescription)") }
+
+// MARK: Sort check
+
+if verifySort {
+    guard let modelPath else { fail("--verify-sort needs a model file") }
+    do {
+        let cloud = try loadSplatCloud(url: URL(fileURLWithPath: modelPath))
+        try renderer.setCloud(cloud)
+        var camera = Camera()
+        camera.frame(center: cloud.bounds.center, radius: cloud.bounds.radius)
+        var slowest = 0.0, fastest = Double.infinity
+        for step in 0..<8 {                 // a few viewpoints around the model
+            camera.yaw = Float(step) * 0.8
+            camera.pitch = Float(step % 3 - 1) * 0.6
+            guard let result = renderer.verifySort(camera: camera) else { fail("the sort did not run") }
+            guard result.sorted else { fail("splats are not in depth order (viewpoint \(step))") }
+            if step > 0 {                   // the first run includes one-off setup
+                slowest = max(slowest, result.gpuSeconds)
+                fastest = min(fastest, result.gpuSeconds)
+            }
+        }
+        print(String(format: "%@: %d splats sorted correctly, GPU time %.2f-%.2f ms",
+                     (modelPath as NSString).lastPathComponent, cloud.count, fastest * 1000, slowest * 1000))
+        exit(0)
+    } catch {
+        fail(error.localizedDescription)
+    }
+}
 
 // MARK: Headless snapshot
 

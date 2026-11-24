@@ -25,6 +25,7 @@ Render a PNG without opening a window:
 
 ```sh
 swift run -c release SplatViewer Samples/toadstool.spz --snapshot out.png --size 960x720
+swift run -c release SplatViewer Samples/toadstool.ply --verify-sort   # check and time the GPU depth sort
 ```
 
 ## Formats
@@ -58,6 +59,6 @@ swift run -c release SplatViewer Models/pixel-dino-splats/trex-moss.ply
 ## How it works
 
 - `Loaders/` decode each format into `SplatCloud`, which stores a position, a 3D covariance and a colour per splat (`SplatCloud.swift`). Models are converted to +y up on load.
-- `Renderer.swift` uploads the splats once. When the camera moves it sorts splat indices back to front on the CPU (a counting sort on view depth) and draws a 4-vertex triangle strip instanced once per splat.
+- `Renderer.swift` uploads the splats once. When the camera moves it sorts splat indices back to front on the GPU (a radix sort on 24-bit view depth, one GPU thread per splat, run as compute passes ahead of the draw) and draws a 4-vertex triangle strip instanced once per splat.
 - `Shaders.metal` projects each 3D covariance to a screen-space ellipse in the vertex shader and evaluates the Gaussian falloff in the fragment shader, blended with premultiplied alpha. The shader is compiled at build time into `default.metallib`.
 - `ViewerView.swift` is the `MTKView` with the orbit camera and input; it redraws only when something changes.
