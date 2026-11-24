@@ -25,7 +25,7 @@ struct Uniforms {
     var blocks: SIMD2<UInt32> = .zero
     var previousViewport: SIMD2<Float> = .zero
     var previousFocal: Float = 0
-    var pad: Float = 0
+    var reach: Float = 0
     var reproject: simd_float4x4 = matrix_identity_float4x4
     var shift: SIMD2<Float> = .zero
     var rampCount: UInt32 = 1
@@ -119,7 +119,8 @@ final class Renderer {
         static let hardEdges = RasterFeatures(rawValue: 1 << 3)     // HARD_EDGES
         static let ownerTakesAll = RasterFeatures(rawValue: 1 << 4) // OWNER_TAKES_ALL
         static let squareSplats = RasterFeatures(rawValue: 1 << 5)  // SQUARE_SPLATS
-        static let count = 6
+        static let depthTest = RasterFeatures(rawValue: 1 << 6)     // DEPTH_TEST
+        static let count = 7
     }
 
     private var depthPasses: Int { options.depthBits / 8 }      // the sort takes 8 bits a pass
@@ -809,6 +810,9 @@ final class Renderer {
                         depthFar: nearest + depthRange,
                         instanceCount: UInt32(instances.count),
                         keyMax: UInt32((1 << options.depthBits) - 1),
+                        // Plus two steps of the sort key, within which the order of centres is not exact.
+                        reach: (instances.map { models[$0.model].margin * $0.transform.linear.largestStretch }.max() ?? 0)
+                            + 2 * depthRange / Float((1 << options.depthBits) - 1),
                         rampCount: UInt32(rampCount),
                         rampSteps: UInt32(options.pixel.rampSteps))
     }
@@ -926,6 +930,7 @@ final class Renderer {
         if recordOcclusion { features.insert(.occlusion) }
         if pixel.hardEdges { features.insert(.hardEdges) }
         if pixel.ownerTakesAll { features.insert(.ownerTakesAll) }
+        if pixel.ownerTakesAll && pixel.depthTest { features.insert(.depthTest) }
         if pixel.squareSplats { features.insert(.squareSplats) }
         guard let rasterKernel = try? rasterKernel(features) else {
             encoder.endEncoding()

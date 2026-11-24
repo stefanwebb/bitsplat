@@ -37,6 +37,8 @@ var demo: String?                   // a built-in animated model instead of a fi
 var poseTime: Float?                // the moment an animated model is posed for; nil is its rest pose
 var orbitFrames = 0                 // frames of camera movement rendered before a snapshot's view is reached
 var orbitStep: Float = 0.02         // radians the camera turns per such frame
+var snapshotYaw: Float?             // the snapshot camera's direction, in place of the default
+var snapshotPitch: Float?
 var renderOptions = RenderOptions()
 var arguments = CommandLine.arguments.dropFirst()
 while let argument = arguments.popFirst() {
@@ -73,6 +75,12 @@ while let argument = arguments.popFirst() {
             fail("--demo expects one of: \(SceneContent.demos.joined(separator: ", "))")
         }
         demo = name
+    case "--yaw":
+        guard let angle = Float(arguments.popFirst() ?? "") else { fail("--yaw expects radians") }
+        snapshotYaw = angle
+    case "--pitch":
+        guard let angle = Float(arguments.popFirst() ?? "") else { fail("--pitch expects radians") }
+        snapshotPitch = angle
     case "--orbit":
         guard let frames = Int(arguments.popFirst() ?? ""), (0...1000).contains(frames) else { fail("--orbit expects a number of frames") }
         orbitFrames = frames
@@ -83,7 +91,7 @@ while let argument = arguments.popFirst() {
         guard let time = Float(arguments.popFirst() ?? "") else { fail("--time expects a number of seconds") }
         poseTime = time
     case "-h", "--help":
-        print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z]] [--verify-sort] [--benchmark]")
+        print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS]] [--verify-sort] [--benchmark]")
         print("scene: [--demo \(SceneContent.demos.joined(separator: "|")) [--time SECONDS]] [--grid N] [--spin]")
         print("snapshot: [--orbit FRAMES [--orbit-step RADIANS]]   (turn the camera into the view first)")
         print("render options: \(RenderOptions.usage)")
@@ -367,6 +375,8 @@ if let snapshotPath {
         var camera = Camera()
         camera.frame(center: renderer.sceneBounds().center, radius: renderer.sceneBounds().radius)
         camera.distance *= snapshotZoom
+        if let snapshotYaw { camera.yaw = snapshotYaw }
+        if let snapshotPitch { camera.pitch = snapshotPitch }
         let (width, height) = snapshotSize
         // Arrive at the view by turning the camera, as it would in use, so
         // that anything carried over from frame to frame is exercised.

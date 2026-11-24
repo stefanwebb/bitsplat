@@ -84,7 +84,7 @@ struct Uniforms {
     uint2 blocks;         // occlusion blocks across and down
     float2 previousViewport;  // the frame the occlusion buffer was filled from: its size,
     float previousFocal;      // its focal length,
-    float pad;
+    float reach;              // (how far any splat's surface can lie from its centre, in depth)
     float4x4 reproject;       // and the matrix from this frame's view space to its view space
     float2 shift;             // pixels by which every projected point is moved: see the art grid
     uint rampCount;           // colour ramps, and
@@ -138,6 +138,7 @@ constant bool WRITE_OCCLUSION [[function_constant(2)]];   // record how deep eac
 constant bool HARD_EDGES [[function_constant(3)]];    // draw splats as flat discs with a crisp rim
 constant bool OWNER_TAKES_ALL [[function_constant(4)]];   // the nearest splat that is at least half there owns the pixel
 constant bool SQUARE_SPLATS [[function_constant(5)]];     // splats are rectangles along their own axes, not ellipses
+constant bool DEPTH_TEST [[function_constant(6)]];        // a pixel's owner is the splat whose surface is nearest along the pixel's own ray
 
 // A hard-edged splat is fully there out to r^2 = HARD_EDGE, where a Gaussian
 // would have faded to a sixth, and gone within a narrow band either side.
@@ -994,6 +995,9 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
     float4 heldR = float4(0), heldG = float4(0), heldB = float4(0), heldA = float4(0);
     uint4 heldSlot = uint4(0);
 
+    // With the depth test: the nearest surface found so far at this pixel.
+    Fragment nearest = { float4(0), INFINITY, 0u };
+
     for (uint i = range.x; i < range.y; i++) {
         uint slot = entrySlots[i];
         Projected p = projected[slot];
@@ -1022,6 +1026,25 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
             // splat, and the walk ends there.
             if (float(p.color.a) < 0.5 || r2 > HARD_EDGE) continue;
             f.color.a = 1.0;
+            if (DEPTH_TEST) {
+                // The list is in order of the splats' centres, but where
+                // discs overlap, which is in front at this pixel depends on
+                // where each one's surface meets this pixel's ray: a tilted
+                // disc can be nearer here than one whose centre is nearer.
+                // Going by centres, the winner among overlapping discs
+                // changes as the camera turns, and a surface built of
+                // overlapping discs of different colours changes its
+                // pattern. Going by the ray, discs divide along the lines
+                // where they cross, which are fixed in the scene.
+                float3 plane = float3(surfaces[slot].plane);
+                float centreDepth = 1.0 / max(dot(plane, float3(p.centre, 1)), 1e-12);
+                // No later splat can be nearer once centres are farther than
+                // the nearest surface by more than a surface strays from its centre.
+                if (centreDepth - u.reach > nearest.depth) break;
+                float depth = clamp(1.0 / max(dot(plane, float3(point, 1)), 1e-12), centreDepth - u.reach, centreDepth + u.reach);
+                if (depth < nearest.depth) { nearest = f; nearest.depth = depth; }
+                continue;
+            }
             blendOver(blend, f);
             break;
         }
@@ -1046,6 +1069,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         blendOver(blend, f);
         if (blend.remaining < 1.0 / 255.0) break;
     }
+    if (DEPTH_TEST && nearest.depth < INFINITY) blendOver(blend, nearest);
     if (USE_WINDOW) {
         for (uint k = 0; k < 4; k++) {
             if (blend.remaining < 1.0 / 255.0) break;
