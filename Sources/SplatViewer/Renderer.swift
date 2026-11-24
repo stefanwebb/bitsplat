@@ -416,15 +416,24 @@ final class Renderer {
         let runs = (chunks + RadixSorter.superSize - 1) / RadixSorter.superSize
 
         var all: [GPUSplat] = []
-        all.reserveCapacity(clouds.reduce(0) { $0 + $1.count } + bound.reduce(0) { $0 + $1.splats.count })
+        all.reserveCapacity(clouds.reduce(0) { $0 + $1.count * 3 / 2 } + bound.reduce(0) { $0 + $1.splats.count })
         var described: [Model] = []
         for cloud in clouds {
             let framing = cloud.bounds
             let reach = cloud.splats.reduce(Float(1e-6)) { max($0, simd_distance($1.center, framing.center)) }
             let margin = Renderer.reach(covarianceTrace: cloud.splats.reduce(Float(0)) { max($0, $1.covarianceTrace) })
-            described.append(Model(first: all.count, count: cloud.count, center: framing.center, radius: reach,
-                                   margin: margin, levels: [(all.count, cloud.count, 0)], framing: framing))
+            // The model, then coarser versions of it for when it is small on screen.
+            var levels = [(first: all.count, count: cloud.count, spacing: Float(0))]
             all.append(contentsOf: cloud.splats)
+            for level in cloud.coarserLevels() {
+                // A merged splat blurs what was in its cell, so a cell counts
+                // as three times its size: at the default threshold of three
+                // pixels a level is used once its cells are a pixel or less.
+                levels.append((all.count, level.splats.count, level.cell * 3))
+                all.append(contentsOf: level.splats)
+            }
+            described.append(Model(first: levels[0].first, count: all.count - levels[0].first, center: framing.center, radius: reach,
+                                   margin: margin * 2, levels: levels, framing: framing))
         }
         // A bound model reserves room in the splat buffer; the first pose fills it in.
         var posable: [Skinned] = []
@@ -605,11 +614,14 @@ final class Renderer {
                 if depth + radius < uniforms.near { continue }
                 if abs(centre.x) - depth * slope.x > radius * slant.x || abs(centre.y) - depth * slope.y > radius * slant.y { continue }
             }
-            // Level of detail: the coarsest level whose splats, at the
-            // instance's nearest point, are close enough together on screen.
+            // Level of detail: the coarsest level whose splats, towards the
+            // instance's near side, are close enough together on screen.
             var level = model.levels[0]
             if options.levelOfDetail {
-                let pixelsPerUnit = uniforms.focal * stretch / max(depth - radius, uniforms.near)
+                // (Halfway from its centre to its near side: judged by the
+                // very nearest point, a model that fills the view would
+                // never be coarsened.)
+                let pixelsPerUnit = uniforms.focal * stretch / max(depth - 0.5 * radius, uniforms.near)
                 for coarser in model.levels.dropFirst() where coarser.spacing * pixelsPerUnit <= options.lodPixels { level = coarser }
             }
             let normal = modelView.linear.inverse.transpose

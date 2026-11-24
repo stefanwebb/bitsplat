@@ -108,3 +108,127 @@ func loadSplatCloud(url: URL) throws -> SplatCloud {
     guard cloud.count > 0 else { throw LoadError("The file contains no splats.") }
     return cloud
 }
+
+// MARK: Levels of detail
+
+extension GPUSplat {
+    /// The rotation whose columns are the splat's axes.
+    var axes: simd_float3x3 { simd_float3x3(simd_quatf(vector: simd_normalize(SIMD4<Float>(rotation)))) }
+
+    var extents: SIMD3<Float> { SIMD3(Float(scale.x), Float(scale.y), Float(scale.z)) }
+
+    /// Roughly the area the splat presents: its two largest extents multiplied.
+    var area: Float {
+        let e = extents
+        return e.x * e.y * e.z / max(min(e.x, e.y, e.z), 1e-20) + 1e-20
+    }
+}
+
+extension simd_float3x3 {
+    /// The eigenvectors (as the columns of a rotation) and eigenvalues of a
+    /// symmetric matrix, by Jacobi rotations.
+    var symmetricEigen: (vectors: simd_float3x3, values: SIMD3<Float>) {
+        var a = self, v = matrix_identity_float3x3
+        for _ in 0..<8 {
+            for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+                let apq = a[q][p]
+                guard abs(apq) > 1e-30 else { continue }
+                let theta = (a[q][q] - a[p][p]) / (2 * apq)
+                let t = (theta >= 0 ? 1 : -1) / (abs(theta) + (theta * theta + 1).squareRoot())
+                let c = 1 / (t * t + 1).squareRoot(), s = t * c
+                var rotation = matrix_identity_float3x3
+                rotation[p][p] = c; rotation[q][q] = c; rotation[q][p] = s; rotation[p][q] = -s
+                a = rotation.transpose * a * rotation
+                v = v * rotation
+            }
+        }
+        // Make it a proper rotation, so that it can be stored as a quaternion.
+        if simd_determinant(v) < 0 { v.columns.2 = -v.columns.2 }
+        return (v, SIMD3(a[0][0], a[1][1], a[2][2]))
+    }
+}
+
+extension SplatCloud {
+    /// Coarser versions of the model, for drawing it small: each is the
+    /// model with the splats in every cell of a grid merged into one, the
+    /// grid twice as coarse each time. Returned with the cell size each was
+    /// built with, finest first; the model itself is not included.
+    func coarserLevels(most: Int = 7) -> [(splats: [GPUSplat], cell: Float)] {
+        guard count > 4096 else { return [] }
+        // Start from cells a little larger than the typical splat.
+        let widths = stride(from: 0, to: count, by: max(1, count / 4096)).map { index -> Float in
+            let e = splats[index].extents
+            return max(e.x, e.y, e.z)
+        }.sorted()
+        var cell = max(widths[widths.count / 2] * 1.5, 1e-6)
+        var levels: [(splats: [GPUSplat], cell: Float)] = []
+        var current = splats
+        for _ in 0..<most {
+            let merged = SplatCloud.merge(current, cell: cell)
+            // Not worth keeping unless it is a good deal smaller than the level before.
+            if merged.count * 3 <= current.count * 2 {
+                levels.append((merged, cell))
+                current = merged
+            }
+            if merged.count < 2048 { break }
+            cell *= 2
+        }
+        return levels
+    }
+
+    /// Merges the splats in each cell of a grid into one splat that covers
+    /// what they covered: their centre of mass, the covariance of their
+    /// combined spread (by matching second moments), their mean colour, and
+    /// an opacity that keeps opacity times area the same.
+    private static func merge(_ splats: [GPUSplat], cell: Float) -> [GPUSplat] {
+        struct Sum {
+            var weight: Float = 0
+            var position = SIMD3<Float>.zero
+            var outer = simd_float3x3()        // of position
+            var covariance = simd_float3x3()
+            var color = SIMD4<Float>.zero
+            var coverage: Float = 0             // opacity times area
+            var members = 0
+        }
+        var cells: [SIMD3<Int32>: Sum] = [:]
+        cells.reserveCapacity(splats.count / 2)
+        for splat in splats {
+            let position = splat.center
+            let key = SIMD3<Int32>((position / cell).rounded(.down))
+            let rgba = SIMD4(Float(splat.color & 255), Float((splat.color >> 8) & 255),
+                             Float((splat.color >> 16) & 255), Float(splat.color >> 24)) / 255
+            let weight = rgba.w * splat.area + 1e-20
+            let axes = splat.axes, extents = splat.extents
+            let scaled = axes * simd_float3x3(diagonal: extents)
+            var sum = cells[key] ?? Sum()
+            sum.weight += weight
+            sum.position += weight * position
+            sum.outer += weight * simd_float3x3(columns: (position * position.x, position * position.y, position * position.z))
+            sum.covariance += weight * (scaled * scaled.transpose)
+            sum.color += weight * rgba
+            sum.coverage += rgba.w * splat.area
+            sum.members += 1
+            cells[key] = sum
+        }
+        var merged: [GPUSplat] = []
+        merged.reserveCapacity(cells.count)
+        for sum in cells.values {
+            let mean = sum.position / sum.weight
+            let spread = (1 / sum.weight) * sum.outer
+                - simd_float3x3(columns: (mean * mean.x, mean * mean.y, mean * mean.z))
+            let eigen = ((1 / sum.weight) * sum.covariance + spread).symmetricEigen
+            // Splats spread evenly over a cell have a standard deviation of
+            // about 0.29 cells, which would leave gaps between the merged
+            // splats of neighbouring cells; widen them until they overlap as
+            // the originals did. The opacity below allows for the extra area.
+            let extents = simd_max(eigen.values, SIMD3(repeating: 0)).squareRoot() * 1.6
+            let area = extents.x * extents.y * extents.z / max(extents.min(), 1e-20) + 1e-20
+            let color = sum.color / sum.weight
+            let opacity = min(sum.coverage / area, 1)
+            var cloud = SplatCloud()
+            cloud.append(position: mean, scale: extents, rotation: simd_quatf(eigen.vectors), color: SIMD4(color.x, color.y, color.z, opacity))
+            merged.append(cloud.splats[0])
+        }
+        return merged
+    }
+}
