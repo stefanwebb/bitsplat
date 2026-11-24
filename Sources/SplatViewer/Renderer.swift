@@ -434,7 +434,11 @@ final class Renderer {
 
     /// The art grid's textures at a given size, made afresh when it changes.
     private func artTargets(width: Int, height: Int) -> ArtTargets? {
-        if let art, art.color.width == width, art.color.height == height { return art }
+        // The grid's size changes continuously when pixels are tied to the
+        // model and the camera zooms, so textures that are large enough,
+        // and not wastefully so, are kept; only part of them is then used.
+        if let art, art.color.width >= width, art.color.height >= height,
+           art.color.width * art.color.height <= 4 * width * height { return art }
         func texture(_ format: MTLPixelFormat) -> MTLTexture? {
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
             descriptor.usage = [.shaderWrite, .shaderRead]
@@ -780,16 +784,32 @@ final class Renderer {
         let onArtGrid = pixel.usesArtGrid && gBuffer == nil
         var target = finalTarget
         var focal: Float?
+        var scale: Float = 1
+        var drawWidth = finalTarget.width, drawHeight = finalTarget.height     // the part of the target drawn into
         if onArtGrid {
             // The grid covers the target with a spare art pixel all round,
             // so that sliding it by part of a pixel never runs off the edge.
-            let scale = pixel.pixelSize
-            let width = (finalTarget.width + scale - 1) / scale + 2, height = (finalTarget.height + scale - 1) / scale + 2
-            guard let art = artTargets(width: width, height: height) else { return nil }
+            // Screen pixels per art pixel. Normally that is simply the pixel
+            // size. Tied to the model, it follows the camera instead: the
+            // scene is always the same number of art pixels across, so its
+            // pixels grow and shrink on screen with it, like a sprite's.
+            if pixel.tiedToModel {
+                let bounds = sceneBounds()
+                let depth = max(-(camera.viewMatrix * SIMD4(bounds.center, 1)).z, camera.distance * 0.01)
+                let onScreen = 2 * bounds.radius * Float(finalTarget.height) / (2 * tan(camera.fovY / 2)) / depth
+                // Turned on without a number, it keeps the look of the moment.
+                if options.pixel.pixelsAcross == nil { options.pixel.pixelsAcross = max(onScreen / Float(pixel.pixelSize), 1) }
+                scale = min(max(onScreen / (options.pixel.pixelsAcross ?? onScreen), 1), 64)
+            } else {
+                scale = Float(pixel.pixelSize)
+            }
+            drawWidth = Int((Float(finalTarget.width) / scale).rounded(.up)) + 2
+            drawHeight = Int((Float(finalTarget.height) / scale).rounded(.up)) + 2
+            guard let art = artTargets(width: drawWidth, height: drawHeight) else { return nil }
             target = art.color
-            focal = Float(finalTarget.height) / Float(scale) / (2 * tan(camera.fovY / 2))
+            focal = Float(finalTarget.height) / scale / (2 * tan(camera.fovY / 2))
         }
-        let size = SIMD2(Float(target.width), Float(target.height))
+        let size = SIMD2(Float(drawWidth), Float(drawHeight))
         guard let commands = queue.makeCommandBuffer(),
               let encoder = commands.makeComputeCommandEncoder() else { return nil }
         updateRamps()
@@ -821,8 +841,8 @@ final class Renderer {
 
         // The occlusion buffer, sized for this target. If it is fresh, or the
         // scene has gained or lost instances, there is nothing to test against.
-        let blocks = SIMD2(UInt32((target.width + Renderer.occlusionBlock - 1) / Renderer.occlusionBlock),
-                           UInt32((target.height + Renderer.occlusionBlock - 1) / Renderer.occlusionBlock))
+        let blocks = SIMD2(UInt32((drawWidth + Renderer.occlusionBlock - 1) / Renderer.occlusionBlock),
+                           UInt32((drawHeight + Renderer.occlusionBlock - 1) / Renderer.occlusionBlock))
         if occlusionBuffer == nil || blocks != occlusionBlocks {
             occlusionBuffer = device.makeBuffer(length: Int(blocks.x * blocks.y) * MemoryLayout<UInt32>.stride, options: .storageModeShared)
             occlusionBlocks = blocks
@@ -877,12 +897,12 @@ final class Renderer {
         encoder.setBuffer(occlusionBuffer ?? rangeBuffer, offset: 0, index: 6)
         // One thread group per occlusion block.
         encoder.dispatchThreads(
-            MTLSize(width: target.width, height: target.height, depth: 1),
+            MTLSize(width: drawWidth, height: drawHeight, depth: 1),
             threadsPerThreadgroup: MTLSize(width: Renderer.occlusionBlock, height: Renderer.occlusionBlock, depth: 1))
 
         if onArtGrid, pixel.stylises, let art {
             updatePalette()
-            var stylise = StyliseUniforms(size: SIMD2(UInt32(target.width), UInt32(target.height)),
+            var stylise = StyliseUniforms(size: SIMD2(UInt32(drawWidth), UInt32(drawHeight)),
                                           paletteCount: UInt32(paletteBuffer == nil ? 0 : paletteCount), dither: pixel.dither,
                                           chromaWeight: paletteMatch.chromaWeight, lightnessScale: paletteMatch.lightnessScale,
                                           lightnessOffset: paletteMatch.lightnessOffset,
@@ -909,13 +929,13 @@ final class Renderer {
             encoder.setBytes(&stylise, length: MemoryLayout<StyliseUniforms>.stride, index: 1)
             let width = styliseKernel.threadExecutionWidth
             encoder.dispatchThreads(
-                MTLSize(width: target.width, height: target.height, depth: 1),
+                MTLSize(width: drawWidth, height: drawHeight, depth: 1),
                 threadsPerThreadgroup: MTLSize(width: width, height: styliseKernel.maxTotalThreadsPerThreadgroup / width, depth: 1))
             target = art.styled
         }
         if onArtGrid {
             var present = PresentUniforms(targetSize: SIMD2(Float(finalTarget.width), Float(finalTarget.height)),
-                                          artSize: size, shift: SIMD2(leftover.x, -leftover.y), pixelSize: Float(pixel.pixelSize))
+                                          artSize: size, shift: SIMD2(leftover.x, -leftover.y), pixelSize: scale)
             encoder.setComputePipelineState(presentKernel)
             encoder.setTexture(target, index: 0)
             encoder.setTexture(finalTarget, index: 1)

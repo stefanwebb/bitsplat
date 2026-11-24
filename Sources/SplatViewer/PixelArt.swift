@@ -9,6 +9,13 @@ struct PixelArtOptions: Equatable {
     /// makes pixels visible at all; it also divides the rasteriser's work by
     /// the square of the size.
     var pixelSize = 1
+    /// Tie the pixels to the model instead of the screen: the scene is
+    /// always `pixelsAcross` art pixels across, however near the camera is,
+    /// so zooming in makes its pixels bigger instead of giving it more of
+    /// them, as with a sprite. Turned on without a number, it takes the
+    /// number the scene has at that moment.
+    var tiedToModel = false
+    var pixelsAcross: Float?
     /// Draw each splat as a flat disc with a crisp rim instead of a soft
     /// blob, at full opacity however small it is.
     var hardEdges = false
@@ -94,14 +101,16 @@ struct PixelArtOptions: Equatable {
 
     /// Whether the image goes through the art grid (as opposed to straight
     /// into the target).
-    var usesArtGrid: Bool { pixelSize > 1 || stylises }
+    var usesArtGrid: Bool { pixelSize > 1 || tiedToModel || stylises }
 
     /// Whether the image needs the pass that works on finished art pixels.
     var stylises: Bool { palette != .none || outlines || creases }
 
     var summary: [String] {
         ["0  pixel-art preset",
-         "Z X  pixel size \(pixelSize)",
+         tiedToModel ? "Z X  model \(pixelsAcross.map { String(format: "%.0f", $0) } ?? "–") pixels across"
+                     : "Z X  pixel size \(pixelSize)",
+         "K  pixels tied to \(tiedToModel ? "the model" : "the screen")",
          "E  hard edges \(hardEdges ? "on" : "off")",
          "T  winner takes all \(ownerTakesAll ? "on" : "off")",
          "Q  square splats \(squareSplats ? "on" : "off")",
@@ -114,7 +123,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
@@ -127,6 +136,11 @@ struct PixelArtOptions: Equatable {
         case "--pixel-size":
             guard let size = Int(value() ?? ""), (1...16).contains(size) else { throw LoadError("--pixel-size expects a number from 1 to 16") }
             pixelSize = size
+        case "--pixels-across":
+            guard let across = Float(value() ?? ""), (4...4096).contains(across) else {
+                throw LoadError("--pixels-across expects a number of art pixels from 4 to 4096")
+            }
+            (tiedToModel, pixelsAcross) = (true, across)
         case "--hard-edges": hardEdges = true
         case "--winner-takes-all": ownerTakesAll = true
         case "--square-splats": squareSplats = true
@@ -165,8 +179,10 @@ struct PixelArtOptions: Equatable {
     mutating func handleKey(_ key: String) -> Bool {
         switch key {
         case "0": self = self == PixelArtOptions() ? .preset : PixelArtOptions()
-        case "z": pixelSize = max(1, pixelSize - 1)
-        case "x": pixelSize = min(16, pixelSize + 1)
+        // Tied to the model, the same keys make the model finer or coarser.
+        case "z": if tiedToModel { pixelsAcross = pixelsAcross.map { min($0 * 1.25, 4096) } } else { pixelSize = max(1, pixelSize - 1) }
+        case "x": if tiedToModel { pixelsAcross = pixelsAcross.map { max($0 / 1.25, 4) } } else { pixelSize = min(16, pixelSize + 1) }
+        case "k": (tiedToModel, pixelsAcross) = (!tiedToModel, nil)
         case "e": hardEdges.toggle()
         case "t": ownerTakesAll.toggle()
         case "q": squareSplats.toggle()
