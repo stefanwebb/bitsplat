@@ -8,9 +8,7 @@ let package = Package(
         .executableTarget(
             name: "SplatViewer",
             path: "Sources/SplatViewer",
-            // The shader is compiled at runtime from source, so the project
-            // builds with only the Command Line Tools (no Xcode `metal` tool).
-            resources: [.copy("Shaders.metal")]
+            resources: [.process("Shaders.metal")]
         )
     ]
 )

@@ -34,10 +34,8 @@ final class Renderer {
         guard let queue = device.makeCommandQueue() else { throw LoadError("Could not create a Metal command queue.") }
         self.queue = queue
 
-        guard let url = Bundle.module.url(forResource: "Shaders", withExtension: "metal") else {
-            throw LoadError("Shaders.metal is missing from the resource bundle.")
-        }
-        let library = try device.makeLibrary(source: String(contentsOf: url, encoding: .utf8), options: nil)
+        // Shaders.metal is compiled to default.metallib at build time.
+        let library = try device.makeDefaultLibrary(bundle: Bundle.module)
 
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = library.makeFunction(name: "splatVertex")

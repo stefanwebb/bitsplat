@@ -5,7 +5,7 @@ It loads a `.ply`, `.splat` or `.spz` model and draws it as one instanced quad p
 
 ## Run
 
-Requires macOS 13+ and a Swift toolchain (the Command Line Tools are enough; Xcode is not needed).
+Requires macOS 13+ and Xcode with the Metal toolchain installed (`xcodebuild -downloadComponent MetalToolchain`), which compiles the shader at build time.
 
 ```sh
 swift run -c release SplatViewer Samples/toadstool.ply
@@ -59,5 +59,5 @@ swift run -c release SplatViewer Models/pixel-dino-splats/trex-moss.ply
 
 - `Loaders/` decode each format into `SplatCloud`, which stores a position, a 3D covariance and a colour per splat (`SplatCloud.swift`). Models are converted to +y up on load.
 - `Renderer.swift` uploads the splats once. When the camera moves it sorts splat indices back to front on the CPU (a counting sort on view depth) and draws a 4-vertex triangle strip instanced once per splat.
-- `Shaders.metal` projects each 3D covariance to a screen-space ellipse in the vertex shader and evaluates the Gaussian falloff in the fragment shader, blended with premultiplied alpha. The shader is compiled from source at launch.
+- `Shaders.metal` projects each 3D covariance to a screen-space ellipse in the vertex shader and evaluates the Gaussian falloff in the fragment shader, blended with premultiplied alpha. The shader is compiled at build time into `default.metallib`.
 - `ViewerView.swift` is the `MTKView` with the orbit camera and input; it redraws only when something changes.

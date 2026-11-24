@@ -1,0 +1,24 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:gaussian-splat-pixels}",
+            "name": "Debug SplatViewer",
+            "target": "SplatViewer",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug SplatViewer"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:gaussian-splat-pixels}",
+            "name": "Release SplatViewer",
+            "target": "SplatViewer",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release SplatViewer"
+        }
+    ]
+}
