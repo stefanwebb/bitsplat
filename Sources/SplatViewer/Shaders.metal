@@ -20,13 +20,47 @@ using namespace metal;
 //                   stop once the pixel is opaque; optionally report the
 //                   depth and normal of the surface the pixel shows
 
-// Must match `GPUSplat` in SplatCloud.swift.
+// A splat: an ellipsoid given by its centre, its axes (a rotation) and its
+// extent along each (a standard deviation; zero for a flat splat's normal).
+// 32 bytes. Must match `GPUSplat` in SplatCloud.swift.
 struct Splat {
-    float4 position;   // xyz, w = normal.x
-    float4 covA;       // 3D covariance: xx, xy, xz, w = normal.y
-    float4 covB;       // 3D covariance: yy, yz, zz, w = normal.z
-    float4 color;      // rgb (display space), a = opacity
+    packed_float3 position;
+    uint color;              // rgba, 8 bits each, r lowest; rgb in display space, a = opacity
+    packed_short4 rotation;  // quaternion x, y, z, w, each scaled by 32767
+    packed_half4 scale;      // extent along each axis; w unused
 };
+
+// The rotation matrix of a splat's quaternion: its columns are the axes.
+static inline float3x3 unpackRotation(short4 packed) {
+    float4 q = normalize(float4(packed));
+    float3 twice = 2.0 * q.xyz;
+    float xx = q.x * twice.x, yy = q.y * twice.y, zz = q.z * twice.z;
+    float xy = q.x * twice.y, xz = q.x * twice.z, yz = q.y * twice.z;
+    float wx = q.w * twice.x, wy = q.w * twice.y, wz = q.w * twice.z;
+    return float3x3(float3(1.0 - yy - zz, xy + wz, xz - wy),
+                    float3(xy - wz, 1.0 - xx - zz, yz + wx),
+                    float3(xz + wy, yz - wx, 1.0 - xx - yy));
+}
+
+// The quaternion of a rotation matrix, packed as in Splat.
+static inline short4 packRotation(float3x3 m) {
+    float4 q;
+    float trace = m[0][0] + m[1][1] + m[2][2];
+    if (trace > 0.0) {
+        float s = sqrt(trace + 1.0) * 2.0;
+        q = float4((m[1][2] - m[2][1]) / s, (m[2][0] - m[0][2]) / s, (m[0][1] - m[1][0]) / s, 0.25 * s);
+    } else if (m[0][0] > m[1][1] && m[0][0] > m[2][2]) {
+        float s = sqrt(1.0 + m[0][0] - m[1][1] - m[2][2]) * 2.0;
+        q = float4(0.25 * s, (m[1][0] + m[0][1]) / s, (m[2][0] + m[0][2]) / s, (m[1][2] - m[2][1]) / s);
+    } else if (m[1][1] > m[2][2]) {
+        float s = sqrt(1.0 + m[1][1] - m[0][0] - m[2][2]) * 2.0;
+        q = float4((m[1][0] + m[0][1]) / s, 0.25 * s, (m[2][1] + m[1][2]) / s, (m[2][0] - m[0][2]) / s);
+    } else {
+        float s = sqrt(1.0 + m[2][2] - m[0][0] - m[1][1]) * 2.0;
+        q = float4((m[2][0] + m[0][2]) / s, (m[2][1] + m[1][2]) / s, 0.25 * s, (m[0][1] - m[1][0]) / s);
+    }
+    return short4(round(normalize(q) * 32767.0));
+}
 
 // Must match `Uniforms` in Renderer.swift.
 struct Uniforms {
@@ -222,13 +256,24 @@ kernel void rebuildSplats(uint id [[thread_position_in_grid]],
     float3 origin = skinned[triangle.x].xyz;
     float3 e1 = skinned[triangle.y].xyz - origin, e2 = skinned[triangle.z].xyz - origin;
     float3 normal = normalize(cross(e1, e2));
-    // J C J^T = cuu e1 e1^T + cuv (e1 e2^T + e2 e1^T) + cvv e2 e2^T
-    float3 a = b.cuu * e1 + b.cuv * e2, c = b.cuv * e1 + b.cvv * e2;
+    // In an orthonormal frame of the triangle's plane, with t1 along the
+    // first edge, the edges are the columns of M = [[e1.x, e2.x], [0, e2.y]]
+    // and the covariance is the 2 x 2 matrix M C M^T.
+    float3 t1 = normalize(e1), t2 = cross(normal, t1);
+    float2 m1 = float2(length(e1), 0), m2 = float2(dot(e2, t1), dot(e2, t2));
+    float2 ca = b.cuu * m1 + b.cuv * m2, cb = b.cuv * m1 + b.cvv * m2;
+    float p = ca.x * m1.x + cb.x * m2.x, q = ca.x * m1.y + cb.x * m2.y, r = ca.y * m1.y + cb.y * m2.y;
+    // A splat is stored as axes and extents, so take that matrix apart.
+    float mid = 0.5 * (p + r), spread = length(float2(0.5 * (p - r), q));
+    float2 lambda = float2(mid + spread, max(mid - spread, 0.0));
+    float2 e = float2(q, lambda.x - p);
+    float2 axis = dot(e, e) > 1e-30 ? normalize(e) : (p >= r ? float2(1, 0) : float2(0, 1));
+    float3 a1 = axis.x * t1 + axis.y * t2, a2 = cross(normal, a1);
     Splat s;
-    s.position = float4(origin + b.u * e1 + b.v * e2, normal.x);
-    s.covA = float4(a.x * e1.x + c.x * e2.x, a.x * e1.y + c.x * e2.y, a.x * e1.z + c.x * e2.z, normal.y);
-    s.covB = float4(a.y * e1.y + c.y * e2.y, a.y * e1.z + c.y * e2.z, a.z * e1.z + c.z * e2.z, normal.z);
-    s.color = float4(b.color & 255u, (b.color >> 8) & 255u, (b.color >> 16) & 255u, b.color >> 24) / 255.0;
+    s.position = origin + b.u * e1 + b.v * e2;
+    s.color = b.color;
+    s.rotation = packRotation(float3x3(a1, a2, normal));     // the third axis, of no extent, is the normal
+    s.scale = half4(float4(min(sqrt(lambda), 65000.0), 0, 0));
     splats[id] = s;
 }
 
@@ -241,11 +286,18 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
                                 const device uint *occlusion,
                                 thread Projected &out, thread ushort4 &box, thread Surface &surface,
                                 thread float &viewDepth) {
-    float3 v = (instance.modelView * float4(s.position.xyz, 1)).xyz;
+    float3 position = float3(s.position);
+    float3 v = (instance.modelView * float4(position, 1)).xyz;
     float depth = -v.z;
     if (depth < u.near) return false;
+    // The splat's axes (the columns of R) and its extent along each. Its
+    // normal is the axis of least extent.
+    float3x3 R = unpackRotation(s.rotation);
+    float3 extent = float3(half4(s.scale).xyz);
+    float3 thinnest = extent.x <= extent.y ? (extent.x <= extent.z ? R[0] : R[2])
+                                           : (extent.y <= extent.z ? R[1] : R[2]);
     float3x3 N = float3x3(instance.normal0.xyz, instance.normal1.xyz, instance.normal2.xyz);
-    float3 normal = normalize(N * float3(s.position.w, s.covA.w, s.covB.w));
+    float3 normal = normalize(N * thinnest);
     // On a closed surface whose normals point outwards, a splat facing away
     // from the camera is hidden behind the near side. Splats only just
     // facing away are kept: they are what the silhouette is made of.
@@ -256,17 +308,17 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // cov2D = J W Sigma W^T J^T, with J the Jacobian of the perspective
     // projection at the splat centre and W the linear part of model -> view
     // (the instance's rotation and scale, then the camera's rotation).
-    float3x3 sigma = float3x3(float3(s.covA.x, s.covA.y, s.covA.z),
-                              float3(s.covA.y, s.covB.x, s.covB.y),
-                              float3(s.covA.z, s.covB.y, s.covB.z));
+    // Sigma = R S^2 R^T, so t^T Sigma t' is the dot product of S R^T t and
+    // S R^T t', and Sigma itself is never formed.
     float3x3 W = float3x3(instance.modelView[0].xyz, instance.modelView[1].xyz, instance.modelView[2].xyz);
     viewDepth = depth;
     float f = u.focal / depth;
     float3 t0 = float3(f, 0, f * v.x / depth) * W;   // rows of J * W
     float3 t1 = float3(0, f, f * v.y / depth) * W;
-    float a = dot(t0, sigma * t0);
-    float b = dot(t0, sigma * t1);
-    float c = dot(t1, sigma * t1);
+    float3 s0 = extent * (t0 * R), s1 = extent * (t1 * R);
+    float a = dot(s0, s0);
+    float b = dot(s0, s1);
+    float c = dot(s1, s1);
 
     // Low-pass filter: widen the footprint by a small screen-space Gaussian,
     // so that splats narrower than a pixel are still sampled. Widening alone
@@ -275,7 +327,8 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     float sharp = max(a * c - b * b, 0.0);
     a += u.filterVariance;
     c += u.filterVariance;
-    float opacity = s.color.a;
+    float4 authored = unpack_unorm4x8_to_float(s.color);
+    float opacity = authored.a;
     if (u.flags & FLAG_COMPENSATE) opacity *= clamp(sqrt(sharp / (a * c - b * b)), 0.005, 1.0);
 
     // Eigen-decompose to get the ellipse axes; each is sqrt(2) sigma long,
@@ -348,23 +401,19 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // the camera.
     if (dot(normal, v) > 0.0) normal = -normal;
     surface.normal = packNormal(normal);
-    float3 rgb = s.color.rgb;
+    float3 rgb = authored.rgb;
     if (u.flags & FLAG_LIT) rgb *= u.light.w + (1.0 - u.light.w) * 1.4 * max(dot(normal, u.light.xyz), 0.0);
 
     // Its plane for depth holds the points where rays near the centre's meet
     // the Gaussian at its densest: the plane through the centre with normal
     // Sigma^-1 d, d being the ray to the centre. For a flat splat that is the
     // splat's own plane; for a round one it faces the camera. A little is
-    // added to Sigma so that perfectly flat splats can be inverted, and the
-    // adjugate stands in for the inverse since only the direction matters.
-    float3 d = s.position.xyz - instance.eye.xyz;
-    float3x3 thick = sigma;
-    float pad = 1e-4 * (sigma[0][0] + sigma[1][1] + sigma[2][2]) + 1e-20;
-    thick[0][0] += pad; thick[1][1] += pad; thick[2][2] += pad;
-    float3 across = N * float3(dot(cross(thick[1], thick[2]), d),
-                               dot(cross(thick[2], thick[0]), d),
-                               dot(cross(thick[0], thick[1]), d));
-    float through = dot(across, v);                 // positive: d^T Sigma^-1 d, scaled
+    // added to Sigma so that perfectly flat splats can be inverted: in the
+    // splat's own axes that is just a little added to each squared extent.
+    float3 d = position - instance.eye.xyz;
+    float pad = 1e-4 * dot(extent, extent) + 1e-20;
+    float3 across = N * (R * ((d * R) / (extent * extent + pad)));
+    float through = dot(across, v);                 // positive: d^T Sigma^-1 d
     float3 plane = float3(0, 0, 1.0 / depth);
     if (through > 0.0) {
         float2 slope = across.xy / (u.focal * through);

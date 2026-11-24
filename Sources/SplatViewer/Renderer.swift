@@ -320,8 +320,8 @@ final class Renderer {
         var described: [Model] = []
         for cloud in clouds {
             let framing = cloud.bounds
-            let reach = cloud.splats.reduce(Float(1e-6)) { max($0, simd_distance($1.position.xyz, framing.center)) }
-            let margin = Renderer.reach(covarianceTrace: cloud.splats.reduce(Float(0)) { max($0, $1.covA.x + $1.covB.x + $1.covB.z) })
+            let reach = cloud.splats.reduce(Float(1e-6)) { max($0, simd_distance($1.center, framing.center)) }
+            let margin = Renderer.reach(covarianceTrace: cloud.splats.reduce(Float(0)) { max($0, $1.covarianceTrace) })
             described.append(Model(first: all.count, count: cloud.count, center: framing.center, radius: reach,
                                    margin: margin, levels: [(all.count, cloud.count, 0)], framing: framing))
             all.append(contentsOf: cloud.splats)
@@ -362,7 +362,7 @@ final class Renderer {
                                    oriented: !model.doubleSided,
                                    levels: model.levels.map { (all.count + $0.splats.lowerBound, $0.splats.count, $0.spacing) },
                                    framing: bounds))
-            all.append(contentsOf: [GPUSplat](repeating: GPUSplat(position: .zero, covA: .zero, covB: .zero, color: .zero),
+            all.append(contentsOf: [GPUSplat](repeating: .empty,
                                               count: model.splats.count))
         }
         guard let splats = all.withUnsafeBytes({
@@ -902,10 +902,10 @@ final class Renderer {
             let normalMatrix = simd_float3x3(instance.normal0.xyz, instance.normal1.xyz, instance.normal2.xyz)
             for index in 0..<Int(instance.count) {
                 let splat = splats[Int(instance.splat) + index]
-                let v = instance.modelView * SIMD4(splat.position.xyz, 1)
+                let v = instance.modelView * SIMD4(splat.center, 1)
                 guard -v.z > uniforms.near * 1.001, wellInside(uniforms.focal * SIMD2(v.x, v.y) / -v.z) else { continue }
                 if instance.flags & 1 != 0 {
-                    let normal = simd_normalize(normalMatrix * SIMD3(splat.position.w, splat.covA.w, splat.covB.w))
+                    let normal = simd_normalize(normalMatrix * splat.normal)
                     let away = simd_dot(normal, simd_normalize(v.xyz))
                     if away > 0.21 { continue }
                     if away > 0.19 { doubtful += 1; continue }

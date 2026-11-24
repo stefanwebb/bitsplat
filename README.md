@@ -106,7 +106,7 @@ swift run -c release SplatViewer Models/pixel-dino-splats/trex-moss.ply
 
 ## How it works
 
-- `Loaders/` decode each format into `SplatCloud`, which stores a position, a 3D covariance and a colour per splat (`SplatCloud.swift`). Models are converted to +y up on load.
+- `Loaders/` decode each format into `SplatCloud`, which stores a position, a rotation, three extents and a colour per splat, in 32 bytes (`SplatCloud.swift`). Models are converted to +y up on load.
 - `Renderer.swift` uploads the splats once and renders with compute kernels only; nothing goes through the hardware rasteriser. When the camera moves, it projects every splat to its screen-space ellipse, keeps the ones that reach the screen, sorts them nearest first (a radix sort on 16-bit view depth), and splits them into a list per screen tile. Every frame, each pixel blends the splats in its tile front to back and stops as soon as it is opaque.
 - The tile lists are built by splitting, not by a second sort. The depth-sorted splats start as one list for the whole screen; four rounds each divide every region into 4 x 4 children and copy each splat to the children it touches, keeping the order, until a region is one tile.
 - The screen has at most 256 tiles across and down. The tile size is chosen on the GPU each time the camera moves: the smallest of eight sizes, from 1 to 12 times the smallest allowed (4 pixels on small targets, 12 at 3024 pixels wide), whose tile lists fit the buffers. If none fits, the whole screen becomes one tile.
