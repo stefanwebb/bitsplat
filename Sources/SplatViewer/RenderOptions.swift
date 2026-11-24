@@ -48,6 +48,11 @@ struct RenderOptions: Equatable {
     /// surfaces. Off by default: the gain is modest, and now and then a
     /// splat that the camera's movement uncovers is missing for one frame.
     var occlusionCulling = false
+    /// Level of detail: draw each instance of a mesh-bound model with the
+    /// coarsest of its levels whose splats are still no more than
+    /// `lodPixels` apart on screen.
+    var levelOfDetail = true
+    var lodPixels: Float = 3
     /// Bits in the depth sort's key, 16 or 24. 24 takes one more sorting
     /// pass and separates splats that are very close in depth.
     var depthBits = 16
@@ -70,7 +75,8 @@ struct RenderOptions: Equatable {
          "B  depth key \(depthBits) bits",
          "4  instance culling \(cullInstances ? "on" : "off")",
          "5  back-face culling \(cullBackFaces ? "on" : "off")",
-         "6  occlusion culling \(occlusionCulling ? "on" : "off")"]
+         "6  occlusion culling \(occlusionCulling ? "on" : "off")",
+         "7  level of detail \(levelOfDetail ? "on, \(String(format: "%.1f", lodPixels)) px" : "off")"]
     }
 
     /// Handles a command-line flag. Returns false if it is not a render option.
@@ -89,6 +95,10 @@ struct RenderOptions: Equatable {
         case "--no-instance-culling": cullInstances = false
         case "--no-backface-culling": cullBackFaces = false
         case "--occlusion-culling": occlusionCulling = true
+        case "--no-lod": levelOfDetail = false
+        case "--lod-pixels":
+            guard let v = Float(value() ?? ""), (0.1...64).contains(v) else { throw LoadError("--lod-pixels expects a spacing between 0.1 and 64 pixels") }
+            lodPixels = v
         case "--depth-bits":
             guard let bits = Int(value() ?? ""), bits == 16 || bits == 24 else { throw LoadError("--depth-bits expects 16 or 24") }
             depthBits = bits
@@ -107,7 +117,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling]"
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING]"
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
@@ -120,6 +130,7 @@ struct RenderOptions: Equatable {
         case "4": cullInstances.toggle()
         case "5": cullBackFaces.toggle()
         case "6": occlusionCulling.toggle()
+        case "7": levelOfDetail.toggle()
         case "b": depthBits = depthBits == 16 ? 24 : 16
         case "v": show = Show(rawValue: (show.rawValue + 1) % UInt32(Show.allCases.count))!
         case "-": cutoff = cutoff > 4.5 ? 4 : cutoff

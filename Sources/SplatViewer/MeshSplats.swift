@@ -49,7 +49,12 @@ struct SkinVertex {
 /// pose that is simply how the model is baked.
 struct BoundModel {
     var mesh: SkinnedMesh
+    /// Every level of detail's splats, finest level first.
     var splats: [BoundSplat] = []
+    /// The levels of detail: where each one's splats are in `splats`, and the
+    /// spacing it was built with. The renderer draws an instance with the
+    /// coarsest level whose spacing is still small on screen.
+    var levels: [(splats: Range<Int>, spacing: Float)] = []
     /// How far beyond its rest pose the model can reach when posed, as a
     /// multiple of the rest pose's radius. Used for framing and sort range.
     var reach: Float = 1
@@ -58,16 +63,34 @@ struct BoundModel {
     /// the camera can be skipped.
     var doubleSided = false
 
-    /// Covers a mesh with splats. Each triangle is divided into n x n smaller
+    /// Covers a mesh with splats, at several levels of detail: the first at
+    /// `spacing`, each further one at twice the spacing of the one before,
+    /// for as long as that still means fewer splats.
+    init(mesh: SkinnedMesh, spacing: Float, coverage: Float = 2.0, opacity: Float = 1, reach: Float = 1, maxLevels: Int = 4) {
+        self.mesh = mesh
+        self.reach = reach
+        var levelSpacing = spacing
+        for _ in 0..<max(maxLevels, 1) {
+            let first = splats.count
+            addLattice(spacing: levelSpacing, coverage: coverage, opacity: opacity)
+            let added = splats.count - first
+            if let finer = levels.last, added * 10 > finer.splats.count * 9 {
+                splats.removeSubrange(first...)         // barely fewer splats than the level before: not worth having
+                break
+            }
+            levels.append((first..<splats.count, levelSpacing))
+            levelSpacing *= 2
+        }
+    }
+
+    /// One level of detail. Each triangle is divided into n x n smaller
     /// triangles, n chosen so that their edges are at most `spacing` long,
     /// and one splat goes at the centre of each: a regular lattice, so
     /// neighbouring triangles are covered evenly. A splat is shaped like its
     /// small triangle (the Gaussian with the same second moments), enlarged
     /// by `coverage` so that neighbours overlap into a surface that is opaque
     /// on its own, without help from whatever lies behind it.
-    init(mesh: SkinnedMesh, spacing: Float, coverage: Float = 2.0, opacity: Float = 1, reach: Float = 1) {
-        self.mesh = mesh
-        self.reach = reach
+    private mutating func addLattice(spacing: Float, coverage: Float, opacity: Float) {
         for (face, triangle) in mesh.triangles.enumerated() {
             let a = mesh.positions[Int(triangle.x)], b = mesh.positions[Int(triangle.y)], c = mesh.positions[Int(triangle.z)]
             let longest = max(simd_distance(a, b), simd_distance(b, c), simd_distance(c, a))

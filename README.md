@@ -51,6 +51,7 @@ Features can be switched on and off. On the command line they work with `--snaps
 | `--no-instance-culling` | `4` | on | Instance culling: an instance whose bounding sphere is wholly outside the view is skipped before any of its splats are looked at. Same image. |
 | `--no-backface-culling` | `5` | on | Back-face culling: on mesh-bound models that are closed surfaces, splats facing away from the camera are skipped. Models loaded from files are unaffected, because which way their splats' normals point is not defined. |
 | `--occlusion-culling` | `6` | off | Occlusion culling: the rasteriser records, per 16-pixel block, the depth by which the frame was opaque there, and the next frame drops splats that lie behind it. About 6% faster on the galaxy at the benchmark's turning speed, more when the camera moves slowly; now and then a faint splat uncovered by the camera's movement is missing for one frame. |
+| `--no-lod`, `--lod-pixels P` | `7` | on, 3 | Level of detail: a mesh-bound model carries several lattices of splats at doubling spacings, and each instance is drawn with the coarsest one whose splats are still at most P pixels apart at its nearest point. Models loaded from files have a single level. |
 
 Each splat stands for a small piece of surface: its normal is its thinnest axis, and a plane through its centre gives its exact depth at every pixel it covers. The surface a pixel shows is the splat that carries it past half opacity. `Renderer.draw` can fill a `GBuffer` (view-space depth and normal textures) alongside the image, for an engine to light, shadow or composite with; `--verify-gbuffer` checks that output.
 
@@ -66,7 +67,7 @@ In the window, `G` cycles the grid size and `P` starts and stops the turning.
 
 ## Mesh-bound models and animation
 
-A model can be made of splats bound to a skinned triangle mesh instead of fixed splats (`MeshSplats.swift`, after GaMeS). Each bound splat stores its triangle, its position within it and a 2 x 2 footprint in the triangle's own coordinates, so it follows any deformation of the triangle exactly. `BoundModel(mesh:spacing:)` covers a mesh with a regular lattice of splats, the number per triangle chosen from its size. `Renderer.setPose` takes one matrix per bone; two compute passes then move the mesh's vertices and rebuild every splat, normals included. The rest pose is built the same way.
+A model can be made of splats bound to a skinned triangle mesh instead of fixed splats (`MeshSplats.swift`, after GaMeS). Each bound splat stores its triangle, its position within it and a 2 x 2 footprint in the triangle's own coordinates, so it follows any deformation of the triangle exactly. `BoundModel(mesh:spacing:)` covers a mesh with a regular lattice of splats, the number per triangle chosen from its size. It builds several such lattices, each at twice the spacing of the one before, as levels of detail. `Renderer.setPose` takes one matrix per bone; two compute passes then move the mesh's vertices and rebuild every splat, normals included. The rest pose is built the same way.
 
 ```sh
 swift run -c release SplatViewer --demo anemone            # a generated, skinned model, waving

@@ -146,6 +146,10 @@ final class Renderer {
         var margin: Float                       // how far a splat can reach beyond its centre
         var oriented = false                    // its splats' normals point outwards from a closed surface
         var poseVersion = 0                     // bumped each time it is re-posed
+        // Levels of detail, finest first: each is a run of the model's splats
+        // with the spacing between them. A plain model has one, of spacing 0.
+        var levels: [(first: Int, count: Int, spacing: Float)] = []
+        var largestLevel: Int { levels.map(\.count).max() ?? count }
         var framing: (center: SIMD3<Float>, radius: Float)   // a looser sphere that ignores outliers
     }
 
@@ -297,7 +301,8 @@ final class Renderer {
     /// instances use them. Mesh-bound models are numbered after the plain
     /// ones and start in their rest pose.
     func setScene(models clouds: [SplatCloud], bound: [BoundModel] = [], instances: [SplatInstance]) throws {
-        let sizes = clouds.map(\.count) + bound.map(\.splats.count)
+        // Room is needed for each instance at its most detailed level.
+        let sizes = clouds.map(\.count) + bound.map { $0.levels.map(\.splats.count).max() ?? 0 }
         guard instances.allSatisfy({ sizes.indices.contains($0.model) }) else { throw LoadError("An instance names a model that does not exist.") }
         let total = instances.reduce(0) { $0 + sizes[$1.model] }
         guard total <= Renderer.mostSplats else {
@@ -311,14 +316,14 @@ final class Renderer {
         let runs = (chunks + RadixSorter.superSize - 1) / RadixSorter.superSize
 
         var all: [GPUSplat] = []
-        all.reserveCapacity(sizes.reduce(0, +))
+        all.reserveCapacity(clouds.reduce(0) { $0 + $1.count } + bound.reduce(0) { $0 + $1.splats.count })
         var described: [Model] = []
         for cloud in clouds {
             let framing = cloud.bounds
             let reach = cloud.splats.reduce(Float(1e-6)) { max($0, simd_distance($1.position.xyz, framing.center)) }
             let margin = Renderer.reach(covarianceTrace: cloud.splats.reduce(Float(0)) { max($0, $1.covA.x + $1.covB.x + $1.covB.z) })
             described.append(Model(first: all.count, count: cloud.count, center: framing.center, radius: reach,
-                                   margin: margin, framing: framing))
+                                   margin: margin, levels: [(all.count, cloud.count, 0)], framing: framing))
             all.append(contentsOf: cloud.splats)
         }
         // A bound model reserves room in the splat buffer; the first pose fills it in.
@@ -354,7 +359,9 @@ final class Renderer {
             }
             described.append(Model(first: all.count, count: model.splats.count, center: bounds.center, radius: bounds.radius,
                                    margin: Renderer.reach(covarianceTrace: widest) * model.reach,
-                                   oriented: !model.doubleSided, framing: bounds))
+                                   oriented: !model.doubleSided,
+                                   levels: model.levels.map { (all.count + $0.splats.lowerBound, $0.splats.count, $0.spacing) },
+                                   framing: bounds))
             all.append(contentsOf: [GPUSplat](repeating: GPUSplat(position: .zero, covA: .zero, covB: .zero, color: .zero),
                                               count: model.splats.count))
         }
@@ -477,21 +484,29 @@ final class Renderer {
             // buffer was filled cannot be tested against it.
             let moved = occlusionFrame.map { $0.transforms[index] != instance.transform || $0.poses[index] != model.poseVersion } ?? true
             let modelView = view * instance.transform
+            let stretch = instance.transform.linear.largestStretch
+            let centre = modelView * SIMD4(model.center, 1)
+            let radius = (model.radius + model.margin) * stretch * 1.02
+            let depth = -centre.z
             if options.cullInstances {
-                let centre = modelView * SIMD4(model.center, 1)
-                let radius = (model.radius + model.margin) * instance.transform.linear.largestStretch * 1.02
-                let depth = -centre.z
                 if depth + radius < uniforms.near { continue }
                 if abs(centre.x) - depth * slope.x > radius * slant.x || abs(centre.y) - depth * slope.y > radius * slant.y { continue }
+            }
+            // Level of detail: the coarsest level whose splats, at the
+            // instance's nearest point, are close enough together on screen.
+            var level = model.levels[0]
+            if options.levelOfDetail {
+                let pixelsPerUnit = uniforms.focal * stretch / max(depth - radius, uniforms.near)
+                for coarser in model.levels.dropFirst() where coarser.spacing * pixelsPerUnit <= options.lodPixels { level = coarser }
             }
             let normal = modelView.linear.inverse.transpose
             placed.append(GPUInstance(modelView: modelView,
                                       normal0: SIMD4(normal.columns.0, 0), normal1: SIMD4(normal.columns.1, 0),
                                       normal2: SIMD4(normal.columns.2, 0),
                                       eye: modelView.inverse.columns.3,
-                                      first: UInt32(first), splat: UInt32(model.first), count: UInt32(model.count),
+                                      first: UInt32(first), splat: UInt32(level.first), count: UInt32(level.count),
                                       flags: (model.oriented && options.cullBackFaces ? 1 : 0) | (moved ? 2 : 0)))
-            first += model.count
+            first += level.count
         }
         return placed
     }
@@ -626,10 +641,10 @@ final class Renderer {
         // With nothing in view there is still a list to build, an empty one;
         // one instance, whose splats will all be culled, keeps every pass in business.
         if placed.isEmpty, let any = instances.first {
-            let model = models[any.model], modelView = view * any.transform
+            let level = models[any.model].levels[models[any.model].levels.count - 1], modelView = view * any.transform
             placed = [GPUInstance(modelView: modelView, normal0: SIMD4(1, 0, 0, 0), normal1: SIMD4(0, 1, 0, 0),
                                   normal2: SIMD4(0, 0, 1, 0), eye: modelView.inverse.columns.3,
-                                  first: 0, splat: UInt32(model.first), count: UInt32(model.count))]
+                                  first: 0, splat: UInt32(level.first), count: UInt32(level.count))]
         }
         let looked = placed.reduce(0) { $0 + Int($1.count) }
         uniforms.count = UInt32(looked)
