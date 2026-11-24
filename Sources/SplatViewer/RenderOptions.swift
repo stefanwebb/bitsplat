@@ -57,6 +57,9 @@ struct RenderOptions: Equatable {
     /// pass and separates splats that are very close in depth.
     var depthBits = 16
 
+    /// The pixel-art look; see PixelArt.swift.
+    var pixel = PixelArtOptions()
+
     /// Bit flags as the shaders read them. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 {
         (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0)
@@ -76,11 +79,12 @@ struct RenderOptions: Equatable {
          "4  instance culling \(cullInstances ? "on" : "off")",
          "5  back-face culling \(cullBackFaces ? "on" : "off")",
          "6  occlusion culling \(occlusionCulling ? "on" : "off")",
-         "7  level of detail \(levelOfDetail ? "on, \(String(format: "%.1f", lodPixels)) px" : "off")"]
+         "7  level of detail \(levelOfDetail ? "on, \(String(format: "%.1f", lodPixels)) px" : "off")"] + pixel.summary
     }
 
     /// Handles a command-line flag. Returns false if it is not a render option.
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
+        if try pixel.parse(flag, value: value) { return true }
         switch flag {
         case "--no-compensation": compensateOpacity = false
         case "--no-tile-test": exactTileTest = false
@@ -117,10 +121,11 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING]"
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] " + PixelArtOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
+        if pixel.handleKey(key) { return true }
         switch key {
         case "1": compensateOpacity.toggle()
         case "2": exactTileTest.toggle()

@@ -26,6 +26,8 @@ struct Uniforms {
     var previousFocal: Float = 0
     var pad: Float = 0
     var reproject: simd_float4x4 = matrix_identity_float4x4
+    var shift: SIMD2<Float> = .zero
+    var pad2: SIMD2<Float> = .zero
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -199,6 +201,14 @@ final class Renderer {
     private var splitMasks: MTLBuffer?          // last round, per entry: the children its ellipse reaches
     private let gridBuffer: MTLBuffer           // TileGrid: the tile size in use
     private let rangeBuffer: MTLBuffer          // per tile: a TileRange
+    private let presentKernel: MTLComputePipelineState
+    private var art: ArtTargets?                // the art grid's textures, for the size last drawn
+
+    /// The textures the scene is drawn into on its way to the target when the
+    /// pixel-art look is on.
+    private struct ArtTargets {
+        let color: MTLTexture                   // the scene on the art grid
+    }
     private var surfaceBuffer: MTLBuffer?       // per visible splat: a SplatSurface
     private let noGBuffer: GBuffer              // bound when no G-buffer is asked for
 
@@ -224,6 +234,7 @@ final class Renderer {
             return try device.makeComputePipelineState(function: function)
         }
         sorter = try RadixSorter(device: device, library: library)
+        presentKernel = try kernel("presentArt")
         skinKernel = try kernel("skinVertices")
         rebuildKernel = try kernel("rebuildSplats")
         cullKernel = try kernel("cullSplats")
@@ -270,6 +281,20 @@ final class Renderer {
             function: try library.makeFunction(name: "rasterTiles", constantValues: constants))
         rasterKernels[key] = kernel
         return kernel
+    }
+
+    /// The art grid's textures at a given size, made afresh when it changes.
+    private func artTargets(width: Int, height: Int) -> ArtTargets? {
+        if let art, art.color.width == width, art.color.height == height { return art }
+        func texture(_ format: MTLPixelFormat) -> MTLTexture? {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
+            descriptor.usage = [.shaderWrite, .shaderRead]
+            descriptor.storageMode = .shared
+            return device.makeTexture(descriptor: descriptor)
+        }
+        guard let color = texture(.rgba16Float) else { return nil }
+        art = ArtTargets(color: color)
+        return art
     }
 
     /// Depth and normal textures the rasteriser can write into.
@@ -520,7 +545,7 @@ final class Renderer {
                 Int(entryState.contents().load(as: CountState.self).count))
     }
 
-    private func uniforms(camera: Camera, size: SIMD2<Float>) -> Uniforms {
+    private func uniforms(camera: Camera, size: SIMD2<Float>, focal: Float? = nil) -> Uniforms {
         let view = camera.viewMatrix
         // Sort keys cover the part of the scene's depth range that lies
         // beyond the near plane, so the 16 bits are spent on depths that can
@@ -532,7 +557,7 @@ final class Renderer {
         let depthRange = max(centreDepth + radius - nearest, radius * 1e-6)
         let light = view * SIMD4(Renderer.lightDirection, 0)
         return Uniforms(viewport: size,
-                        focal: size.y / (2 * tan(camera.fovY / 2)),
+                        focal: focal ?? size.y / (2 * tan(camera.fovY / 2)),
                         near: near,
                         background: Renderer.background,
                         light: SIMD4(simd_normalize(SIMD3(light.x, light.y, light.z)), Renderer.ambient),
@@ -560,11 +585,27 @@ final class Renderer {
     /// uncommitted, so the caller can present a drawable or read the texture
     /// back. The texture must allow shader writes. If a G-buffer of the same
     /// size is given, its depth and normal textures are filled too.
-    func draw(camera: Camera, target: MTLTexture, gBuffer: GBuffer? = nil) -> MTLCommandBuffer? {
+    func draw(camera: Camera, target finalTarget: MTLTexture, gBuffer: GBuffer? = nil) -> MTLCommandBuffer? {
+        // With the pixel-art look on, the scene is drawn on the art grid and
+        // put on the target at the end. A caller that wants a G-buffer gets
+        // the plain image at full resolution instead.
+        let pixel = options.pixel
+        let onArtGrid = pixel.usesArtGrid && gBuffer == nil
+        var target = finalTarget
+        var focal: Float?
+        if onArtGrid {
+            // The grid covers the target with a spare art pixel all round,
+            // so that sliding it by part of a pixel never runs off the edge.
+            let scale = pixel.pixelSize
+            let width = (finalTarget.width + scale - 1) / scale + 2, height = (finalTarget.height + scale - 1) / scale + 2
+            guard let art = artTargets(width: width, height: height) else { return nil }
+            target = art.color
+            focal = Float(finalTarget.height) / Float(scale) / (2 * tan(camera.fovY / 2))
+        }
         let size = SIMD2(Float(target.width), Float(target.height))
         guard let commands = queue.makeCommandBuffer(),
               let encoder = commands.makeComputeCommandEncoder() else { return nil }
-        var uniforms = uniforms(camera: camera, size: size)
+        var uniforms = uniforms(camera: camera, size: size, focal: focal)
         // The tile lists only change with the camera, the target size, the
         // options or the scene. Command buffers run in the order they are
         // committed, so reusing the buffers from frame to frame is safe.
@@ -623,6 +664,19 @@ final class Renderer {
         encoder.dispatchThreads(
             MTLSize(width: target.width, height: target.height, depth: 1),
             threadsPerThreadgroup: MTLSize(width: Renderer.occlusionBlock, height: Renderer.occlusionBlock, depth: 1))
+
+        if onArtGrid {
+            var present = PresentUniforms(targetSize: SIMD2(Float(finalTarget.width), Float(finalTarget.height)),
+                                          artSize: size, shift: .zero, pixelSize: Float(pixel.pixelSize))
+            encoder.setComputePipelineState(presentKernel)
+            encoder.setTexture(target, index: 0)
+            encoder.setTexture(finalTarget, index: 1)
+            encoder.setBytes(&present, length: MemoryLayout<PresentUniforms>.stride, index: 0)
+            let width = presentKernel.threadExecutionWidth
+            encoder.dispatchThreads(
+                MTLSize(width: finalTarget.width, height: finalTarget.height, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: width, height: presentKernel.maxTotalThreadsPerThreadgroup / width, depth: 1))
+        }
         encoder.endEncoding()
         occlusionFrame = recordOcclusion
             ? OcclusionFrame(view: view, size: size, focal: uniforms.focal, transforms: instances.map(\.transform),

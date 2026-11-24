@@ -55,6 +55,14 @@ Features can be switched on and off. On the command line they work with `--snaps
 
 Each splat stands for a small piece of surface: its normal is its thinnest axis, and a plane through its centre gives its exact depth at every pixel it covers. The surface a pixel shows is the splat that carries it past half opacity. `Renderer.draw` can fill a `GBuffer` (view-space depth and normal textures) alongside the image, for an engine to light, shadow or composite with; `--verify-gbuffer` checks that output.
 
+## Pixel-art look
+
+A second set of options turns the render into pixel art. Each is separate, so their effects can be compared; in the window `H` lists their keys.
+
+| Option | Key | Default | Effect |
+| --- | --- | --- | --- |
+| `--pixel-size N` | `Z` `X` | 1 | Art grid: the scene is drawn on a grid N times coarser than the window and enlarged without smoothing. Rasterising work falls with the square of N. |
+
 ## Scenes and instances
 
 A scene is a set of models, uploaded once each, and any number of instances that place a model with its own transform (`Renderer.setScene`). Any affine transform works, including non-uniform scale. All instances go through one depth sort, so objects that overlap are ordered correctly. `Renderer.setInstances` moves them; a frame in which anything moves costs the same as one in which the camera moves.

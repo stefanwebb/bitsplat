@@ -86,6 +86,8 @@ struct Uniforms {
     float previousFocal;      // its focal length,
     float pad;
     float4x4 reproject;       // and the matrix from this frame's view space to its view space
+    float2 shift;             // pixels by which every projected point is moved: see the art grid
+    float2 pad2;
 };
 
 // One placement of a model. Must match `GPUInstance` in Scene.swift.
@@ -997,6 +999,32 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         }
     }
     target.write(float4(color, 1), pixel);
+}
+
+// MARK: The art grid
+//
+// For a pixel-art look the scene is drawn on a grid several times coarser
+// than the target and enlarged without smoothing. Everything above works at
+// the grid's resolution; this last step puts it on screen.
+
+// Must match `PresentUniforms` in PixelArt.swift.
+struct Present {
+    float2 targetSize;
+    float2 artSize;      // the grid, which has a spare pixel all round
+    float2 shift;        // art pixels the image is slid by, for sub-pixel camera moves
+    float pixelSize;     // target pixels per art pixel
+    float pad;
+};
+
+// Per target pixel: the art pixel it falls in.
+kernel void presentArt(uint2 pixel [[thread_position_in_grid]],
+                       texture2d<float, access::read> art [[texture(0)]],
+                       texture2d<float, access::write> target [[texture(1)]],
+                       constant Present &p [[buffer(0)]]) {
+    if (pixel.x >= uint(p.targetSize.x) || pixel.y >= uint(p.targetSize.y)) return;
+    float2 at = (float2(pixel) + 0.5 - 0.5 * p.targetSize) / p.pixelSize + 0.5 * p.artSize - p.shift;
+    int2 texel = clamp(int2(floor(at)), int2(0), int2(p.artSize) - 1);
+    target.write(art.read(uint2(texel)), pixel);
 }
 
 // MARK: Radix sort
