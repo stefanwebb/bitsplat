@@ -224,6 +224,7 @@ final class Renderer {
     private struct ArtTargets {
         let color: MTLTexture                   // the scene on the art grid
         let styled: MTLTexture                  // after the pass that works on finished art pixels
+        let surface: GBuffer                    // depth and normal on the art grid, for outlines
     }
 
     // The palette in use, rebuilt when the choice or the scene's colours change.
@@ -413,8 +414,9 @@ final class Renderer {
             descriptor.storageMode = .shared
             return device.makeTexture(descriptor: descriptor)
         }
-        guard let color = texture(.rgba16Float), let styled = texture(Renderer.colorFormat) else { return nil }
-        art = ArtTargets(color: color, styled: styled)
+        guard let color = texture(.rgba16Float), let styled = texture(Renderer.colorFormat),
+              let surface = Renderer.makeGBuffer(device: device, width: width, height: height) else { return nil }
+        art = ArtTargets(color: color, styled: styled, surface: surface)
         return art
     }
 
@@ -790,7 +792,9 @@ final class Renderer {
             preparedFor = (view, size, options, sceneVersion)
         }
 
-        if gBuffer != nil { uniforms.flags |= 16 }      // FLAG_GBUFFER
+        // Outlines are found from the depth and normal of each art pixel.
+        let artSurface = onArtGrid && (pixel.outlines || pixel.creases) ? art?.surface : nil
+        if gBuffer != nil || artSurface != nil { uniforms.flags |= 16 }      // FLAG_GBUFFER
         let recordOcclusion = options.occlusionCulling && count > 0 && occlusionBuffer != nil
         var features: RasterFeatures = []
         if options.sortWindow { features.insert([.window, .trackDepth]) }
@@ -805,8 +809,8 @@ final class Renderer {
         }
         encoder.setComputePipelineState(rasterKernel)
         encoder.setTexture(target, index: 0)
-        encoder.setTexture((gBuffer ?? noGBuffer).depth, index: 1)
-        encoder.setTexture((gBuffer ?? noGBuffer).normal, index: 2)
+        encoder.setTexture((gBuffer ?? artSurface ?? noGBuffer).depth, index: 1)
+        encoder.setTexture((gBuffer ?? artSurface ?? noGBuffer).normal, index: 2)
         encoder.setBuffer(surfaceBuffer ?? rangeBuffer, offset: 0, index: 5)
         encoder.setBuffer(projectedBuffer ?? rangeBuffer, offset: 0, index: 0)   // placeholders when nothing is loaded
         encoder.setBuffer(count > 0 ? entryBuffers[0] : rangeBuffer, offset: 0, index: 1)
@@ -824,10 +828,13 @@ final class Renderer {
             var stylise = StyliseUniforms(size: SIMD2(UInt32(target.width), UInt32(target.height)),
                                           paletteCount: UInt32(paletteBuffer == nil ? 0 : paletteCount), dither: pixel.dither,
                                           chromaWeight: paletteMatch.chromaWeight, lightnessScale: paletteMatch.lightnessScale,
-                                          lightnessOffset: paletteMatch.lightnessOffset)
+                                          lightnessOffset: paletteMatch.lightnessOffset,
+                                          outlines: (pixel.outlines ? 1 : 0) | (pixel.creases ? 2 : 0))
             encoder.setComputePipelineState(styliseKernel)
             encoder.setTexture(art.color, index: 0)
             encoder.setTexture(art.styled, index: 1)
+            encoder.setTexture(art.surface.depth, index: 2)
+            encoder.setTexture(art.surface.normal, index: 3)
             encoder.setBuffer(paletteBuffer ?? rangeBuffer, offset: 0, index: 0)
             encoder.setBytes(&stylise, length: MemoryLayout<StyliseUniforms>.stride, index: 1)
             let width = styliseKernel.threadExecutionWidth

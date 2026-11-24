@@ -31,6 +31,13 @@ struct PixelArtOptions: Equatable {
     /// towards blue-violet and lights towards yellow, as pixel artists
     /// paint them, instead of only getting darker and lighter. 0 for none.
     var hueShift: Float = 20
+    /// Outlines, one art pixel wide: along silhouettes and wherever a nearer
+    /// surface stands in front of a farther one, in a much darker shade of
+    /// the surface's own colour.
+    var outlines = false
+    /// Also mark creases, where a surface turns sharply, in a slightly
+    /// darker shade. Good on smooth forms; busy on grass and fur.
+    var creases = false
     /// Snap every pixel to the nearest colour of a small palette.
     var palette = Palette.none
     /// How many colours the palette drawn from the model has.
@@ -64,7 +71,7 @@ struct PixelArtOptions: Equatable {
     var usesArtGrid: Bool { pixelSize > 1 || stylises }
 
     /// Whether the image needs the pass that works on finished art pixels.
-    var stylises: Bool { palette != .none }
+    var stylises: Bool { palette != .none || outlines || creases }
 
     var summary: [String] {
         ["Z X  pixel size \(pixelSize)",
@@ -73,11 +80,12 @@ struct PixelArtOptions: Equatable {
          "Q  square splats \(squareSplats ? "on" : "off")",
          "M  colour ramps \(ramps ? "\(rampColors) x \(rampSteps) shades" : "off")",
          "U  hue shift \(hueShift > 0 ? String(format: "%.0f°", hueShift) : "off")",
+         "O  outlines \(creases ? "and creases" : outlines ? "on" : "off")",
          "C  palette \(palette.rawValue)\(palette == .model ? ", \(paletteSize) colours" : "")",
          "D  dither \(dither > 0 ? String(format: "%.2f", dither) : "off")"]
     }
 
-    static let usage = "[--pixel-size N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT]"
+    static let usage = "[--pixel-size N] [--hard-edges] [--winner-takes-all] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--palette none|model|pico8|sweetie16|gameboy] [--palette-size N] [--dither AMOUNT]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
@@ -102,6 +110,8 @@ struct PixelArtOptions: Equatable {
         case "--hue-shift":
             guard let degrees = Float(value() ?? ""), (0...90).contains(degrees) else { throw LoadError("--hue-shift expects 0 to 90 degrees") }
             hueShift = degrees
+        case "--outlines": outlines = true
+        case "--creases": (outlines, creases) = (true, true)
         case "--palette":
             guard let choice = Palette(rawValue: value() ?? "") else {
                 throw LoadError("--palette expects one of: \(Palette.allCases.map(\.rawValue).joined(separator: ", "))")
@@ -128,6 +138,7 @@ struct PixelArtOptions: Equatable {
         case "t": ownerTakesAll.toggle()
         case "q": squareSplats.toggle()
         case "m": ramps.toggle()
+        case "o": (outlines, creases) = creases ? (false, false) : outlines ? (true, true) : (true, false)
         case "u": hueShift = hueShift > 0 ? 0 : 20
         case "c": palette = Palette.allCases[(Palette.allCases.firstIndex(of: palette)! + 1) % Palette.allCases.count]
         case "d": dither = dither > 0 ? 0 : 0.5
@@ -154,7 +165,7 @@ struct StyliseUniforms {
     var chromaWeight: Float = 1     // how much colourfulness counts when matching, against lightness
     var lightnessScale: Float = 1   // lightness is put through scale * L + offset before matching
     var lightnessOffset: Float = 0
-    var pad: Float = 0
+    var outlines: UInt32 = 0        // bit 0: draw outlines; bit 1: draw creases
 }
 
 /// Colour in OKLab, where distances match how different colours look.

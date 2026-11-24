@@ -1114,8 +1114,13 @@ struct Stylise {
     float chromaWeight;  // how much colourfulness counts when matching, against lightness
     float lightnessScale;    // lightness is put through scale * L + offset before matching
     float lightnessOffset;
-    float pad;
+    uint outlines;       // bit 0: draw outlines; bit 1: draw creases
 };
+
+// A neighbour is behind a pixel if it is this much farther, as a share of the
+// pixel's depth, and a crease is where normals differ by more than this.
+#define OUTLINE_DEPTH_STEP 0.04
+#define OUTLINE_CREASE_COSINE 0.55
 
 // The 4 x 4 ordered-dither pattern: every level from 0 to 15 once, arranged
 // so that neighbours differ as much as possible.
@@ -1131,10 +1136,36 @@ static inline float bayer(uint2 p) {
 kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
                        texture2d<float, access::read> raw [[texture(0)]],
                        texture2d<float, access::write> styled [[texture(1)]],
+                       texture2d<float, access::read> depths [[texture(2)]],
+                       texture2d<float, access::read> normals [[texture(3)]],
                        const device PaletteEntry *palette [[buffer(0)]],
                        constant Stylise &s [[buffer(1)]]) {
     if (pixel.x >= s.size.x || pixel.y >= s.size.y) return;
     float3 color = saturate(raw.read(pixel).rgb);
+    if (s.outlines != 0) {
+        // Outlines belong to the nearer surface, so they are drawn on its
+        // own pixels: a pixel is on an outline if one of its four neighbours
+        // shows nothing, or something well behind it. Failing that, it is on
+        // a crease if a neighbour on the same surface faces a very different
+        // way. Either darkens the pixel's own colour, so lines take on the
+        // colour of what they outline instead of being black.
+        float4 normal = normals.read(pixel);
+        if (normal.w > 0.0) {
+            float depth = depths.read(pixel).r;
+            bool edge = false, crease = false;
+            const int2 around[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
+            for (uint i = 0; i < 4; i++) {
+                int2 at = int2(pixel) + around[i];
+                if (any(at < 0) || any(at >= int2(s.size))) continue;
+                float4 other = normals.read(uint2(at));
+                float beyond = depths.read(uint2(at)).r;
+                if (other.w == 0.0 || beyond > depth * (1.0 + OUTLINE_DEPTH_STEP)) edge = true;
+                else if (beyond > depth * (1.0 - OUTLINE_DEPTH_STEP) && dot(other.xyz, normal.xyz) < OUTLINE_CREASE_COSINE) crease = true;
+            }
+            if (edge && (s.outlines & 1u)) color *= 0.4;
+            else if (crease && (s.outlines & 2u)) color *= 0.72;
+        }
+    }
     if (s.paletteCount > 0) {
         // A palette that is a single ramp (four greens, say) cannot match
         // hues, so for one the image's lightness is stretched over the ramp
