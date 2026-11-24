@@ -166,6 +166,7 @@ final class Renderer {
         var radius: Float
         var margin: Float                       // how far a splat can reach beyond its centre
         var oriented = false                    // its splats' normals point outwards from a closed surface
+        var surface = false                     // its splats tile a mesh: an opaque sheet, not a cloud
         var poseVersion = 0                     // bumped each time it is re-posed
         // Levels of detail, finest first: each is a run of the model's splats
         // with the spacing between them. A plain model has one, of spacing 0.
@@ -348,7 +349,11 @@ final class Renderer {
             }
             let total = offsets.reduce(Float(0)) { $0 + simd_length_squared($1) }
             let along = offsets.reduce(Float(0)) { $0 + simd_dot($1, axis) * simd_dot($1, axis) }
-            if total > 0, (total - along) / total < 0.05, abs(axis.x) > 0.8 {
+            // Share of the spread is not enough alone: a fox's blacks, oranges
+            // and creams run mostly from dark to light too, yet its orange is
+            // far from grey. No colour of a true ramp strays visibly from the line.
+            let furthest = offsets.map { simd_length($0 - axis * simd_dot($0, axis)) }.max() ?? 0
+            if total > 0, (total - along) / total < 0.05, furthest < 0.04, abs(axis.x) > 0.8 {
                 let darkest = labs.map(\.x).min()!, lightest = labs.map(\.x).max()!
                 // Lightness from 0.15 to 0.95, where most of an image lies, covers the whole ramp.
                 let scale = (lightest - darkest) / 0.8
@@ -553,6 +558,7 @@ final class Renderer {
             described.append(Model(first: all.count, count: model.splats.count, center: bounds.center, radius: bounds.radius,
                                    margin: Renderer.reach(covarianceTrace: widest) * model.reach,
                                    oriented: !model.doubleSided,
+                                   surface: true,
                                    levels: model.levels.map { (all.count + $0.splats.lowerBound, $0.splats.count, $0.spacing) },
                                    framing: bounds))
             all.append(contentsOf: [GPUSplat](repeating: .empty,
@@ -719,7 +725,7 @@ final class Renderer {
                                       normal2: SIMD4(normal.columns.2, 0),
                                       eye: modelView.inverse.columns.3,
                                       first: UInt32(first), splat: UInt32(level.first), count: UInt32(level.count),
-                                      flags: (model.oriented && options.cullBackFaces ? 1 : 0) | (moved ? 2 : 0)))
+                                      flags: (model.oriented && options.cullBackFaces ? 1 : 0) | (moved ? 2 : 0) | (model.surface ? 4 : 0)))
             first += level.count
         }
         return placed

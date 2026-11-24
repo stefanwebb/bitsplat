@@ -108,6 +108,7 @@ struct Instance {
 
 #define INSTANCE_CULL_BACK 1u  // its splats' normals point outwards, and those facing away are to be dropped
 #define INSTANCE_MOVED 2u      // it has moved since the occlusion buffer was filled
+#define INSTANCE_SURFACE 4u    // its splats tile a surface, which is to stay opaque however small they get
 #define BACK_FACING 0.2        // a splat is dropped when its normal is at least this much along the view ray
 
 // Must match `RenderOptions.flags` in RenderOptions.swift.
@@ -374,7 +375,10 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     float4 authored = unpack_unorm4x8_to_float(s.color);
     float opacity = authored.a;
     // A hard-edged or pixel-owning disc is meant to cover what it covers, so it keeps its opacity.
-    if ((u.flags & FLAG_COMPENSATE) && !(u.flags & (FLAG_HARD | FLAG_OWNER))) opacity *= clamp(sqrt(sharp / (a * c - b * b)), 0.005, 1.0);
+    // So do the splats of a mesh's surface: they overlap just enough to be
+    // opaque together, and dimmed where they are thinner than a pixel (a long
+    // thin triangle, a face seen edge-on) the surface would turn translucent.
+    if ((u.flags & FLAG_COMPENSATE) && !(u.flags & (FLAG_HARD | FLAG_OWNER)) && !(instance.flags & INSTANCE_SURFACE)) opacity *= clamp(sqrt(sharp / (a * c - b * b)), 0.005, 1.0);
 
     // Eigen-decompose to get the ellipse axes; each is sqrt(2) sigma long,
     // so a pixel offset d has r^2 = (d.axis1 / major)^2 + (d.axis2 / minor)^2
