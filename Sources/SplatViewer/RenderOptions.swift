@@ -37,6 +37,9 @@ struct RenderOptions: Equatable {
     /// popping as the camera turns. Off, splats are blended in order of
     /// their centres, as sorted.
     var sortWindow = false
+    /// Skip instances whose bounding sphere is entirely off screen, before
+    /// any of their splats are looked at.
+    var cullInstances = true
     /// Bits in the depth sort's key, 16 or 24. 24 takes one more sorting
     /// pass and separates splats that are very close in depth.
     var depthBits = 16
@@ -56,7 +59,8 @@ struct RenderOptions: Equatable {
          "L  lighting \(lit ? "on" : "off")",
          "V  view: \(show)",
          "W  reorder window \(sortWindow ? "on" : "off")",
-         "B  depth key \(depthBits) bits"]
+         "B  depth key \(depthBits) bits",
+         "4  instance culling \(cullInstances ? "on" : "off")"]
     }
 
     /// Handles a command-line flag. Returns false if it is not a render option.
@@ -72,6 +76,7 @@ struct RenderOptions: Equatable {
             }
             show = choice
         case "--window": sortWindow = true
+        case "--no-instance-culling": cullInstances = false
         case "--depth-bits":
             guard let bits = Int(value() ?? ""), bits == 16 || bits == 24 else { throw LoadError("--depth-bits expects 16 or 24") }
             depthBits = bits
@@ -90,7 +95,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24]"
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling]"
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
@@ -100,6 +105,7 @@ struct RenderOptions: Equatable {
         case "3": opacityCutoff.toggle()
         case "l": lit.toggle()
         case "w": sortWindow.toggle()
+        case "4": cullInstances.toggle()
         case "b": depthBits = depthBits == 16 ? 24 : 16
         case "v": show = Show(rawValue: (show.rawValue + 1) % UInt32(Show.allCases.count))!
         case "-": cutoff = cutoff > 4.5 ? 4 : cutoff

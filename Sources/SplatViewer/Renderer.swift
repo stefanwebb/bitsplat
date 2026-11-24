@@ -142,8 +142,16 @@ final class Renderer {
         var count: Int
         var center: SIMD3<Float>                // a sphere containing every splat centre
         var radius: Float
+        var margin: Float                       // how far a splat can reach beyond its centre
         var framing: (center: SIMD3<Float>, radius: Float)   // a looser sphere that ignores outliers
     }
+
+    /// The farthest a splat with this covariance trace can be drawn from its
+    /// centre: out to r^2 = 9, the largest cut-off, along its longest axis.
+    private static func reach(covarianceTrace: Float) -> Float { (18 * max(covarianceTrace, 0)).squareRoot() }
+
+    /// Instances drawn and in the scene, as of the last camera move.
+    private(set) var instanceCounts = (drawn: 0, total: 0)
 
     // Visible splats: footprints and their pixel bounding boxes in arbitrary
     // order, then depth keys and (box in tiles, footprint slot) entries as
@@ -289,7 +297,9 @@ final class Renderer {
         for cloud in clouds {
             let framing = cloud.bounds
             let reach = cloud.splats.reduce(Float(1e-6)) { max($0, simd_distance($1.position.xyz, framing.center)) }
-            described.append(Model(first: all.count, count: cloud.count, center: framing.center, radius: reach, framing: framing))
+            let margin = Renderer.reach(covarianceTrace: cloud.splats.reduce(Float(0)) { max($0, $1.covA.x + $1.covB.x + $1.covB.z) })
+            described.append(Model(first: all.count, count: cloud.count, center: framing.center, radius: reach,
+                                   margin: margin, framing: framing))
             all.append(contentsOf: cloud.splats)
         }
         // A bound model reserves room in the splat buffer; the first pose fills it in.
@@ -316,7 +326,15 @@ final class Renderer {
                                    vertexCount: vertices.count, boneCount: mesh.boneCount,
                                    pose: [simd_float4x4](repeating: matrix_identity_float4x4, count: mesh.boneCount)))
             let bounds = model.bounds
-            described.append(Model(first: all.count, count: model.splats.count, center: bounds.center, radius: bounds.radius, framing: bounds))
+            // A bound splat's covariance is J C J^T; its trace follows from the triangle's edges.
+            let widest = model.splats.reduce(Float(0)) { widest, splat in
+                let triangle = mesh.triangles[Int(splat.face)]
+                let e1 = mesh.positions[Int(triangle.y)] - mesh.positions[Int(triangle.x)]
+                let e2 = mesh.positions[Int(triangle.z)] - mesh.positions[Int(triangle.x)]
+                return max(widest, splat.cuu * simd_length_squared(e1) + 2 * splat.cuv * simd_dot(e1, e2) + splat.cvv * simd_length_squared(e2))
+            }
+            described.append(Model(first: all.count, count: model.splats.count, center: bounds.center, radius: bounds.radius,
+                                   margin: Renderer.reach(covarianceTrace: widest) * model.reach, framing: bounds))
             all.append(contentsOf: [GPUSplat](repeating: GPUSplat(position: .zero, covA: .zero, covB: .zero, color: .zero),
                                               count: model.splats.count))
         }
@@ -422,20 +440,34 @@ final class Renderer {
         return (centre, spheres.reduce(Float(1e-6)) { max($0, simd_distance($1.center, centre) + $1.radius) })
     }
 
-    /// What the cull pass needs for each instance under a given view.
-    private func gpuInstances(view: simd_float4x4) -> [GPUInstance] {
+    /// What the cull pass needs for each instance it has to look at under a
+    /// given view. An instance whose bounding sphere lies wholly outside the
+    /// view is left out, if instance culling is on.
+    private func gpuInstances(view: simd_float4x4, uniforms: Uniforms) -> [GPUInstance] {
+        // The view's side planes, a few pixels out to allow for the low-pass filter.
+        let slope = (uniforms.viewport * 0.5 + 8) / uniforms.focal
+        let slant = (1 + slope * slope).squareRoot()
+        var placed: [GPUInstance] = []
         var first = 0
-        return instances.map { instance in
+        for instance in instances {
             let model = models[instance.model]
             let modelView = view * instance.transform
+            if options.cullInstances {
+                let centre = modelView * SIMD4(model.center, 1)
+                let radius = (model.radius + model.margin) * instance.transform.linear.largestStretch * 1.02
+                let depth = -centre.z
+                if depth + radius < uniforms.near { continue }
+                if abs(centre.x) - depth * slope.x > radius * slant.x || abs(centre.y) - depth * slope.y > radius * slant.y { continue }
+            }
             let normal = modelView.linear.inverse.transpose
-            defer { first += model.count }
-            return GPUInstance(modelView: modelView,
-                               normal0: SIMD4(normal.columns.0, 0), normal1: SIMD4(normal.columns.1, 0),
-                               normal2: SIMD4(normal.columns.2, 0),
-                               eye: modelView.inverse.columns.3,
-                               first: UInt32(first), splat: UInt32(model.first), count: UInt32(model.count))
+            placed.append(GPUInstance(modelView: modelView,
+                                      normal0: SIMD4(normal.columns.0, 0), normal1: SIMD4(normal.columns.1, 0),
+                                      normal2: SIMD4(normal.columns.2, 0),
+                                      eye: modelView.inverse.columns.3,
+                                      first: UInt32(first), splat: UInt32(model.first), count: UInt32(model.count)))
+            first += model.count
         }
+        return placed
     }
 
     /// Splats that reached the screen, the tile size chosen and the tile
@@ -535,7 +567,19 @@ final class Renderer {
     private func encodePrepare(_ encoder: MTLComputeCommandEncoder, uniforms: inout Uniforms, view: simd_float4x4) -> Bool {
         // The instances get a fresh buffer each time: an earlier frame's
         // commands may not have run yet and must still see their own.
-        let placed = gpuInstances(view: view)
+        var placed = gpuInstances(view: view, uniforms: uniforms)
+        instanceCounts = (placed.count, instances.count)
+        // With nothing in view there is still a list to build, an empty one;
+        // one instance, whose splats will all be culled, keeps every pass in business.
+        if placed.isEmpty, let any = instances.first {
+            let model = models[any.model], modelView = view * any.transform
+            placed = [GPUInstance(modelView: modelView, normal0: SIMD4(1, 0, 0, 0), normal1: SIMD4(0, 1, 0, 0),
+                                  normal2: SIMD4(0, 0, 1, 0), eye: modelView.inverse.columns.3,
+                                  first: 0, splat: UInt32(model.first), count: UInt32(model.count))]
+        }
+        let looked = placed.reduce(0) { $0 + Int($1.count) }
+        uniforms.count = UInt32(looked)
+        uniforms.instanceCount = UInt32(placed.count)
         guard let visibleState, let visibleScratch, let entryState,
               let instanceBuffer = placed.withUnsafeBytes({
                   device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
@@ -580,7 +624,7 @@ final class Renderer {
         encoder.setBuffer(surfaceBuffer, offset: 0, index: 7)
         encoder.setBuffer(instanceBuffer, offset: 0, index: 8)
         encoder.dispatchThreadgroups(
-            MTLSize(width: (count + RadixSorter.group - 1) / RadixSorter.group, height: 1, depth: 1),
+            MTLSize(width: (looked + RadixSorter.group - 1) / RadixSorter.group, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: RadixSorter.group, height: 1, depth: 1))
         sorter.encodePrepare(encoder, state: visibleState)
 
@@ -762,7 +806,7 @@ final class Renderer {
         preparedFor = (view, size, options, sceneVersion)
 
         let splats = splatBuffer.contents().bindMemory(to: GPUSplat.self, capacity: models.reduce(0) { $0 + $1.count })
-        let placed = gpuInstances(view: view)
+        let placed = gpuInstances(view: view, uniforms: self.uniforms(camera: camera, size: size))
         let projected = projectedBuffer.contents().bindMemory(to: ProjectedSplat.self, capacity: count)
         let seeds = sortedSeeds.contents().bindMemory(to: SIMD2<UInt32>.self, capacity: count)
         let keys = keyBuffers[depthPasses % 2].contents().bindMemory(to: UInt32.self, capacity: count)

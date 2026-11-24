@@ -51,7 +51,9 @@ final class ViewerView: MTKView, MTKViewDelegate {
     private func updateStats() {
         let rate = fps.map { String(format: "%.0f fps", $0) } ?? "– fps"
         let visible = renderer.statistics.visible
-        let lines = ["\(rate)", "\(splatCount.formatted()) splats", "\(visible.formatted()) on screen"]
+        var lines = ["\(rate)", "\(splatCount.formatted()) splats", "\(visible.formatted()) on screen"]
+        let instances = renderer.instanceCounts
+        if instances.total > 1 { lines.append("\(instances.drawn) of \(instances.total) instances in view") }
         var scene = ["G  grid \(gridSide) x \(gridSide)", "P  turning \(spinning ? "on" : "off")"]
         if content?.isAnimated == true { scene.append("A  animation \(animating ? "on" : "off")") }
         statsLabel.stringValue = (lines + (showOptions ? [""] + renderer.options.summary + scene : ["H  options"])).joined(separator: "\n")
