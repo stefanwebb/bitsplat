@@ -678,7 +678,8 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
                                 thread Projected &out, thread ushort4 &box, thread Surface &surface,
                                 thread float &viewDepth, thread RayGaussian &ray,
                                 const device Harmonics *harmonics, uint splatIndex, const device Lamp *lamps,
-                                const device uint *shadow, const device float4 *probes, constant Sky &sky) {
+                                const device uint *shadow, const device float4 *probes, constant Sky &sky,
+                                const device uint *glassMap) {
     float3 position = float3(s.position);
     float3x3 R = unpackRotation(s.rotation);
     float motionFade = 1.0, motionGlow = 1.0;
@@ -841,6 +842,19 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     float3 worldPoint = (u.viewToWorld * float4(v, 1)).xyz;
     if (u.flags & FLAG_SKY) sunLight *= cloudLight(worldPoint, sky);
     if (u.shadowSize > 0) sunLight *= sunVisibility(v + normal * min(u.shadowBias, 1e30) * (1.0 + 2.0 * (1.0 - abs(dot(normal, u.light.xyz)))), u, shadow, thickness);
+    // Sunlight that has come through glass arrives in the glass's colour:
+    // the glass map says whether any lies between the sun and the splat.
+    float3 sunStain = float3(1);
+    if (u.shadowSize > 0 && u.glassBelow > 0.0) {
+        float3 at = (u.viewToLight * float4(v, 1)).xyz;
+        int2 texel = int2(floor(at.xy));
+        if (all(texel >= 0) && all(texel < int2(u.shadowSize))) {
+            uint key = glassMap[uint(texel.y) * u.shadowSize + uint(texel.x)];
+            if (key != 0xffffffffu && at.z * u.glassDepthScale > float(key >> 16) + 4.0) {
+                sunStain = float3((key >> 11) & 31u, (key >> 5) & 63u, key & 31u) / float3(31, 63, 31);
+            }
+        }
+    }
     // Highlights: the sun's and each lamp's, by the microfacet model, and
     // what the surface mirrors of the backdrop by Fresnel's law.
     float3 shine = float3(0);
@@ -906,7 +920,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
             // splat) lights it, wrapped around its shadow side, as it lights
             // leaves, ears and wax.
             float through = u.subsurface * u.sun * exp(-thickness / max(u.subsurfaceDepth, 1e-6) * 1.1) * saturate(0.5 - 0.5 * dot(normal, u.light.xyz));
-            rgb *= mix(u.light.w + (1.0 - u.light.w) * (1.4 * sunLight * max(dot(normal, u.light.xyz), 0.0) + through), 1.0, glow);
+            rgb *= mix(u.light.w + (1.0 - u.light.w) * (1.4 * sunLight * max(dot(normal, u.light.xyz), 0.0) * sunStain + through), float3(1.0), glow);
         }
         rgb = min(rgb * (1.0 - u.metallic * (u.specular > 0.0 ? 1.0 : 0.0)) + authored.rgb * lamped + shine, 1.0);
         if ((u.flags & FLAG_SHEEN) && (extras & 15u)) {
@@ -1188,7 +1202,8 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
                        const device Lamp *lamps [[buffer(13)]],
                        const device uint *shadow [[buffer(14)]],
                        const device float4 *probes [[buffer(15)]],
-                       constant Sky &sky [[buffer(16)]]) {
+                       constant Sky &sky [[buffer(16)]],
+                       const device uint *glassMap [[buffer(17)]]) {
     threadgroup atomic_uint sums[TILE_LEVELS];
     if (local < TILE_LEVELS) atomic_store_explicit(&sums[local], 0, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -1209,7 +1224,7 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
         const device Instance &instance = instances[low];
         uint splatIndex = instance.splat + (id - instance.first);
         Splat s = splats[splatIndex];
-        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray, harmonics, splatIndex, lamps, shadow, probes, sky)) {
+        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray, harmonics, splatIndex, lamps, shadow, probes, sky, glassMap)) {
             surface.splat = instance.splat + (id - instance.first);
             surface.instance = instance.index;
             // The tile follows the splat's colour, so a material keeps one texture.

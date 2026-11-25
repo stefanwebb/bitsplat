@@ -1589,6 +1589,7 @@ final class Renderer {
         encoder.setBuffer(uniforms.probeSide > 0 ? probeBuffer : rangeBuffer, offset: 0, index: 15)
         var sky = skyUniforms(view: view)
         encoder.setBytes(&sky, length: MemoryLayout<SkyUniforms>.stride, index: 16)
+        encoder.setBuffer(uniforms.shadowSize > 0 ? glassMap : rangeBuffer, offset: 0, index: 17)
         let framing = sceneBounds()
         let lamps = options.lamps.map { $0.gpu(view: view, center: framing.center, radius: framing.radius) }
         if !lamps.isEmpty, let buffer = lamps.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {

@@ -449,7 +449,9 @@ kernel void fog(uint2 pixel [[thread_position_in_grid]],
             float3 p = ray * (step * (float(i) + jitter));
             float3 at = (f.viewToLight * float4(p, 1)).xyz;
             int2 texel = int2(floor(at.xy));
-            if (any(texel < 0) || any(texel >= int2(f.shadowSize))) { lit += 1.0; continue; }
+            // Only within the scene: the haze beyond it would be one even
+            // glow over everything, with no shadows to shape it into shafts.
+            if (any(texel < 0) || any(texel >= int2(f.shadowSize))) continue;
             uint index = uint(texel.y) * f.shadowSize + uint(texel.x);
             if (at.z > as_type<float>(shadow[index]) + f.shadowBias) continue;
             // Light that has come through glass takes on its colour: the
@@ -595,7 +597,7 @@ kernel void glass(uint2 pixel [[thread_position_in_grid]],
     int2 bent = clamp(int2(pixel) - int2(round(slope * f.glassRefraction * 4.0)), int2(0), int2(f.size) - 1);
     float4 behind = color.read(uint2(bent));
     // Coloured glass absorbs more of what is not its colour the thicker it is.
-    float3 seen = behind.rgb * mix(float3(1), here.rgb, 1.0 - exp(-0.6 * here.a));
+    float3 seen = behind.rgb * mix(float3(1), here.rgb, 1.0 - exp(-1.5 * here.a));
     seen += 0.25 * saturate(length(slope) * 2.0) * float3(1.0, 1.0, 0.95);
     out.write(float4(saturate(seen), max(behind.a, saturate(here.a))), pixel);
 }
