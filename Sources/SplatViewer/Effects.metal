@@ -265,7 +265,11 @@ struct Finish {
     float glassRefraction; // art pixels the steepest glass bends the view by
     uint glassStep;        // texels of the glass texture per art pixel: 1, or 2 when supersampling
     float glassDepthScale; // the glass map's depth units per world unit
-    float pad1, pad2;
+    float bloom;           // how much the blurred bright parts add back
+    float bloomThreshold;  // the level above which a colour blooms
+    float bloomRadius;     // in art pixels
+    float halation;        // red glow round bright edges
+    float pad1, pad2, pad3;
 };
 
 // The view-space point a pixel's surface lies at, from its depth.
@@ -562,4 +566,57 @@ kernel void glass(uint2 pixel [[thread_position_in_grid]],
     float3 seen = behind.rgb * mix(float3(1), here.rgb, 1.0 - exp(-0.6 * here.a));
     seen += 0.25 * saturate(length(slope) * 2.0) * float3(1.0, 1.0, 0.95);
     out.write(float4(saturate(seen), max(behind.a, saturate(here.a))), pixel);
+}
+
+// MARK: Bloom and halation
+//
+// Bloom: what is brighter than a threshold spills light round itself. The
+// bright part is taken out, blurred by two passes of a Gaussian (across,
+// then down), and added back. Halation is film's red glow round bright
+// edges, where light scattered back through the emulsion: a wider, redder
+// share of the same blur.
+
+kernel void bloomBright(uint2 pixel [[thread_position_in_grid]],
+                        texture2d<float, access::read> color [[texture(0)]],
+                        texture2d<float, access::write> bright [[texture(1)]],
+                        constant Finish &f [[buffer(0)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    float3 c = color.read(pixel).rgb;
+    float level = max(c.r, max(c.g, c.b));
+    float over = max(level - f.bloomThreshold, 0.0) / max(1.0 - f.bloomThreshold, 1e-3);
+    bright.write(float4(c * (over / max(level, 1e-4)), 1), pixel);
+}
+
+// One pass of the blur, along `direction` (1, 0 or 0, 1), thirteen taps
+// spread over the bloom's radius.
+kernel void bloomBlur(uint2 pixel [[thread_position_in_grid]],
+                      texture2d<float, access::read> source [[texture(0)]],
+                      texture2d<float, access::write> blurred [[texture(1)]],
+                      constant Finish &f [[buffer(0)]],
+                      constant int2 &direction [[buffer(1)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    float3 sum = float3(0);
+    float total = 0.0;
+    float spacing = max(f.bloomRadius / 6.0, 1.0);
+    for (int i = -6; i <= 6; i++) {
+        int2 at = clamp(int2(pixel) + direction * int(round(float(i) * spacing)), int2(0), int2(f.size) - 1);
+        float w = exp(-float(i * i) / 18.0);
+        sum += w * source.read(uint2(at)).rgb;
+        total += w;
+    }
+    blurred.write(float4(sum / total, 1), pixel);
+}
+
+kernel void bloomAdd(uint2 pixel [[thread_position_in_grid]],
+                     texture2d<float, access::read> color [[texture(0)]],
+                     texture2d<float, access::read> depth [[texture(1)]],
+                     texture2d<float, access::read> normal [[texture(2)]],
+                     texture2d<float, access::write> out [[texture(3)]],
+                     texture2d<float, access::read> glow [[texture(4)]],
+                     constant Finish &f [[buffer(0)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    float4 c = color.read(pixel);
+    float3 g = glow.read(pixel).rgb;
+    c.rgb += f.bloom * g + f.halation * g * float3(1.0, 0.32, 0.18) * 2.0;
+    out.write(c, pixel);
 }

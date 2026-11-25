@@ -38,15 +38,22 @@ struct EffectOptions: Equatable {
     /// Glass: splats less opaque than this refract and tint what lies behind
     /// them instead of being blended over it, and stain sunbeams. 0 for none.
     var glassBelow: Float = 0
+    /// Bloom: colours brighter than `bloomThreshold` spill light round
+    /// themselves over `bloomRadius` art pixels, added back at this strength;
+    /// halation adds a wider red glow round bright edges, as on film.
+    var bloom: Float = 0
+    var bloomThreshold: Float = 0.75
+    var bloomRadius: Float = 6
+    var halation: Float = 0
 
     /// Whether any effect is on, which puts the image through the art grid.
-    var active: Bool { needsSurface || sky.on || water != nil || glassBelow > 0 }
+    var active: Bool { needsSurface || sky.on || water != nil || glassBelow > 0 || bloom > 0 || halation > 0 }
     /// Whether the sun's shadow map is wanted.
     var needsShadowMap: Bool { scatter > 0 }
     /// Whether the effects need each pixel's depth and normal.
     var needsSurface: Bool { ambientOcclusion > 0 || contactShadows > 0 || fog > 0 || scatter > 0 || water != nil }
 
-    static let usage = SkyOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE] [--fog DENSITY] [--fog-falloff RADII] [--fog-bands N] [--fog-color R,G,B] [--sunbeams S] [--water HEIGHT] [--water-clarity RADII] [--water-foam RADII] [--glass-below OPACITY]"
+    static let usage = SkyOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE] [--fog DENSITY] [--fog-falloff RADII] [--fog-bands N] [--fog-color R,G,B] [--sunbeams S] [--water HEIGHT] [--water-clarity RADII] [--water-foam RADII] [--glass-below OPACITY] [--bloom S] [--bloom-threshold T] [--bloom-radius PIXELS] [--halation S]"
 
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         func number(_ range: ClosedRange<Float>, _ what: String) throws -> Float {
@@ -64,6 +71,10 @@ struct EffectOptions: Equatable {
             let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
             guard numbers.count == 3 else { throw LoadError("--fog-color expects R,G,B") }
             fogColor = SIMD3(numbers[0], numbers[1], numbers[2])
+        case "--bloom": bloom = try number(0...4, "a strength from 0 to 4")
+        case "--bloom-threshold": bloomThreshold = try number(0...0.99, "a level from 0 to 0.99")
+        case "--bloom-radius": bloomRadius = try number(1...128, "a radius from 1 to 128 art pixels")
+        case "--halation": halation = try number(0...4, "a strength from 0 to 4")
         case "--glass-below": glassBelow = try number(0...1.01, "an opacity from 0 to 1")
         case "--water": water = try number(-2...4, "a height in scene radii above its foot")
         case "--water-clarity": waterClarity = try number(0.01...100, "a distance in scene radii")
@@ -108,7 +119,11 @@ struct FinishUniforms {
     var glassRefraction: Float = 0
     var glassStep: UInt32 = 1
     var glassDepthScale: Float = 0
-    var pad1: Float = 0, pad2: Float = 0
+    var bloom: Float = 0
+    var bloomThreshold: Float = 0.75
+    var bloomRadius: Float = 6
+    var halation: Float = 0
+    var pad1: Float = 0, pad2: Float = 0, pad3: Float = 0
 }
 
 /// A procedural sky behind the scene: a gradient from horizon to zenith,

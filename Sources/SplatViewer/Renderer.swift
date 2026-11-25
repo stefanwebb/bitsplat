@@ -1242,6 +1242,29 @@ final class Renderer {
             runEffect(kernel)
         }
         if onArtGrid, effects.ambientOcclusion > 0 { runEffect(ambientOcclusionKernel) }
+        if onArtGrid, effects.bloom > 0 || effects.halation > 0, let bright = bloomBrightKernel, let blur = bloomBlurKernel, let add = bloomAddKernel,
+           let scratch = scratchTextures(width: drawWidth, height: drawHeight), let current = sceneColor {
+            finish.bloom = effects.bloom
+            finish.bloomThreshold = effects.bloomThreshold
+            finish.halation = effects.halation
+            // Halation reaches further than bloom.
+            finish.bloomRadius = effects.bloomRadius * (effects.halation > 0 && effects.bloom == 0 ? 2 : 1)
+            encoder.setBytes(&finish, length: MemoryLayout<FinishUniforms>.stride, index: 0)
+            encoder.setTexture(current, index: 0)
+            encoder.setTexture(scratch.0, index: 1)
+            runOnGrid(bright)
+            var across = SIMD2<Int32>(1, 0), down = SIMD2<Int32>(0, 1)
+            encoder.setTexture(scratch.0, index: 0)
+            encoder.setTexture(scratch.1, index: 1)
+            encoder.setBytes(&across, length: 8, index: 1)
+            runOnGrid(blur)
+            encoder.setTexture(scratch.1, index: 0)
+            encoder.setTexture(scratch.0, index: 1)
+            encoder.setBytes(&down, length: 8, index: 1)
+            runOnGrid(blur)
+            encoder.setTexture(scratch.0, index: 4)
+            runEffect(add)
+        }
         if onArtGrid, effects.fog > 0 || effects.scatter > 0, let kernel = fogKernel {
             let (center, radius) = sceneBounds()
             finish.fogColor = SIMD4(effects.fogColor ?? (effects.sky.on ? effects.sky.horizon : SIMD3(options.background.x, options.background.y, options.background.z)), 1)
@@ -1543,6 +1566,24 @@ final class Renderer {
     private lazy var drawSkyKernel = try? makeKernel("drawSky")
     private lazy var fogKernel = try? makeKernel("fog")
     private lazy var waterKernel = try? makeKernel("water")
+    private lazy var bloomBrightKernel = try? makeKernel("bloomBright")
+    private lazy var bloomBlurKernel = try? makeKernel("bloomBlur")
+    private lazy var bloomAddKernel = try? makeKernel("bloomAdd")
+    private var scratch: (MTLTexture, MTLTexture)?
+
+    /// Two more textures the size of the art grid, for passes that need room to work.
+    private func scratchTextures(width: Int, height: Int) -> (MTLTexture, MTLTexture)? {
+        if let scratch, scratch.0.width >= width, scratch.0.height >= height, scratch.0.width * scratch.0.height <= 4 * width * height { return scratch }
+        func texture() -> MTLTexture? {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
+            descriptor.usage = [.shaderWrite, .shaderRead]
+            descriptor.storageMode = .private
+            return device.makeTexture(descriptor: descriptor)
+        }
+        guard let a = texture(), let b = texture() else { return nil }
+        scratch = (a, b)
+        return scratch
+    }
     private lazy var shadowSplatsKernel = try? makeKernel("shadowSplats")
 
     private func makeKernel(_ name: String) throws -> MTLComputePipelineState {
