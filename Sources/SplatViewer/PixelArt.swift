@@ -98,6 +98,8 @@ struct PixelArtOptions: Equatable {
     /// movement uncovers starts afresh. It follows turns and moving objects,
     /// where `hysteresis` follows only pans.
     var surfaceHistory = false
+    /// Floyd-Steinberg error diffusion to the palette instead of a pattern.
+    var errorDiffusion = false
     /// Fill pinholes: a pixel that shows nothing, or something far behind,
     /// between two neighbours on one surface takes the nearer one's colour.
     var fillHoles = false
@@ -310,7 +312,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--splat-shape circle|square|diamond|hexagon|triangle|star|cross] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--snap-splats] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--cycle START,LENGTH[,RATE]] [--dither AMOUNT] [--surface-history] [--fill-holes] [--clean-pixels] [--supersample] [--dither-pattern bayer|blue|checker|diagonal|halftone|engraving|stipple] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--splat-shape circle|square|diamond|hexagon|triangle|star|cross] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--snap-splats] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--cycle START,LENGTH[,RATE]] [--dither AMOUNT] [--surface-history] [--error-diffusion] [--fill-holes] [--clean-pixels] [--supersample] [--dither-pattern bayer|blue|checker|diagonal|halftone|engraving|stipple] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges || coverageEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) | (snapSplats ? 4096 : 0) }
@@ -378,6 +380,7 @@ struct PixelArtOptions: Equatable {
             guard numbers.count == 2 || numbers.count == 3, numbers[0] >= 0, numbers[1] >= 2 else { throw LoadError("--cycle expects START,LENGTH[,RATE]") }
             cycle = PaletteCycle(start: Int(numbers[0]), length: Int(numbers[1]), rate: numbers.count == 3 ? numbers[2] : 8)
         case "--surface-history": surfaceHistory = true
+        case "--error-diffusion": errorDiffusion = true
         case "--fill-holes": fillHoles = true
         case "--clean-pixels": cleanPixels = true
         case "--supersample": supersample = true

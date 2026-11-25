@@ -891,3 +891,55 @@ kernel void presentASCII(uint2 pixel [[thread_position_in_grid]],
     float3 ink = mean / max(max(mean.r, max(mean.g, mean.b)), 1e-3) * saturate(level * 1.6 + 0.25);
     target.write(float4(inked ? ink : float3(0), 1), pixel);
 }
+
+// MARK: Error diffusion
+//
+// Floyd-Steinberg dithering to the palette: each pixel takes its nearest
+// entry and hands what that got wrong on to the pixels not yet done, 7/16 to
+// the right and 3, 5 and 1/16 to the three below. Error diffusion is serial
+// by nature, but only along a wavefront: a row can go as soon as the row
+// above is two pixels ahead of it. So one thread takes each row, and at
+// step s the thread for row r does pixel s - 2r; a barrier between steps
+// keeps the wavefront in order. Rows beyond the thread group's size are done
+// in further bands, each starting from the errors the last left behind.
+
+// Must match `ResolveUniforms` in PixelArt.swift (as `Resolve` above).
+kernel void diffuseErrors(uint row [[thread_index_in_threadgroup]],
+                          uint rows [[threads_per_threadgroup]],
+                          texture2d<float, access::read> image [[texture(0)]],
+                          texture2d<float, access::write> out [[texture(1)]],
+                          texture2d<uint, access::write> chosen [[texture(2)]],
+                          const device PaletteEntry *palette [[buffer(0)]],
+                          constant Resolve &r [[buffer(1)]],
+                          device float4 *errors [[buffer(2)]]) {
+    uint width = r.size.x, height = r.size.y;
+    for (uint y = row; y < height; y += rows) {
+        for (uint x = 0; x < width; x++) errors[y * width + x] = float4(0);
+    }
+    threadgroup_barrier(mem_flags::mem_device);
+    for (uint band = 0; band < height; band += rows) {
+        uint y = band + row;
+        float3 carried = float3(0);
+        for (uint step = 0; step < width + 2 * rows; step++) {
+            int x = int(step) - 2 * int(row);
+            if (y < height && x >= 0 && x < int(width)) {
+                uint2 at = uint2(x, y);
+                float3 c = image.read(at).rgb;
+                bool empty = all(abs(c - r.background.rgb) < 1.0 / 255.0);
+                float3 wanted = empty ? c : saturate(c + carried + errors[y * width + uint(x)].rgb);
+                uint best = nearestEntry(wanted, palette, r.paletteCount, r.match, r.chromaWeight, r.lightnessScale, r.lightnessOffset);
+                float3 error = empty ? float3(0) : wanted - palette[best].day.rgb;
+                carried = error * (7.0 / 16.0);
+                if (y + 1 < height) {
+                    device float4 *below = errors + (y + 1) * width;
+                    if (x > 0) below[x - 1].rgb += error * (3.0 / 16.0);
+                    below[x].rgb += error * (5.0 / 16.0);
+                    if (x + 1 < int(width)) below[x + 1].rgb += error * (1.0 / 16.0);
+                }
+                out.write(float4(palette[best].rgb.rgb, 1), at);
+                chosen.write(uint4(best), at);
+            }
+            threadgroup_barrier(mem_flags::mem_device);
+        }
+    }
+}

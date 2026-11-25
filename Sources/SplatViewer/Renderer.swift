@@ -1305,8 +1305,10 @@ final class Renderer {
         if onArtGrid, pixel.stylises, let art, let sceneColor, let sceneSurface {
             updatePalette()
             updateMood()
+            // With error diffusion the palette is applied afterwards, by its own pass.
+            let diffusing = pixel.errorDiffusion && paletteBuffer != nil && diffuseErrorsKernel != nil
             var stylise = StyliseUniforms(size: SIMD2(UInt32(drawWidth), UInt32(drawHeight)),
-                                          paletteCount: UInt32(paletteBuffer == nil ? 0 : paletteCount), dither: pixel.dither,
+                                          paletteCount: UInt32(paletteBuffer == nil || diffusing ? 0 : paletteCount), dither: pixel.dither,
                                           chromaWeight: paletteMatch.chromaWeight, lightnessScale: paletteMatch.lightnessScale,
                                           lightnessOffset: paletteMatch.lightnessOffset,
                                           outlines: (pixel.outlines ? 1 : 0) | (pixel.creases ? 2 : 0) | (pixel.partLines ? 16 : 0),
@@ -1383,6 +1385,24 @@ final class Renderer {
                 MTLSize(width: drawWidth, height: drawHeight, depth: 1),
                 threadsPerThreadgroup: MTLSize(width: width, height: styliseKernel.maxTotalThreadsPerThreadgroup / width, depth: 1))
             target = art.styled
+            if diffusing, let kernel = diffuseErrorsKernel {
+                let errorBytes = drawWidth * drawHeight * 16
+                if (errorBuffer?.length ?? 0) < errorBytes { errorBuffer = device.makeBuffer(length: errorBytes, options: .storageModePrivate) }
+                var resolve = ResolveUniforms(size: SIMD2(UInt32(drawWidth), UInt32(drawHeight)), paletteCount: UInt32(paletteCount),
+                                              match: pixel.paletteMatch.code, chromaWeight: paletteMatch.chromaWeight,
+                                              lightnessScale: paletteMatch.lightnessScale, lightnessOffset: paletteMatch.lightnessOffset,
+                                              background: options.background)
+                encoder.setComputePipelineState(kernel)
+                encoder.setTexture(art.styled, index: 0)
+                encoder.setTexture(art.spareStyled, index: 1)
+                encoder.setTexture(art.chosen[turn], index: 2)
+                encoder.setBuffer(paletteBuffer, offset: 0, index: 0)
+                encoder.setBytes(&resolve, length: MemoryLayout<ResolveUniforms>.stride, index: 1)
+                encoder.setBuffer(errorBuffer, offset: 0, index: 2)
+                let rows = min(drawHeight, kernel.maxTotalThreadsPerThreadgroup)
+                encoder.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: rows, height: 1, depth: 1))
+                target = art.spareStyled
+            }
         }
         // Effects on the finished pixels.
         if onArtGrid, effects.finishing, let art {
@@ -1627,6 +1647,8 @@ final class Renderer {
     private lazy var bloomBlurKernel = try? makeKernel("bloomBlur")
     private lazy var bloomAddKernel = try? makeKernel("bloomAdd")
     private lazy var chromaticKernel = try? makeKernel("chromatic")
+    private lazy var diffuseErrorsKernel = try? makeKernel("diffuseErrors")
+    private var errorBuffer: MTLBuffer?
     private lazy var frameKernel = try? makeKernel("frame")
     private lazy var presentASCIIKernel = try? makeKernel("presentASCII")
     private lazy var gradeKernel = try? makeKernel("grade")
