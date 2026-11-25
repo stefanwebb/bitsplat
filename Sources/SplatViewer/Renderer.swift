@@ -1256,11 +1256,16 @@ final class Renderer {
 
     /// Renders offscreen and returns BGRA8 pixels (rows top to bottom).
     func snapshot(camera: Camera, width: Int, height: Int) -> [UInt8]? {
-        guard let texture = renderOffscreen(camera: camera, width: width, height: height)?.texture else { return nil }
+        timedSnapshot(camera: camera, width: width, height: height)?.pixels
+    }
+
+    /// The same, with the GPU time the frame took.
+    func timedSnapshot(camera: Camera, width: Int, height: Int) -> (pixels: [UInt8], gpuSeconds: Double)? {
+        guard let (texture, seconds) = renderOffscreen(camera: camera, width: width, height: height) else { return nil }
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         texture.getBytes(&pixels, bytesPerRow: width * 4,
                          from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
-        return pixels
+        return (pixels, seconds)
     }
 
     /// Runs the camera-dependent passes on their own and checks the result on

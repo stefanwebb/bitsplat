@@ -39,6 +39,11 @@ var orbitFrames = 0                 // frames of camera movement rendered before
 var orbitStep: Float = 0.02         // radians the camera turns per such frame
 var snapshotYaw: Float?             // the snapshot camera's direction, in place of the default
 var snapshotPitch: Float?
+var recordPath: String?             // a video to render, frame by frame, instead of opening a window
+var recordSeconds: Double = 20
+var recordHold: Double = 3          // seconds the camera stays put before it starts to turn
+var recordTurn: Float = 0.1         // radians a second it then turns (the viewer's P turns the model at 0.8)
+var recordAudio: String?            // a sound file to lay under it
 var renderOptions = RenderOptions()
 var arguments = CommandLine.arguments.dropFirst()
 while let argument = arguments.popFirst() {
@@ -87,6 +92,21 @@ while let argument = arguments.popFirst() {
     case "--orbit-step":
         guard let step = Float(arguments.popFirst() ?? "") else { fail("--orbit-step expects radians per frame") }
         orbitStep = step
+    case "--record":
+        guard let path = arguments.popFirst() else { fail("--record needs an output path") }
+        recordPath = path
+    case "--seconds":
+        guard let seconds = Double(arguments.popFirst() ?? ""), (0.1...600).contains(seconds) else { fail("--seconds expects a length from 0.1 to 600") }
+        recordSeconds = seconds
+    case "--hold":
+        guard let seconds = Double(arguments.popFirst() ?? ""), seconds >= 0 else { fail("--hold expects a number of seconds") }
+        recordHold = seconds
+    case "--turn":
+        guard let rate = Float(arguments.popFirst() ?? "") else { fail("--turn expects radians a second") }
+        recordTurn = rate
+    case "--audio":
+        guard let path = arguments.popFirst() else { fail("--audio needs a sound file") }
+        recordAudio = path
     case "--time":
         guard let time = Float(arguments.popFirst() ?? "") else { fail("--time expects a number of seconds") }
         poseTime = time
@@ -94,6 +114,7 @@ while let argument = arguments.popFirst() {
         print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS]] [--verify-sort] [--benchmark]")
         print("scene: [--demo \(SceneContent.demos.joined(separator: "|")) [--time SECONDS]] [--grid N] [--spin]")
         print("snapshot: [--orbit FRAMES [--orbit-step RADIANS]]   (turn the camera into the view first)")
+        print("video: --record out.mp4 [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--seconds S] [--hold S] [--turn RADIANS_PER_SECOND] [--audio FILE]   (needs ffmpeg)")
         print("render options: \(RenderOptions.usage)")
         exit(0)
     default:
@@ -403,6 +424,97 @@ if let snapshotPath {
             }.joined(separator: " "))
         }
         print("Wrote \(snapshotPath) (\(cloud.splatCount) splats, \(width)x\(height))")
+        exit(0)
+    } catch {
+        fail(error.localizedDescription)
+    }
+}
+
+// MARK: Video
+
+// Renders a video frame by frame at 60 frames a second and hands the frames
+// to ffmpeg: the camera holds its view, then turns slowly about the scene,
+// while the scene's animation runs. The viewer's folded-up readout is drawn
+// on each frame as the window would show it at two pixels to the point; its
+// frame rate is the one measured while rendering (GPU time per frame), which
+// a window can show no higher than the display's refresh rate.
+if let recordPath {
+    do {
+        let cloud = try loadScene(for: "--record")
+        var camera = Camera()
+        camera.frame(center: renderer.sceneBounds().center, radius: renderer.sceneBounds().radius)
+        camera.distance *= snapshotZoom
+        if let snapshotYaw { camera.yaw = snapshotYaw }
+        if let snapshotPitch { camera.pitch = snapshotPitch }
+        let (width, height) = snapshotSize, rate = 60.0, start = camera.yaw
+        guard let ffmpeg = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"].first(where: FileManager.default.isExecutableFile) else {
+            fail("--record needs ffmpeg")
+        }
+        // The frames first go, losslessly and with as little work as can
+        // be, to a file beside the video; the real encoding is done once
+        // rendering is over, so that it does not slow the frames being timed.
+        let rough = recordPath + ".frames.mkv"
+        let encoder = Process(), frames = Pipe()
+        encoder.executableURL = URL(fileURLWithPath: ffmpeg)
+        encoder.arguments = ["-y", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "bgra", "-video_size", "\(width)x\(height)",
+                             "-framerate", "\(Int(rate))", "-i", "pipe:0", "-c:v", "libx264rgb", "-preset", "ultrafast", "-qp", "0", "-threads", "2", rough]
+        var inputs = ["-y", "-loglevel", "error", "-i", rough]
+        var sound: [String] = []
+        if let recordAudio {
+            inputs += ["-i", recordAudio]
+            let fade = min(1.5, recordSeconds / 4)
+            sound = ["-af", "afade=t=in:d=\(fade),afade=t=out:st=\(recordSeconds - fade):d=\(fade)", "-c:a", "aac", "-b:a", "192k"]
+        }
+        // Dithered pixel art is hard on a video codec, so it is given plenty of bits.
+        let finish = Process()
+        finish.executableURL = encoder.executableURL
+        finish.arguments = inputs + ["-c:v", "libx264", "-preset", "slow", "-crf", "14", "-pix_fmt", "yuv420p",
+                                      "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+                                      "-vf", "scale=out_color_matrix=bt709:out_range=tv",
+                                      "-movflags", "+faststart"] + sound + ["-t", "\(recordSeconds)", recordPath]
+        encoder.standardInput = frames
+        try encoder.run()
+
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 24, weight: .medium), ceiling = Double(NSScreen.main?.maximumFramesPerSecond ?? 60)
+        var shown: String?, spent = 0.0, counted = 0
+        let total = Int((recordSeconds * rate).rounded())
+        for frame in 0..<total {
+            let now = Double(frame) / rate
+            // The turn eases in over two seconds, so the camera does not lurch off.
+            let turning = max(now - recordHold, 0), eased = turning < 2 ? turning * turning / 4 : turning - 1
+            camera.yaw = start + recordTurn * Float(eased)
+            if cloud.isAnimated { cloud.pose(in: renderer, time: (poseTime ?? 0) + Float(now)) }
+            guard var (pixels, seconds) = renderer.timedSnapshot(camera: camera, width: width, height: height) else { fail("render failed") }
+            spent += seconds
+            counted += 1
+            if shown == nil || frame % 30 == 0 {            // the readout is refreshed twice a second, as in the window
+                let fps = frame == 0 ? "– fps" : String(format: "%.0f fps", min(Double(counted) / spent, ceiling))
+                shown = [fps, "\(cloud.splatCount.formatted()) splats", "\(renderer.statistics.visible.formatted()) on screen", "H  options"].joined(separator: "\n")
+                if frame > 0 { (spent, counted) = (0, 0) }
+            }
+            let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+            if let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info), let shown {
+                let text = NSAttributedString(string: shown, attributes: [.font: font, .foregroundColor: NSColor.white])
+                let size = text.boundingRect(with: NSSize(width: 4000, height: 4000), options: [.usesLineFragmentOrigin]).size
+                let box = CGRect(x: 20, y: CGFloat(height) - 20 - ceil(size.height), width: ceil(size.width) + 8, height: ceil(size.height))
+                context.setFillColor(NSColor.black.withAlphaComponent(0.45).cgColor)
+                context.fill(box)
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+                text.draw(with: box.insetBy(dx: 4, dy: 0), options: [.usesLineFragmentOrigin])
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            try frames.fileHandleForWriting.write(contentsOf: Data(pixels))
+        }
+        try frames.fileHandleForWriting.close()
+        encoder.waitUntilExit()
+        guard encoder.terminationStatus == 0 else { fail("ffmpeg failed") }
+        try finish.run()
+        finish.waitUntilExit()
+        try? FileManager.default.removeItem(atPath: rough)
+        guard finish.terminationStatus == 0 else { fail("ffmpeg failed") }
+        print("Wrote \(recordPath) (\(total) frames, \(width)x\(height))")
         exit(0)
     } catch {
         fail(error.localizedDescription)
