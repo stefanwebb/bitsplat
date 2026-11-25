@@ -144,6 +144,7 @@ constant bool OWNER_TAKES_ALL [[function_constant(4)]];   // the nearest splat t
 constant bool SQUARE_SPLATS [[function_constant(5)]];     // splats are rectangles along their own axes, not ellipses
 constant bool TOP_K [[function_constant(7)]];             // each pixel blends only its few nearest surfaces, in exact order
 constant bool DEPTH_TEST [[function_constant(6)]];        // a pixel's owner is the splat whose surface is nearest along the pixel's own ray
+constant bool COVERAGE_EDGES [[function_constant(8)]];    // with hard edges: a splat's alpha follows how much of its Gaussian covers the pixel, in a short ramp
 
 // A hard-edged splat is fully there out to r^2 = HARD_EDGE, where a Gaussian
 // would have faded to a sixth, and gone within a narrow band either side.
@@ -1062,7 +1063,10 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
             r2 = max((mid + spread) * along * along, max(mid - spread, 0.0) * across * across);
             if (2.0 * r2 > p.cut) continue;
         }
-        float falloff = HARD_EDGES ? saturate((HARD_EDGE + HARD_BAND - r2) / (2.0 * HARD_BAND)) : exp(-r2);
+        // Coverage edges: solid where the Gaussian is above about a quarter,
+        // gone below a sixth, with a short smooth ramp between, which keeps
+        // surfaces hard-edged without the rim aliasing of a crisp disc.
+        float falloff = HARD_EDGES ? (COVERAGE_EDGES ? smoothstep(0.16, 0.30, exp(-r2)) : saturate((HARD_EDGE + HARD_BAND - r2) / (2.0 * HARD_BAND))) : exp(-r2);
         Fragment f = { float4(float3(p.color.rgb), float(p.color.a) * falloff), 0.0, slot };
         if (TOP_K) {
             // Blend only the pixel's k nearest surfaces, ordered by where

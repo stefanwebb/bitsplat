@@ -131,7 +131,8 @@ final class Renderer {
         static let squareSplats = RasterFeatures(rawValue: 1 << 5)  // SQUARE_SPLATS
         static let depthTest = RasterFeatures(rawValue: 1 << 6)     // DEPTH_TEST
         static let topK = RasterFeatures(rawValue: 1 << 7)          // TOP_K
-        static let count = 8
+        static let coverageEdges = RasterFeatures(rawValue: 1 << 8) // COVERAGE_EDGES
+        static let count = 9
     }
 
     private var depthPasses: Int { options.depthBits / 8 }      // the sort takes 8 bits a pass
@@ -1046,7 +1047,8 @@ final class Renderer {
         if options.sortWindow { features.insert([.window, .trackDepth]) }
         if options.show == .sortError { features.insert(.trackDepth) }
         if recordOcclusion { features.insert(.occlusion) }
-        if pixel.hardEdges { features.insert(.hardEdges) }
+        if pixel.hardEdges || pixel.coverageEdges { features.insert(.hardEdges) }
+        if pixel.coverageEdges { features.insert(.coverageEdges) }
         if pixel.ownerTakesAll { features.insert(.ownerTakesAll) }
         if pixel.ownerTakesAll && pixel.depthTest { features.insert(.depthTest) }
         if pixel.topK > 0 { features.insert(.topK) }

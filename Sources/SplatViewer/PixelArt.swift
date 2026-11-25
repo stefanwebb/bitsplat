@@ -19,6 +19,9 @@ struct PixelArtOptions: Equatable {
     /// Draw each splat as a flat disc with a crisp rim instead of a soft
     /// blob, at full opacity however small it is.
     var hardEdges = false
+    /// Coverage edges: hard-edged splats whose alpha ramps smoothly from a
+    /// sixth to a quarter of the Gaussian's height, instead of a crisp rim.
+    var coverageEdges = false
     /// No blending: the nearest splat that is at least half opaque at a
     /// pixel is that pixel's colour, whole. For opaque models. The reorder
     /// window has nothing to reorder with this on.
@@ -283,10 +286,10 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--surface-history] [--fill-holes] [--clean-pixels] [--supersample] [--dither-pattern bayer|blue] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--surface-history] [--fill-holes] [--clean-pixels] [--supersample] [--dither-pattern bayer|blue] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
-    var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
+    var flags: UInt32 { (hardEdges || coverageEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
 
     static let mostColors = 64      // must match PALETTE_MAX
 
@@ -302,6 +305,7 @@ struct PixelArtOptions: Equatable {
             }
             (tiedToModel, pixelsAcross) = (true, across)
         case "--hard-edges": hardEdges = true
+        case "--coverage-edges": coverageEdges = true
         case "--winner-takes-all": ownerTakesAll = true
         case "--depth-test": (ownerTakesAll, depthTest) = (true, true)
         case "--top-k":
