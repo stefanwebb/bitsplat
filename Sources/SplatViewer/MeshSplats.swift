@@ -28,6 +28,12 @@ struct SkinnedMesh {
     /// light through: a lamp, a cloud.
     var glow: Float = 0
     var glows: [Float] = []                     // per triangle, as `glow` was when it was added; 0 where missing
+    /// How much faces added from now on shine like water, 0 to 1: seen at a
+    /// glancing angle they mirror the backdrop (the sky), seen from above
+    /// they show their own colour, and they glint where they throw the
+    /// light towards the camera.
+    var sheen: Float = 0
+    var sheens: [Float] = []                    // per triangle, as `sheen` was when it was added; 0 where missing
 
     /// The surface normal at each vertex: the normals of the triangles that
     /// meet there, averaged with each triangle's area as its weight. Vertices
@@ -83,7 +89,7 @@ struct BoundSplat {
     var cuv: Float
     var cvv: Float
     var color: UInt32       // rgba, 8 bits each, r lowest
-    var ramp: UInt32 = 0    // low 24 bits: the number of its colour ramp, which the renderer fills in; high 8: how much it glows
+    var ramp: UInt32 = 0    // low 24 bits: the number of its colour ramp, which the renderer fills in; then 4 bits of sheen and 4 of glow
 }
 
 /// Must match `SkinVertex` in Shaders.metal.
@@ -152,7 +158,8 @@ struct BoundModel {
             let n = min(max(1, Int((longest / (spacing * grain)).rounded(.up))), 64)
             // A uniform triangle's covariance in (u, v) is [[2, -1], [-1, 2]] / 36.
             let scale = coverage * coverage / Float(n * n) / 36
-            let glow = UInt32(min(max(face < mesh.glows.count ? mesh.glows[face] : 0, 0), 1) * 255 + 0.5) << 24
+            func nibble(_ values: [Float]) -> UInt32 { UInt32(min(max(face < values.count ? values[face] : 0, 0), 1) * 15 + 0.5) }
+            let glow = nibble(mesh.glows) << 28 | nibble(mesh.sheens) << 24
             let colors = (mesh.colors[Int(triangle.x)], mesh.colors[Int(triangle.y)], mesh.colors[Int(triangle.z)])
             func add(_ u: Float, _ v: Float) {
                 let rgb = simd_clamp(colors.0 * (1 - u - v) + colors.1 * u + colors.2 * v, .zero, SIMD3(repeating: 1))

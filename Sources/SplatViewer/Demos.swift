@@ -91,6 +91,8 @@ extension SkinnedMesh {
             grains.append(grain)
             glows.append(contentsOf: repeatElement(0, count: max(triangles.count - 1 - glows.count, 0)))
             glows.append(glow)
+            sheens.append(contentsOf: repeatElement(0, count: max(triangles.count - 1 - sheens.count, 0)))
+            sheens.append(sheen)
         }
     }
 

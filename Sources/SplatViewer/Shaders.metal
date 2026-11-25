@@ -123,6 +123,7 @@ struct Instance {
 #define FLAG_OWNER 128u        // one splat owns each pixel; there is no blending
 #define FLAG_SQUARE 256u       // splats are rectangles along their own axes, not ellipses
 #define FLAG_RAMPS 512u        // a splat's colour is a shade of its ramp, not its own
+#define FLAG_SHEEN 1024u       // surfaces with a sheen mirror the backdrop and glint
 
 #define OCCLUSION_BLOCK 16u    // pixels along a block's edge; must match Renderer.occlusionBlock
 
@@ -246,7 +247,7 @@ struct BoundSplat {
     float u, v;            // position in the triangle: v1 + u (v2 - v1) + v (v3 - v1)
     float cuu, cuv, cvv;   // covariance in (u, v) coordinates
     uint color;            // rgba, 8 bits each, r lowest
-    uint ramp;             // low 24 bits: the number of its colour ramp; high 8: how much it glows
+    uint ramp;             // low 24 bits: the number of its colour ramp; then 4 bits of sheen and 4 of glow
 };
 
 // Per vertex: the weighted sum of where each of its bones would carry it.
@@ -319,7 +320,7 @@ kernel void rebuildSplats(uint id [[thread_position_in_grid]],
     s.position = origin + b.u * e1 + b.v * e2;
     s.color = b.color;
     s.rotation = packRotation(float3x3(a1, a2, normal));     // the third axis, of no extent, is the normal
-    // The glow rides in the fraction of the ramp number.
+    // The glow and sheen ride in the fraction of the ramp number.
     s.scale = half4(float4(min(sqrt(lambda), 65000.0), 0, float(b.ramp & 0xFFFFFFu) + float(b.ramp >> 24) * (0.9 / 255.0)));
     splats[id] = s;
 }
@@ -484,10 +485,31 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
             }
         }
         rgb = ramp[shade].rgb;
-    } else if (u.flags & FLAG_LIT) {
-        // A splat that glows shows that share of its colour whatever the light does.
-        float glow = saturate(fract(float(half4(s.scale).w)) / 0.9);
-        rgb *= mix(u.light.w + (1.0 - u.light.w) * 1.4 * max(dot(normal, u.light.xyz), 0.0), 1.0, glow);
+    } else {
+        uint extras = uint(fract(float(half4(s.scale).w)) / 0.9 * 255.0 + 0.5);
+        if (u.flags & FLAG_LIT) {
+            // A splat that glows shows that share of its colour whatever the light does.
+            float glow = float(extras >> 4) / 15.0;
+            rgb *= mix(u.light.w + (1.0 - u.light.w) * 1.4 * max(dot(normal, u.light.xyz), 0.0), 1.0, glow);
+        }
+        if ((u.flags & FLAG_SHEEN) && (extras & 15u)) {
+            // A surface with a sheen, like water. Where it leans towards
+            // the light it is paler and greener, as waves are with the sun
+            // in them, and where it leans away, darker (level water, under
+            // a light as high as this one, is in between and keeps its own
+            // colour). The more glancing the view, the more of what it
+            // shows is the sky mirrored in it (Schlick's approximation of
+            // Fresnel reflection); and where it throws the light straight
+            // at the camera, it glints.
+            float sheen = float(extras & 15u) / 15.0;
+            float3 toEye = -normalize(v);
+            float lean = clamp((dot(normal, u.light.xyz) - 0.8) / 0.14, -1.0, 1.0);
+            rgb = max(rgb + sheen * lean * (lean > 0.0 ? float3(0.07, 0.25, 0.22) : float3(0.05, 0.11, 0.05)), 0.0);
+            float mirror = 0.02 + 0.98 * pow(1.0 - saturate(dot(normal, toEye)), 5.0);
+            rgb = mix(rgb, u.background.rgb, sheen * mirror);
+            float glint = pow(saturate(dot(normal, normalize(u.light.xyz + toEye))), 160.0);
+            rgb = min(rgb + sheen * glint * float3(1.0, 0.96, 0.84), 1.0);
+        }
     }
 
     // Its plane for depth holds the points where rays near the centre's meet

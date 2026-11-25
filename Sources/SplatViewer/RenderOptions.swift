@@ -75,6 +75,10 @@ struct RenderOptions: Equatable {
     /// its own spot, blended across its triangle, instead of the triangle's
     /// one flat normal. Off, the mesh shows as facets.
     var smoothNormals = true
+    /// On surfaces a model marks as having a sheen (water): mirror the
+    /// backdrop at glancing angles and glint in the light. Works with
+    /// lighting on or off.
+    var sheen = true
     /// Bits in the depth sort's key, 16 or 24. 24 takes one more sorting
     /// pass and separates splats that are very close in depth.
     var depthBits = 16
@@ -84,7 +88,7 @@ struct RenderOptions: Equatable {
 
     /// Bit flags as the shaders read them. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 {
-        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0) | pixel.flags
+        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0) | (sheen ? 1024 : 0) | pixel.flags
     }
 
     /// One line per option, for the viewer's overlay.
@@ -104,6 +108,7 @@ struct RenderOptions: Equatable {
          "5  back-face culling \(cullBackFaces ? "on" : "off")",
          "6  occlusion culling \(occlusionCulling ? "on" : "off")",
          "N  smooth normals \(smoothNormals ? "on" : "off")",
+         ";  sheen on water \(sheen ? "on" : "off")",
          "7  level of detail \(levelOfDetail ? "on, \(String(format: "%.1f", lodPixels)) px" : "off")"] + pixel.summary
     }
 
@@ -133,6 +138,7 @@ struct RenderOptions: Equatable {
         case "--no-backface-culling": cullBackFaces = false
         case "--occlusion-culling": occlusionCulling = true
         case "--flat-normals": smoothNormals = false
+        case "--no-sheen": sheen = false
         case "--no-lod": levelOfDetail = false
         case "--lod-pixels":
             guard let v = Float(value() ?? ""), (0.1...64).contains(v) else { throw LoadError("--lod-pixels expects a spacing between 0.1 and 64 pixels") }
@@ -155,7 +161,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] " + PixelArtOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] " + PixelArtOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
@@ -183,6 +189,7 @@ struct RenderOptions: Equatable {
         case "6": occlusionCulling.toggle()
         case "7": levelOfDetail.toggle()
         case "n": smoothNormals.toggle()
+        case ";": sheen.toggle()
         case "b": depthBits = depthBits == 16 ? 24 : 16
         case "v": show = Show(rawValue: (show.rawValue + 1) % UInt32(Show.allCases.count))!
         case "-": cutoff = cutoff > 4.5 ? 4 : cutoff
