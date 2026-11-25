@@ -8,7 +8,7 @@ let package = Package(
         .executableTarget(
             name: "SplatViewer",
             path: "Sources/SplatViewer",
-            resources: [.process("Shaders.metal")]
+            resources: [.process("Shaders.metal"), .copy("Assets")]
         )
     ]
 )

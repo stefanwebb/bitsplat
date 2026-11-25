@@ -117,9 +117,12 @@ swift run -c release SplatViewer --demo fox --pixel-art --ramps
 | `fish` | yes, 8 bones | Low-poly; a spine bends the body in a wave that grows towards the tail, and two bones flap the side fins |
 | `fox` | yes, 8 bones | Low-poly; stiff body, head and legs each on one bone, trotting, and a tail that bends between two |
 | `meadow` | yes, 14 bones | Low-poly; a square grassy field on a chunk of earth with a tree, a dirt path, rocks, tufts of grass and a few flowers. Wind crosses it in waves: each blade and flower leans with one of eight wind bones, picked by where it stands, and each clump of leaves rocks on its own bone |
+| `trireme` | yes, 149 bones | A trireme rowing on a rolling sea. The ship is a model file read by `GLB.swift` ("Trireme Warship" by Polyfork, CC BY 4.0; see `Sources/SplatViewer/Assets/CREDITS.md`), each of its named parts a bone: the hull rides the swell, three banks of oars row and the sail stirs. The sea is generated, each row of its grid on a bone so a swell runs along it (`Trireme.swift`) |
 | `tree` | no | Low-poly tree on a mound, with rocks |
 | `castle` | no | Low-poly; a stone castle on an island in a square moat: curtain walls between crenellated towers, a gatehouse with a drawbridge on chains, a keep with a tiled roof and two round towers, in grass with hills and trees. Stonework is laid brick by brick, each brick a face in its own shade (`Castle.swift`) |
 | `crystals` | no | Low-poly crystals growing from a rock |
+
+`GLBScene` (`GLB.swift`) reads a binary glTF file as a mesh for bound splats: triangles, vertex colours and the tree of named parts, one bone per part, so a part can be moved by giving its new place in its parent. It covers plain exported models only: no textures, skins or compressed buffers.
 
 The low-poly ones (`Demos.swift`) are built from a few helpers on `SkinnedMesh`: flat faces, lofts over rings of points, boxes and rough balls. Each face has vertices of its own, so it is shaded flat, and is turned to face outwards automatically. Setting `mesh.smoothing` to a crease angle before adding a part rounds it instead: where its faces meet at a point, each takes its normal from all the faces there turned less than that angle from its own, so they light as one curved surface while sharper edges stay sharp. The trunks and leaves of `tree` and `meadow` are rounded this way; `--flat-normals` (`N`) shows the facets again. A long face is laid as several short ones, because the lattice of splats is wasteful on long thin triangles.
 
