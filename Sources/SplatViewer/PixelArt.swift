@@ -435,6 +435,15 @@ struct PresentUniforms {
     var pad: Float = 0
 }
 
+/// Must match `PresentText` in Effects.metal.
+struct PresentTextUniforms {
+    var targetSize: SIMD2<Float>
+    var artSize: SIMD2<Float>
+    var shift: SIMD2<Float>
+    var pixelSize: Float
+    var cell: Float
+}
+
 /// Must match `Stylise` in Shaders.metal.
 struct StyliseUniforms {
     var size: SIMD2<UInt32>

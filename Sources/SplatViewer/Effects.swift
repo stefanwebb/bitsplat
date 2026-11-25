@@ -51,21 +51,35 @@ struct EffectOptions: Equatable {
     var chromatic: Float = 0
     var glitch: Float = 0
     var pixelSort: Float?
+    /// Letterbox bars to this aspect ratio (2.35, say), and a fade towards
+    /// `fadeColor` by `fade` (0 to 1).
+    var letterbox: Float = 0
+    var fade: Float = 0
+    var fadeColor = SIMD3<Float>(0, 0, 0)
+    /// The picture as text, in character cells this many screen pixels
+    /// across, each the glyph that best matches its shape. 0 for none.
+    var ascii: Float = 0
+    /// Animation stepped to this many frames a second (12, say), as hand-drawn
+    /// animation is, while the camera still moves smoothly. 0 for smooth.
+    var stepRate: Float = 0
 
     /// Colour grading; see GradeOptions.
     var grade = GradeOptions()
 
+    /// A moment of the clock as stepped animation shows it.
+    func stepped(_ time: Float) -> Float { stepRate > 0 ? (time * stepRate).rounded(.down) / stepRate : time }
+
     /// Whether any effect runs on the finished pixels.
-    var finishing: Bool { chromatic > 0 || glitch > 0 || pixelSort != nil }
+    var finishing: Bool { chromatic > 0 || glitch > 0 || pixelSort != nil || letterbox > 0 || fade > 0 }
 
     /// Whether any effect is on, which puts the image through the art grid.
-    var active: Bool { needsSurface || sky.on || water != nil || glassBelow > 0 || bloom > 0 || halation > 0 || finishing || grade.active }
+    var active: Bool { needsSurface || sky.on || water != nil || glassBelow > 0 || bloom > 0 || halation > 0 || finishing || grade.active || ascii > 0 }
     /// Whether the sun's shadow map is wanted.
     var needsShadowMap: Bool { scatter > 0 }
     /// Whether the effects need each pixel's depth and normal.
     var needsSurface: Bool { ambientOcclusion > 0 || contactShadows > 0 || fog > 0 || scatter > 0 || water != nil }
 
-    static let usage = SkyOptions.usage + " " + GradeOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE] [--fog DENSITY] [--fog-falloff RADII] [--fog-bands N] [--fog-color R,G,B] [--sunbeams S] [--water HEIGHT] [--water-clarity RADII] [--water-foam RADII] [--glass-below OPACITY] [--bloom S] [--bloom-threshold T] [--bloom-radius PIXELS] [--halation S] [--chromatic S] [--glitch S] [--pixel-sort THRESHOLD]"
+    static let usage = SkyOptions.usage + " " + GradeOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE] [--fog DENSITY] [--fog-falloff RADII] [--fog-bands N] [--fog-color R,G,B] [--sunbeams S] [--water HEIGHT] [--water-clarity RADII] [--water-foam RADII] [--glass-below OPACITY] [--bloom S] [--bloom-threshold T] [--bloom-radius PIXELS] [--halation S] [--chromatic S] [--glitch S] [--pixel-sort THRESHOLD] [--letterbox ASPECT] [--fade A[,R,G,B]] [--ascii CELL] [--step-fps N]"
 
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         func number(_ range: ClosedRange<Float>, _ what: String) throws -> Float {
@@ -88,6 +102,14 @@ struct EffectOptions: Equatable {
         case "--bloom-threshold": bloomThreshold = try number(0...0.99, "a level from 0 to 0.99")
         case "--bloom-radius": bloomRadius = try number(1...128, "a radius from 1 to 128 art pixels")
         case "--halation": halation = try number(0...4, "a strength from 0 to 4")
+        case "--letterbox": letterbox = try number(0.2...5, "an aspect ratio from 0.2 to 5")
+        case "--fade":
+            let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
+            guard numbers.count == 1 || numbers.count == 4, (0...1).contains(numbers[0]) else { throw LoadError("--fade expects A[,R,G,B]") }
+            fade = numbers[0]
+            if numbers.count == 4 { fadeColor = SIMD3(numbers[1], numbers[2], numbers[3]) }
+        case "--ascii": ascii = try number(4...64, "a cell size from 4 to 64 screen pixels")
+        case "--step-fps": stepRate = try number(0...120, "a rate from 0 to 120 frames a second")
         case "--chromatic": chromatic = try number(0...8, "a strength from 0 to 8")
         case "--glitch": glitch = try number(0...1, "a share from 0 to 1")
         case "--pixel-sort": pixelSort = try number(0...1, "a brightness from 0 to 1")
@@ -142,6 +164,8 @@ struct FinishUniforms {
     var chromatic: Float = 0
     var glitch: Float = 0
     var sortThreshold: Float = 1
+    var letterbox: Float = 0
+    var fadeColor = SIMD4<Float>.zero
 }
 
 /// A procedural sky behind the scene: a gradient from horizon to zenith,

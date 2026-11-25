@@ -501,9 +501,15 @@ final class Renderer {
     private var harmonicsBuffer: MTLBuffer?     // per splat in the splat buffer: its higher SH bands, if any model has them
     private let noGBuffer: GBuffer              // bound when no G-buffer is asked for
 
+    /// The moment the scene is posed for, in seconds: water ripples by it,
+    /// clouds drift and procedural motion moves. With stepped animation it
+    /// holds each step for a whole frame of the stepped rate.
+    var time: Float {
+        get { clock }
+        set { clock = options.effects.stepped(newValue) }
+    }
+    private var clock: Float = 0
     /// Direction towards the light, in the model's space.
-    /// The moment the scene is posed for, in seconds: water ripples by it.
-    var time: Float = 0
     static let lightDirection = simd_normalize(SIMD3<Float>(0.45, 0.8, 0.4))
 
     private var preparedFor: (view: simd_float4x4, size: SIMD2<Float>, options: RenderOptions, scene: Int)?
@@ -1399,12 +1405,25 @@ final class Renderer {
             finish.chromatic = effects.chromatic
             finish.glitch = effects.glitch
             finish.sortThreshold = effects.pixelSort ?? 1
+            finish.letterbox = effects.letterbox
+            finish.fadeColor = SIMD4(effects.fadeColor, effects.fade)
             if effects.pixelSort != nil { post(pixelSortKernel, rows: true) }
             if effects.glitch > 0 { post(glitchKernel) }
             if effects.chromatic > 0 { post(chromaticKernel) }
+            if effects.letterbox > 0 || effects.fade > 0 { post(frameKernel) }
             target = finished
         }
-        if onArtGrid {
+        if onArtGrid, effects.ascii > 0, let kernel = presentASCIIKernel {
+            var present = PresentTextUniforms(targetSize: SIMD2(Float(finalTarget.width), Float(finalTarget.height)),
+                                              artSize: size, shift: SIMD2(leftover.x, -leftover.y), pixelSize: scale, cell: effects.ascii)
+            encoder.setComputePipelineState(kernel)
+            encoder.setTexture(target, index: 0)
+            encoder.setTexture(finalTarget, index: 1)
+            encoder.setBytes(&present, length: MemoryLayout<PresentTextUniforms>.stride, index: 0)
+            let width = kernel.threadExecutionWidth
+            encoder.dispatchThreads(MTLSize(width: finalTarget.width, height: finalTarget.height, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: width, height: kernel.maxTotalThreadsPerThreadgroup / width, depth: 1))
+        } else if onArtGrid {
             var present = PresentUniforms(targetSize: SIMD2(Float(finalTarget.width), Float(finalTarget.height)),
                                           artSize: size, shift: SIMD2(leftover.x, -leftover.y), pixelSize: scale)
             encoder.setComputePipelineState(presentKernel)
@@ -1608,6 +1627,8 @@ final class Renderer {
     private lazy var bloomBlurKernel = try? makeKernel("bloomBlur")
     private lazy var bloomAddKernel = try? makeKernel("bloomAdd")
     private lazy var chromaticKernel = try? makeKernel("chromatic")
+    private lazy var frameKernel = try? makeKernel("frame")
+    private lazy var presentASCIIKernel = try? makeKernel("presentASCII")
     private lazy var gradeKernel = try? makeKernel("grade")
     private var lut: MTLTexture?
     private var lutPath: String?

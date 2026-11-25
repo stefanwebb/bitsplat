@@ -154,6 +154,9 @@ After the palette, on the finished art pixels:
 | `--chromatic S` | off | Chromatic aberration: red and blue pulled apart, outwards from the centre, by whole art pixels. |
 | `--glitch S` | off | Block glitches: bands of the picture knocked sideways, a different few every tenth of a second; S is how many. |
 | `--pixel-sort T` | off | Pixel sorting: in every row, each run of pixels brighter than T is sorted by brightness, which smears bright areas into streaks. An odd-even transposition sort per row, in which neighbours swap only within a run; rows up to 1024 art pixels. |
+| `--letterbox ASPECT`, `--fade A[,R,G,B]` | off | Letterbox bars bringing the picture to an aspect ratio (2.35, say), and a fade by A towards a colour (black unless given). |
+| `--ascii CELL` | off | The picture as text, in place of enlarging the art grid: the screen is divided into character cells CELL screen pixels across, and each shows the glyph (of seventeen, from space to a full block) whose four quarters best match the brightness of the cell's quarters, in the cell's own colour on black. |
+| `--step-fps N` | smooth | Animation stepped to N frames a second, as hand-drawn animation is: the clock that poses models and moves clouds, water, motion and palette cycles holds each step, while the camera still moves smoothly. |
 
 ## Scenes and instances
 

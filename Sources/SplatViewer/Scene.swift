@@ -147,7 +147,7 @@ enum SceneContent {
 
     /// Poses an animated model for a moment in time; nil is its rest pose.
     func pose(in renderer: Renderer, time: Float?) {
-        if case .demo(let demo) = self { renderer.setPose(demo.pose(time), ofBound: 0) }
+        if case .demo(let demo) = self { renderer.setPose(demo.pose(time.map(renderer.options.effects.stepped)), ofBound: 0) }
         renderer.time = time ?? 0
     }
 }

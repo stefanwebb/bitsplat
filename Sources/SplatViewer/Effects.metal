@@ -272,6 +272,8 @@ struct Finish {
     float chromatic;       // how far red and blue are pulled apart
     float glitch;          // how often bands are knocked sideways
     float sortThreshold;   // pixel sorting: the brightness above which runs are sorted
+    float letterbox;       // the aspect ratio letterbox bars bring the picture to, 0 for none
+    float4 fadeColor;      // rgb, and in a, how far the picture has faded to it
 };
 
 // The view-space point a pixel's surface lies at, from its depth.
@@ -774,4 +776,118 @@ kernel void grade(uint2 pixel [[thread_position_in_grid]],
         rgb = mix(rgb, lut.sample(linear, at).rgb, g.lutMix);
     }
     out.write(float4(saturate(rgb), c.a), pixel);
+}
+
+// Letterbox bars and a fade, on the finished pixels.
+kernel void frame(uint2 pixel [[thread_position_in_grid]],
+                  texture2d<float, access::read> image [[texture(0)]],
+                  texture2d<float, access::write> out [[texture(1)]],
+                  constant Finish &f [[buffer(0)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    float4 c = image.read(pixel);
+    c.rgb = mix(c.rgb, f.fadeColor.rgb, f.fadeColor.a);
+    if (f.letterbox > 0.0) {
+        // Bars top and bottom (or at the sides) to bring the picture to the aspect ratio.
+        float aspect = float(f.size.x) / float(f.size.y);
+        if (aspect < f.letterbox) {
+            float keep = float(f.size.x) / f.letterbox;
+            float bar = 0.5 * (float(f.size.y) - keep);
+            if (float(pixel.y) < floor(bar) || float(pixel.y) >= float(f.size.y) - floor(bar)) c.rgb = float3(0);
+        } else {
+            float keep = float(f.size.y) * f.letterbox;
+            float bar = 0.5 * (float(f.size.x) - keep);
+            if (float(pixel.x) < floor(bar) || float(pixel.x) >= float(f.size.x) - floor(bar)) c.rgb = float3(0);
+        }
+    }
+    out.write(c, pixel);
+}
+
+// MARK: ASCII
+//
+// The picture as text: the screen is divided into character cells, and each
+// shows the glyph whose shape best matches the cell's (the brightness of its
+// four quarters against how much of each quarter the glyph covers), drawn
+// in the cell's own colour on black. It replaces the last step that enlarges
+// the art grid onto the screen.
+
+#define GLYPHS 17u
+constant uchar glyphRows[GLYPHS][8] = {
+    { 0, 0, 0, 0, 0, 0, 0, 0 },                              // space
+    { 0, 0, 0, 0, 0, 0x18, 0x18, 0 },                        // .
+    { 0, 0x18, 0x18, 0, 0, 0x18, 0x18, 0 },                  // :
+    { 0, 0, 0, 0x7E, 0, 0, 0, 0 },                           // -
+    { 0, 0, 0x7E, 0, 0x7E, 0, 0, 0 },                        // =
+    { 0, 0x18, 0x18, 0x7E, 0x18, 0x18, 0, 0 },               // +
+    { 0, 0x66, 0x3C, 0xFF, 0x3C, 0x66, 0, 0 },               // *
+    { 0x18, 0x3C, 0x66, 0, 0, 0, 0, 0 },                     // ^
+    { 0, 0, 0, 0, 0, 0, 0, 0xFF },                           // _
+    { 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0 },         // |
+    { 0x03, 0x06, 0x0C, 0x18, 0x30, 0x60, 0xC0, 0 },         // /
+    { 0xC0, 0x60, 0x30, 0x18, 0x0C, 0x06, 0x03, 0 },         // backslash
+    { 0, 0, 0x3C, 0x66, 0x66, 0x66, 0x3C, 0 },               // o
+    { 0x63, 0x66, 0x0C, 0x18, 0x30, 0x66, 0xC6, 0 },         // %
+    { 0x36, 0x36, 0x7F, 0x36, 0x7F, 0x36, 0x36, 0 },         // #
+    { 0x3C, 0x66, 0x6E, 0x6E, 0x60, 0x62, 0x3C, 0 },         // @
+    { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },      // full block
+};
+
+// How much of each quarter of a glyph is inked, 0 to 1.
+static inline float4 glyphQuarters(uint g) {
+    float4 q = float4(0);
+    for (uint row = 0; row < 8; row++) {
+        uint bits = glyphRows[g][row];
+        float left = float(popcount(bits & 0xF0u)), right = float(popcount(bits & 0x0Fu));
+        if (row < 4) q.xy += float2(left, right); else q.zw += float2(left, right);
+    }
+    return q / 16.0;
+}
+
+// Must match `PresentUniforms` in PixelArt.swift (as `Present` in Shaders.metal), plus the cell size.
+struct PresentText {
+    float2 targetSize;
+    float2 artSize;
+    float2 shift;
+    float pixelSize;
+    float cell;          // screen pixels per character cell
+};
+
+static inline float4 artAt(float2 screen, texture2d<float, access::read> art, constant PresentText &p) {
+    float2 at = (screen - 0.5 * p.targetSize) / p.pixelSize + 0.5 * p.artSize - p.shift;
+    int2 texel = clamp(int2(floor(at)), int2(0), int2(p.artSize) - 1);
+    return art.read(uint2(texel));
+}
+
+kernel void presentASCII(uint2 pixel [[thread_position_in_grid]],
+                         texture2d<float, access::read> art [[texture(0)]],
+                         texture2d<float, access::write> target [[texture(1)]],
+                         constant PresentText &p [[buffer(0)]]) {
+    if (pixel.x >= uint(p.targetSize.x) || pixel.y >= uint(p.targetSize.y)) return;
+    uint cell = uint(p.cell);
+    uint2 corner = pixel / cell * cell;
+    // The cell's colour and the brightness of its four quarters, from four
+    // samples in each.
+    float4 quarters = float4(0);
+    float3 sum = float3(0);
+    for (uint i = 0; i < 16; i++) {
+        uint2 sub = uint2(i & 3, i >> 2);
+        float2 at = float2(corner) + (float2(sub) + 0.5) * (float(cell) / 4.0);
+        float3 c = artAt(at, art, p).rgb;
+        sum += c;
+        float l = luminance(c);
+        uint quarter = (sub.x >> 1) + (sub.y >> 1) * 2;
+        quarters[quarter] += l * 0.25;
+    }
+    float3 mean = sum / 16.0;
+    float level = max(quarters.x, max(quarters.y, max(quarters.z, quarters.w)));
+    uint best = 0;
+    float bestScore = INFINITY;
+    for (uint g = 0; g < GLYPHS; g++) {
+        float4 d = glyphQuarters(g) - quarters;
+        float score = dot(d, d);
+        if (score < bestScore) { bestScore = score; best = g; }
+    }
+    uint2 inCell = (pixel - corner) * 8 / cell;
+    bool inked = (glyphRows[best][inCell.y] >> (7 - inCell.x)) & 1u;
+    float3 ink = mean / max(max(mean.r, max(mean.g, mean.b)), 1e-3) * saturate(level * 1.6 + 0.25);
+    target.write(float4(inked ? ink : float3(0), 1), pixel);
 }
