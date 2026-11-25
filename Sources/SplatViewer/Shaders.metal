@@ -112,7 +112,46 @@ struct Uniforms {
     float shadowBias;         // depth a surface may lie behind the map and still be lit
     float subsurface;         // light passing through thin parts from behind, 0 to 1
     float subsurfaceDepth;    // how deep it gets before fading to a third
+    float4x4 viewToWorld;
+    float4 probeOrigin;       // xyz: the corner of the bounce-light probe grid in world space; w: a cell's size
+    uint probeSide;           // probes along each edge of the grid, 0 for no bounce light
+    float bounce;             // how strongly bounce light adds to a surface
+    float pad8, pad9;
 };
+
+#define PROBE_SIDE 4u         // must match Renderer.probeSide
+
+// Second-order spherical harmonics: the nine basis functions at direction d.
+static inline void shBasis(float3 d, thread float *y) {
+    y[0] = 0.282095;
+    y[1] = 0.488603 * d.y; y[2] = 0.488603 * d.z; y[3] = 0.488603 * d.x;
+    y[4] = 1.092548 * d.x * d.y; y[5] = 1.092548 * d.y * d.z; y[6] = 0.315392 * (3.0 * d.z * d.z - 1.0);
+    y[7] = 1.092548 * d.x * d.z; y[8] = 0.546274 * (d.x * d.x - d.y * d.y);
+}
+
+// Bounce light at a world-space point facing n: the probes' radiance,
+// interpolated between the eight around the point, convolved with the
+// cosine lobe (Ramamoorthi and Hanrahan's factors) and divided by pi, ready
+// to multiply a surface's colour by.
+static inline float3 bounceLight(float3 p, float3 n, constant Uniforms &u, const device float4 *probes) {
+    float3 g = clamp((p - u.probeOrigin.xyz) / u.probeOrigin.w - 0.5, 0.0, float(u.probeSide - 1) - 1e-3);
+    int3 base = int3(floor(g));
+    float3 t = g - float3(base);
+    float y[9];
+    shBasis(n, y);
+    const float band[9] = { 1.0, 0.666667, 0.666667, 0.666667, 0.25, 0.25, 0.25, 0.25, 0.25 };
+    float3 sum = float3(0);
+    for (uint corner = 0; corner < 8; corner++) {
+        int3 o = int3(corner & 1, (corner >> 1) & 1, corner >> 2);
+        int3 at = min(base + o, int3(u.probeSide - 1));
+        float w = (o.x ? t.x : 1.0 - t.x) * (o.y ? t.y : 1.0 - t.y) * (o.z ? t.z : 1.0 - t.z);
+        uint probe = (uint(at.z) * u.probeSide + uint(at.y)) * u.probeSide + uint(at.x);
+        float3 e = float3(0);
+        for (uint k = 0; k < 9; k++) e += band[k] * probes[probe * 9 + k].rgb * y[k];
+        sum += w * e;
+    }
+    return max(sum, 0.0);
+}
 
 // How much of the sun reaches a view-space point, 0 to 1, from the shadow
 // map, over a 3 x 3 neighbourhood of texels to soften the edge; and how far
@@ -633,7 +672,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
                                 thread Projected &out, thread ushort4 &box, thread Surface &surface,
                                 thread float &viewDepth, thread RayGaussian &ray,
                                 const device Harmonics *harmonics, uint splatIndex, const device Lamp *lamps,
-                                const device uint *shadow) {
+                                const device uint *shadow, const device float4 *probes) {
     float3 position = float3(s.position);
     float3x3 R = unpackRotation(s.rotation);
     float motionFade = 1.0, motionGlow = 1.0;
@@ -813,6 +852,11 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
         if (u.specular > 0.0) shine += microfacet(normal, toEyeView, towards, tangent, f0, u.roughness, u.anisotropy, light / ndl * 2.5);
     }
     shine *= u.specular;
+    // Bounce light: what the scene's own surfaces send back, from the probes.
+    if (u.probeSide > 0) {
+        float3 worldNormal = normalize((u.viewToWorld * float4(normal, 0)).xyz);
+        lamped += u.bounce * bounceLight((u.viewToWorld * float4(v, 1)).xyz, worldNormal, u, probes);
+    }
     if (u.flags & FLAG_SH) rgb = saturate(rgb + harmonicColor(harmonics[splatIndex], normalize(position - instance.eye.xyz)));
     if (u.flags & FLAG_RAMPS) {
         // The colour is one of the shades of the splat's ramp. Lit, the
@@ -989,6 +1033,66 @@ kernel void shadowSplats(uint id [[thread_position_in_grid]],
     }
 }
 
+// MARK: Bounce light
+//
+// A grid of probes over the scene, each gathering the light arriving from
+// every direction as second-order spherical harmonics. One thread group per
+// probe walks a sample of the scene's splats: each is a small patch giving
+// off its colour (lit by the sun from its side), seen from the probe at the
+// solid angle its disc subtends. Nothing blocks it, so light leaks through
+// walls; it is soft fill light, not exact.
+
+kernel void gatherBounce(uint probe [[threadgroup_position_in_grid]],
+                         uint local [[thread_index_in_threadgroup]],
+                         const device Splat *splats [[buffer(0)]],
+                         device float4 *probes [[buffer(1)]],
+                         constant Uniforms &u [[buffer(2)]],
+                         const device Instance *instances [[buffer(3)]],
+                         constant uint &instanceCount [[buffer(4)]],
+                         constant uint2 &sampling [[buffer(5)]],      // splats over all instances, and the step between samples
+                         constant float3 &sun [[buffer(6)]]) {        // towards the sun, in world space
+    uint side = PROBE_SIDE;
+    float3 at = u.probeOrigin.xyz + (float3(probe % side, (probe / side) % side, probe / (side * side)) + 0.5) * u.probeOrigin.w;
+    float3 sum[9];
+    for (uint k = 0; k < 9; k++) sum[k] = float3(0);
+    for (uint id = local * sampling.y; id < sampling.x; id += 256 * sampling.y) {
+        uint low = 0, high = instanceCount;
+        while (high - low > 1) {
+            uint middle = (low + high) / 2;
+            if (instances[middle].first <= id) low = middle; else high = middle;
+        }
+        const device Instance &instance = instances[low];
+        Splat s = splats[instance.splat + (id - instance.first)];
+        float4 color = unpack_unorm4x8_to_float(s.color);
+        float3x3 W = float3x3(instance.modelView[0].xyz, instance.modelView[1].xyz, instance.modelView[2].xyz);
+        float3 p = (instance.modelView * float4(float3(s.position), 1)).xyz;
+        float3 off = p - at;
+        float distance2 = max(dot(off, off), 1e-8);
+        float3 d = off * rsqrt(distance2);
+        float3x3 R = unpackRotation(s.rotation);
+        float3 extent = float3(half4(s.scale).xyz);
+        float3 thinnest = extent.x <= extent.y ? (extent.x <= extent.z ? R[0] : R[2]) : (extent.y <= extent.z ? R[1] : R[2]);
+        float3 n = normalize(W * thinnest);
+        float area = M_PI_F * (extent.x * extent.y + extent.y * extent.z + extent.x * extent.z) / 3.0 * length(W[0]) * length(W[1]);
+        float solid = min(area * abs(dot(n, d)) / distance2, 0.5) * float(sampling.y);
+        float3 radiance = color.rgb * color.a * (0.35 + 0.65 * abs(dot(n, sun)));
+        float y[9];
+        shBasis(d, y);
+        for (uint k = 0; k < 9; k++) sum[k] += radiance * y[k] * solid;
+    }
+    threadgroup float3 shared[256];
+    for (uint k = 0; k < 9; k++) {
+        shared[local] = sum[k];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint stride = 128; stride > 0; stride >>= 1) {
+            if (local < stride) shared[local] += shared[local + stride];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (local == 0) probes[probe * 9 + k] = float4(shared[0], 0);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+
 // MARK: Tile size
 //
 // The screen is divided into square tiles, at most TILE_SIDE across and down.
@@ -1051,7 +1155,8 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
                        device RayGaussian *rays [[buffer(11)]],
                        const device Harmonics *harmonics [[buffer(12)]],
                        const device Lamp *lamps [[buffer(13)]],
-                       const device uint *shadow [[buffer(14)]]) {
+                       const device uint *shadow [[buffer(14)]],
+                       const device float4 *probes [[buffer(15)]]) {
     threadgroup atomic_uint sums[TILE_LEVELS];
     if (local < TILE_LEVELS) atomic_store_explicit(&sums[local], 0, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -1072,7 +1177,7 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
         const device Instance &instance = instances[low];
         uint splatIndex = instance.splat + (id - instance.first);
         Splat s = splats[splatIndex];
-        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray, harmonics, splatIndex, lamps, shadow)) {
+        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray, harmonics, splatIndex, lamps, shadow, probes)) {
             surface.splat = instance.splat + (id - instance.first);
             surface.instance = instance.index;
             // The tile follows the splat's colour, so a material keeps one texture.

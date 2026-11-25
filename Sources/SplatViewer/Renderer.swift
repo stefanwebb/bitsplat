@@ -54,6 +54,11 @@ struct Uniforms {
     var shadowBias: Float = 0
     var subsurface: Float = 0
     var subsurfaceDepth: Float = 0
+    var viewToWorld = matrix_identity_float4x4
+    var probeOrigin = SIMD4<Float>.zero
+    var probeSide: UInt32 = 0
+    var bounce: Float = 0
+    var pad8: Float = 0, pad9: Float = 0
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -1349,6 +1354,7 @@ final class Renderer {
 
         // 0. The sun's shadow map, from every instance whether in view or not.
         if options.shadows || options.subsurface > 0 { encodeShadowMap(encoder, uniforms: &uniforms, view: view) }
+        if options.bounce > 0 { encodeBounce(encoder, uniforms: &uniforms, view: view) }
 
         // 1. Project and cull into a compact list of footprints, totalling
         //    the tile entries they would need at each tile size.
@@ -1370,6 +1376,7 @@ final class Renderer {
         encoder.setBuffer(rayBuffer ?? rangeBuffer, offset: 0, index: 11)
         encoder.setBuffer(harmonicsBuffer ?? rangeBuffer, offset: 0, index: 12)
         encoder.setBuffer(uniforms.shadowSize > 0 ? shadowBuffer : rangeBuffer, offset: 0, index: 14)
+        encoder.setBuffer(uniforms.probeSide > 0 ? probeBuffer : rangeBuffer, offset: 0, index: 15)
         let framing = sceneBounds()
         let lamps = options.lamps.map { $0.gpu(view: view, center: framing.center, radius: framing.radius) }
         if !lamps.isEmpty, let buffer = lamps.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {
@@ -1515,6 +1522,46 @@ final class Renderer {
         if !options.shadows { uniforms.shadowBias = .infinity }     // the map is only wanted for how thick things are
         uniforms.subsurface = options.subsurface
         uniforms.subsurfaceDepth = options.subsurfaceDepth * radius
+    }
+
+    // Bounce light: a grid of probes, nine rgb coefficients each.
+    static let probeSide = 4                    // must match PROBE_SIDE
+    private var probeBuffer: MTLBuffer?
+    private lazy var gatherBounceKernel = try? makeKernel("gatherBounce")
+
+    /// Encodes the pass that fills the bounce-light probes.
+    private func encodeBounce(_ encoder: MTLComputeCommandEncoder, uniforms: inout Uniforms, view: simd_float4x4) {
+        guard let kernel = gatherBounceKernel, let splatBuffer, !instances.isEmpty else { return }
+        let side = Renderer.probeSide, probes = side * side * side
+        if probeBuffer == nil { probeBuffer = device.makeBuffer(length: probes * 9 * 16, options: .storageModePrivate) }
+        let (center, radius) = sceneBounds(tight: true)
+        let cell = 2 * radius / Float(side)
+        uniforms.probeOrigin = SIMD4(center - radius, cell)
+        uniforms.probeSide = UInt32(side)
+        uniforms.bounce = options.bounce
+        uniforms.viewToWorld = view.inverse
+        var placed: [GPUInstance] = []
+        var first = 0
+        for (index, instance) in instances.enumerated() {
+            let model = models[instance.model], level = model.levels[model.levels.count - 1]     // the coarsest level is plenty
+            placed.append(GPUInstance(modelView: instance.transform, normal0: .zero, normal1: .zero, normal2: .zero, eye: .zero,
+                                      first: UInt32(first), splat: UInt32(level.first), count: UInt32(level.count),
+                                      index: UInt32(index), bounds: SIMD4(model.center, model.radius)))
+            first += level.count
+        }
+        guard let instanceBuffer = placed.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
+        var instanceCount = UInt32(placed.count)
+        var sampling = SIMD2(UInt32(first), UInt32(max(1, first / 65_536)))
+        var sun = Renderer.lightDirection
+        encoder.setComputePipelineState(kernel)
+        encoder.setBuffer(splatBuffer, offset: 0, index: 0)
+        encoder.setBuffer(probeBuffer, offset: 0, index: 1)
+        encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 2)
+        encoder.setBuffer(instanceBuffer, offset: 0, index: 3)
+        encoder.setBytes(&instanceCount, length: 4, index: 4)
+        encoder.setBytes(&sampling, length: 8, index: 5)
+        encoder.setBytes(&sun, length: 16, index: 6)
+        encoder.dispatchThreadgroups(MTLSize(width: probes, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
     }
 
     /// Renders one frame offscreen and returns the texture and the GPU time taken.
