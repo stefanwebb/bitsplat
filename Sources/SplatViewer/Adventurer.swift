@@ -9,8 +9,10 @@ extension LowPoly {
     static func adventurer() -> DemoModel {
         let x = SIMD3<Float>(1, 0, 0), y = SIMD3<Float>(0, 1, 0), z = SIMD3<Float>(0, 0, 1)
         let ground = 0, trunk = 1, head = 2, armRight = 3, armLeft = 4, legRight = 5, legLeft = 6, cloak = 7
+        let shinRight = 8, shinLeft = 9, forearmRight = 10      // below the knees, and below the free arm's elbow
+        let boneCount = 11
         var mesh = SkinnedMesh()
-        mesh.boneCount = 8
+        mesh.boneCount = boneCount
         var dice = Dice(151)
         let skin = SIMD3<Float>(0.90, 0.72, 0.58), tunic = SIMD3<Float>(0.30, 0.45, 0.36), cloth = SIMD3<Float>(0.45, 0.20, 0.22)
         let leather = SIMD3<Float>(0.42, 0.28, 0.17), dark = SIMD3<Float>(0.14, 0.12, 0.13), steel = SIMD3<Float>(0.62, 0.64, 0.68)
@@ -38,15 +40,20 @@ extension LowPoly {
         mesh.addLoft([ring(SIMD3(0.5, 0, -0.75), x * 0.11, z * 0.08, sides: 6), ring(SIMD3(0.5, 0.36, -0.75), x * 0.1, z * 0.07, sides: 6),
                       ring(SIMD3(0.5, 0.44, -0.75), x * 0.05, z * 0.04, sides: 6)], color: SIMD3(0.58, 0.57, 0.55), dice: &dice)
 
-        // Legs: trousers to the shin, boots below. Each swings from its hip.
-        var hips: [SIMD3<Float>] = []
-        for (bone, side) in [(legRight, Float(-1)), (legLeft, 1)] {
-            let hip = SIMD3<Float>(0, 0.88, 0.1 * side)
-            hips.append(hip)
+        // Legs, in two parts: the thigh swings from the hip, and the shin,
+        // with its boot, bends at the knee. The thigh runs a little past the
+        // knee and the shin starts a little above it, so the joint stays
+        // closed as it bends.
+        var hips: [SIMD3<Float>] = [], knees: [SIMD3<Float>] = []
+        let kneeHigh: Float = 0.5
+        for (thigh, shin, side) in [(legRight, shinRight, Float(-1)), (legLeft, shinLeft, 1)] {
+            hips.append(SIMD3(0, 0.88, 0.1 * side))
+            knees.append(SIMD3(0, kneeHigh, 0.1 * side))
             let square = { (height: Float, half: Float) in ring(SIMD3(0, height, 0.1 * side), x * half * 1.41, z * half * 1.41, sides: 4, phase: 0.5) }
-            mesh.addLoft([square(0.9, 0.085), square(0.5, 0.07), square(0.3, 0.06)], color: trousers, dice: &dice, skin: rigid(bone))
-            mesh.addLoft([square(0.32, 0.068), square(0.1, 0.065)], color: leather, dice: &dice, skin: rigid(bone))
-            mesh.addBox(center: SIMD3(0.045, 0.05, 0.1 * side), half: SIMD3(0.12, 0.05, 0.07), color: leather * 0.85, dice: &dice, skin: rigid(bone))
+            mesh.addLoft([square(0.9, 0.085), square(kneeHigh - 0.05, 0.07)], color: trousers, dice: &dice, skin: rigid(thigh))
+            mesh.addLoft([square(kneeHigh + 0.05, 0.068), square(0.3, 0.06)], color: trousers * 0.94, dice: &dice, skin: rigid(shin))
+            mesh.addLoft([square(0.32, 0.068), square(0.1, 0.065)], color: leather, dice: &dice, skin: rigid(shin))
+            mesh.addBox(center: SIMD3(0.045, 0.05, 0.1 * side), half: SIMD3(0.12, 0.05, 0.07), color: leather * 0.85, dice: &dice, skin: rigid(shin))
         }
 
         // The trunk: a tunic, belted, with a sword at the left hip and a pack and bedroll on the back.
@@ -111,9 +118,11 @@ extension LowPoly {
         // The right arm swings; the left is held forward, and the lantern hangs from its hand.
         let shoulderRight = SIMD3<Float>(0, 1.4, -0.27), shoulderLeft = SIMD3<Float>(0, 1.4, 0.27)
         let limb = { (at: SIMD3<Float>, radius: Float) in ring(at, x * radius, z * radius, sides: 6) }
-        mesh.addLoft([limb(shoulderRight, 0.06), limb(shoulderRight - y * 0.3, 0.052), limb(shoulderRight - y * 0.52, 0.045)],
-                     color: tunic * 0.92, dice: &dice, skin: rigid(armRight))
-        mesh.addBlob(center: shoulderRight - y * 0.58, radii: SIMD3(0.045, 0.05, 0.04), color: skin, detail: 0, jitter: 0.05, dice: &dice, skin: rigid(armRight))
+        let elbowRight = shoulderRight - y * 0.28
+        mesh.addLoft([limb(shoulderRight, 0.06), limb(elbowRight - y * 0.04, 0.052)], color: tunic * 0.92, dice: &dice, skin: rigid(armRight))
+        mesh.addLoft([limb(elbowRight + y * 0.04, 0.05), limb(shoulderRight - y * 0.52, 0.045)], color: tunic * 0.92, dice: &dice, skin: rigid(forearmRight))
+        mesh.addBlob(center: shoulderRight - y * 0.58, radii: SIMD3(0.045, 0.05, 0.04), color: skin, detail: 0, jitter: 0.05, dice: &dice,
+                     skin: rigid(forearmRight))
         let elbow = shoulderLeft + SIMD3(0.04, -0.28, 0.02), hand = elbow + SIMD3(0.3, 0.02, 0)
         mesh.addLoft([limb(shoulderLeft, 0.06), limb(elbow, 0.052)], color: tunic * 0.92, dice: &dice, skin: rigid(armLeft))
         mesh.addLoft([ring(elbow, y * 0.05, z * 0.05, sides: 6), ring(hand, y * 0.042, z * 0.042, sides: 6)], color: tunic * 0.92, dice: &dice,
@@ -133,7 +142,7 @@ extension LowPoly {
 
         /// The bones at a moment of the walk.
         func bones(at time: Float?) -> [simd_float4x4] {
-            var bones = [simd_float4x4](repeating: matrix_identity_float4x4, count: 8)
+            var bones = [simd_float4x4](repeating: matrix_identity_float4x4, count: boneCount)
             guard let time else { return bones }
             let stride = time * 4.6
             // The body rises and falls twice a stride, and leans into the walk.
@@ -142,13 +151,21 @@ extension LowPoly {
             bones[ground] = matrix_identity_float4x4
             bones[trunk] = body
             bones[head] = body * .turn(0.05 * sin(stride * 2 + 0.6), about: z, through: neck) * .turn(-0.04 * sin(stride), about: y, through: neck)
-            // Legs swing opposite each other; the one coming forward lifts.
-            for (index, bone) in [legRight, legLeft].enumerated() {
+            // Legs swing opposite each other. A leg coming forward bends at
+            // the knee, most as it passes under the body, which lifts its
+            // foot clear; it straightens to reach, and stays nearly straight
+            // while it carries the weight back.
+            for (index, (thigh, shin)) in [(legRight, shinRight), (legLeft, shinLeft)].enumerated() {
                 let phase = stride + (index == 0 ? 0 : .pi)
-                bones[bone] = body * .translation(SIMD3(0, 0.05 * max(cos(phase), 0), 0)) * .turn(0.5 * sin(phase), about: z, through: hips[index])
+                let swing = 0.06 + 0.46 * sin(phase)
+                let bend = 0.1 + 1.0 * pow(max(cos(phase + 0.35), 0), 1.6)
+                bones[thigh] = body * .turn(swing, about: z, through: hips[index])
+                bones[shin] = bones[thigh] * .turn(-bend, about: z, through: knees[index])
             }
-            // The free arm swings against its leg; the lantern arm only sways.
-            bones[armRight] = body * .turn(-0.45 * sin(stride), about: z, through: shoulderRight)
+            // The free arm swings against its leg, bending at the elbow as it
+            // comes forward; the lantern arm only sways.
+            bones[armRight] = body * .turn(-0.4 * sin(stride), about: z, through: shoulderRight)
+            bones[forearmRight] = bones[armRight] * .turn(0.3 + 0.25 * max(-sin(stride), 0), about: z, through: elbowRight)
             bones[armLeft] = body * .turn(0.07 * sin(stride * 2 + 1), about: z, through: shoulderLeft) * .turn(0.05 * sin(stride), about: x, through: shoulderLeft)
             // The cloak trails behind and swings from side to side, a beat late.
             bones[cloak] = body * .turn(0.16 + 0.05 * sin(stride * 2 - 1), about: z, through: SIMD3(0, shoulder, 0))
