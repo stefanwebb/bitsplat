@@ -28,9 +28,35 @@ struct DemoModel {
         "temple": "--lit --shadows --sky --clouds 0.3 --horizon-bands 3 --ambient 0.32 --ao 0.4 --water-clarity 0.4 --water-foam 0.03",
         "adventurer": "--lit --shadows --sun 0.2 --ambient 0.2 --contact-shadows 0.4 --bloom 0.6 --bloom-threshold 0.5 --fog 0.25 --fog-falloff 3 --fog-color 0.02,0.03,0.06",
     ]
-    static func defaultArguments(for name: String) -> [String] { (defaults[name] ?? "").split(separator: " ").map(String.init) }
+    /// The same for the scenes in Scenes/, each of which keeps its own in its file.
+    static let sceneDefaults: [String: String] = [
+        "market": SceneDefaults.market,
+        "harbour": SceneDefaults.harbour,
+        "forge": SceneDefaults.forge,
+        "shrine": SceneDefaults.shrine,
+        "swamp": SceneDefaults.swamp,
+        "campsite": SceneDefaults.campsite,
+        "pass": SceneDefaults.pass,
+        "desert": SceneDefaults.desert,
+        "airship": SceneDefaults.airship,
+        "crypt": SceneDefaults.crypt,
+        "cavern": SceneDefaults.cavern,
+        "study": SceneDefaults.study,
+        "vault": SceneDefaults.vault,
+        "arena": SceneDefaults.arena,
+        "throne": SceneDefaults.throne,
+        "slime": SceneDefaults.slime,
+        "bat": SceneDefaults.bat,
+        "skeleton": SceneDefaults.skeleton,
+        "dragon": SceneDefaults.dragon,
+        "props": SceneDefaults.props,
+    ]
+    static func defaultArguments(for name: String) -> [String] {
+        (defaults[name] ?? sceneDefaults[name] ?? "").split(separator: " ").map(String.init)
+    }
 
-    static let names = ["anemone", "tree", "crystals", "fish", "fox", "meadow", "castle", "trireme", "chapel", "tavern", "temple", "adventurer"]
+    static let names = ["anemone", "tree", "crystals", "fish", "fox", "meadow", "castle", "trireme", "chapel", "tavern", "temple", "adventurer",
+                        "market", "harbour", "forge", "shrine", "swamp", "campsite", "pass", "desert", "airship", "crypt", "cavern", "study", "vault", "arena", "throne", "slime", "bat", "skeleton", "dragon", "props"]
 
     static func named(_ name: String) -> DemoModel? {
         switch name {
@@ -48,6 +74,26 @@ struct DemoModel {
         case "tavern": return LowPoly.tavern()
         case "temple": return LowPoly.temple()
         case "adventurer": return LowPoly.adventurer()
+        case "market": return LowPoly.market()
+        case "harbour": return LowPoly.harbour()
+        case "forge": return LowPoly.forge()
+        case "shrine": return LowPoly.shrine()
+        case "swamp": return LowPoly.swamp()
+        case "campsite": return LowPoly.campsite()
+        case "pass": return LowPoly.pass()
+        case "desert": return LowPoly.desert()
+        case "airship": return LowPoly.airship()
+        case "crypt": return LowPoly.crypt()
+        case "cavern": return LowPoly.cavern()
+        case "study": return LowPoly.study()
+        case "vault": return LowPoly.vault()
+        case "arena": return LowPoly.arena()
+        case "throne": return LowPoly.throne()
+        case "slime": return LowPoly.slime()
+        case "bat": return LowPoly.bat()
+        case "skeleton": return LowPoly.skeleton()
+        case "dragon": return LowPoly.dragon()
+        case "props": return LowPoly.props()
         default: return nil
         }
     }
