@@ -97,8 +97,73 @@ struct Uniforms {
     float motionSpeed;        // how fast, 1 is the natural pace
     float motionAmount;       // how far, as a share of its model's radius
     float detailStrength;     // with DETAIL_TILES: how much a tile's marks lighten or darken
-    float pad4, pad5;
+    uint lampCount;           // lamps besides the sun
+    float sun;                // the sun's strength: 1 by day, 0 at night
 };
+
+// A lamp, in view space. Must match `GPULamp` in Lighting.swift.
+struct Lamp {
+    float4 position;     // w: LAMP_ kind
+    float4 color;        // w: range, where its light has faded out
+    float4 axis;         // the way a spot or area lamp faces; w: cosine of a spot's half-angle
+    float4 across;       // an area's half-width, or a spot's side; w: COOKIE_
+    float4 up;           // an area's half-height, or a spot's up; w: tangent of a spot's half-angle
+};
+
+#define LAMP_POINT 1u
+#define LAMP_SPOT 2u
+#define LAMP_AREA 3u
+
+#define COOKIE_BARS 1u
+#define COOKIE_LEAVES 2u
+#define COOKIE_DOTS 3u
+#define COOKIE_WINDOW 4u
+
+// How much of a spot lamp's light a cookie lets through, at a point on the
+// plane one unit in front of the lamp (the spot's edge is at radius 1).
+static inline float cookieShade(float2 q, uint cookie) {
+    switch (cookie) {
+    case COOKIE_BARS: return step(0.3, fract(q.x * 3.0 + 0.5));
+    case COOKIE_LEAVES: return smoothstep(0.42, 0.58, fbm(q * 3.0 + 7.0, 3));
+    case COOKIE_DOTS: return step(length(fract(q * 3.0) - 0.5), 0.3);
+    case COOKIE_WINDOW: {
+        float2 pane = abs(fract(q * 1.5 + 0.5) - 0.5);
+        return step(0.06, min(pane.x, pane.y)) * step(max(abs(q.x), abs(q.y)), 0.75);
+    }
+    default: return 1.0;
+    }
+}
+
+// The light a lamp throws on a surface at view-space point v facing n, as
+// an rgb amount (1 is a lamp at full strength straight on).
+static inline float3 lampLight(const device Lamp &lamp, float3 v, float3 n) {
+    uint kind = uint(lamp.position.w);
+    float3 from = lamp.position.xyz;
+    if (kind == LAMP_AREA) {
+        // An area lamp lights from the nearest point of its rectangle, which
+        // softens its fall-off and widens its highlight like a real one's;
+        // it only shines from its front.
+        float3 off = v - from;
+        float2 within = clamp(float2(dot(off, lamp.across.xyz) / max(dot(lamp.across.xyz, lamp.across.xyz), 1e-12),
+                                     dot(off, lamp.up.xyz) / max(dot(lamp.up.xyz, lamp.up.xyz), 1e-12)), -1.0, 1.0);
+        from += within.x * lamp.across.xyz + within.y * lamp.up.xyz;
+        if (dot(v - from, lamp.axis.xyz) < 0.0) return float3(0);
+    }
+    float3 toLamp = from - v;
+    float distance = length(toLamp);
+    float3 l = toLamp / max(distance, 1e-6);
+    float fade = saturate(1.0 - (distance * distance) / (lamp.color.w * lamp.color.w));
+    float amount = fade * fade * max(dot(n, l), 0.0);
+    if (kind == LAMP_SPOT) {
+        float along = dot(-l, lamp.axis.xyz);
+        amount *= smoothstep(lamp.axis.w, mix(lamp.axis.w, 1.0, 0.25), along);
+        if (uint(lamp.across.w) != 0 && along > 0.0) {
+            float2 q = float2(dot(-l, normalize(lamp.across.xyz)), dot(-l, normalize(lamp.up.xyz))) / (along * lamp.up.w);
+            amount *= cookieShade(q, uint(lamp.across.w));
+        }
+    }
+    return lamp.color.rgb * amount;
+}
 
 // Detail tiles: 4 x 4 marks laid on a splat along its own axes, so that a
 // surface made of splats a few pixels across gets texture of its own: brick
@@ -513,7 +578,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
                                 const device uint *occlusion, const device float4 *ramps,
                                 thread Projected &out, thread ushort4 &box, thread Surface &surface,
                                 thread float &viewDepth, thread RayGaussian &ray,
-                                const device Harmonics *harmonics, uint splatIndex) {
+                                const device Harmonics *harmonics, uint splatIndex, const device Lamp *lamps) {
     float3 position = float3(s.position);
     float3x3 R = unpackRotation(s.rotation);
     float motionFade = 1.0, motionGlow = 1.0;
@@ -663,6 +728,10 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     if (turned) normal = -normal;
     surface.normal = packNormal(normal);
     float3 rgb = authored.rgb;
+    // The lamps' light at the splat. With ramps it steps the shade up the
+    // ramp instead, never tinting it, as lamps light a palette picture.
+    float3 lamped = float3(0);
+    for (uint i = 0; i < u.lampCount; i++) lamped += lampLight(lamps[i], v, normal);
     if (u.flags & FLAG_SH) rgb = saturate(rgb + harmonicColor(harmonics[splatIndex], normalize(position - instance.eye.xyz)));
     if (u.flags & FLAG_RAMPS) {
         // The colour is one of the shades of the splat's ramp. Lit, the
@@ -674,8 +743,8 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
         if (u.flags & FLAG_LIT) {
             // Squared, so that the bands are spread evenly over a rounded
             // form instead of crowding its shadow side.
-            float facing = 0.5 + 0.5 * dot(normal, u.light.xyz);
-            shade = min(uint(facing * facing * float(u.rampSteps)), u.rampSteps - 1);
+            float facing = (0.5 + 0.5 * dot(normal, u.light.xyz)) * u.sun;
+            shade = min(uint(facing * facing * float(u.rampSteps) + 0.0), u.rampSteps - 1);
         } else {
             float nearest = INFINITY;
             for (uint i = 0; i < u.rampSteps; i++) {
@@ -686,14 +755,16 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
                 }
             }
         }
+        shade = min(shade + uint(luminance(lamped) * float(u.rampSteps) + 0.25), u.rampSteps - 1);
         rgb = ramp[shade].rgb;
     } else {
         uint extras = uint(fract(float(half4(s.scale).w)) / 0.9 * 255.0 + 0.5);
         if (u.flags & FLAG_LIT) {
             // A splat that glows shows that share of its colour whatever the light does.
             float glow = float(extras >> 4) / 15.0;
-            rgb *= mix(u.light.w + (1.0 - u.light.w) * 1.4 * max(dot(normal, u.light.xyz), 0.0), 1.0, glow);
+            rgb *= mix(u.light.w + (1.0 - u.light.w) * 1.4 * u.sun * max(dot(normal, u.light.xyz), 0.0), 1.0, glow);
         }
+        rgb = min(rgb + authored.rgb * lamped, 1.0);
         if ((u.flags & FLAG_SHEEN) && (extras & 15u)) {
             // A surface with a sheen, like water. Where it leans towards
             // the light it is paler and greener, as waves are with the sun
@@ -837,7 +908,8 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
                        const device uint *occlusion [[buffer(9)]],
                        const device float4 *ramps [[buffer(10)]],
                        device RayGaussian *rays [[buffer(11)]],
-                       const device Harmonics *harmonics [[buffer(12)]]) {
+                       const device Harmonics *harmonics [[buffer(12)]],
+                       const device Lamp *lamps [[buffer(13)]]) {
     threadgroup atomic_uint sums[TILE_LEVELS];
     if (local < TILE_LEVELS) atomic_store_explicit(&sums[local], 0, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -858,7 +930,7 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
         const device Instance &instance = instances[low];
         uint splatIndex = instance.splat + (id - instance.first);
         Splat s = splats[splatIndex];
-        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray, harmonics, splatIndex)) {
+        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray, harmonics, splatIndex, lamps)) {
             surface.splat = instance.splat + (id - instance.first);
             surface.instance = instance.index;
             // The tile follows the splat's colour, so a material keeps one texture.

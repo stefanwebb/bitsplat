@@ -39,7 +39,8 @@ struct Uniforms {
     var motionSpeed: Float = 1
     var motionAmount: Float = 0
     var detailStrength: Float = 0
-    var pad: (Float, Float) = (0, 0)
+    var lampCount: UInt32 = 0
+    var sun: Float = 1
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -942,7 +943,9 @@ final class Renderer {
                         minSplatPixels: options.minSplatPixels,
                         shape: options.pixel.splatShape.code,
                         motion: options.motion.code, motionSpeed: options.motionSpeed, motionAmount: options.motionAmount,
-                        detailStrength: options.detailTiles)
+                        detailStrength: options.detailTiles,
+                        lampCount: UInt32(options.lamps.count),
+                        sun: options.sun)
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -1344,6 +1347,13 @@ final class Renderer {
         encoder.setBuffer(rampBuffer ?? rangeBuffer, offset: 0, index: 10)
         encoder.setBuffer(rayBuffer ?? rangeBuffer, offset: 0, index: 11)
         encoder.setBuffer(harmonicsBuffer ?? rangeBuffer, offset: 0, index: 12)
+        let framing = sceneBounds()
+        let lamps = options.lamps.map { $0.gpu(view: view, center: framing.center, radius: framing.radius) }
+        if !lamps.isEmpty, let buffer = lamps.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {
+            encoder.setBuffer(buffer, offset: 0, index: 13)
+        } else {
+            encoder.setBuffer(rangeBuffer, offset: 0, index: 13)
+        }
         encoder.dispatchThreadgroups(
             MTLSize(width: (looked + RadixSorter.group - 1) / RadixSorter.group, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: RadixSorter.group, height: 1, depth: 1))

@@ -106,6 +106,12 @@ struct RenderOptions: Equatable {
     /// splat along its own axes, lightening or darkening it by this much.
     /// 0 for none.
     var detailTiles: Float = 0
+    /// Lamps besides the sun: point, spot and area lamps, placed in units of
+    /// the scene's radius from its centre.
+    var lamps: [Lamp] = []
+    /// The sun's strength with lighting on: 1 by day, 0 for a night lit
+    /// only by the ambient level and the lamps.
+    var sun: Float = 1
 
     enum Motion: String, CaseIterable {
         case none, twinkle, shimmer, glow, bob, fall, rise, orbit, swell, writhe, wind, flutter, flap
@@ -185,6 +191,11 @@ struct RenderOptions: Equatable {
         case "--motion-amount":
             guard let v = Float(value() ?? ""), (0...2).contains(v) else { throw LoadError("--motion-amount expects a share of the model's radius from 0 to 2") }
             motionAmount = v
+        case "--lamp", "--spot", "--area":
+            lamps.append(try Lamp.parse(kind: flag == "--lamp" ? .point : flag == "--spot" ? .spot : .area, value() ?? ""))
+        case "--sun":
+            guard let v = Float(value() ?? ""), (0...2).contains(v) else { throw LoadError("--sun expects a strength from 0 to 2") }
+            sun = v
         case "--detail-tiles":
             guard let v = Float(value() ?? ""), (0...1).contains(v) else { throw LoadError("--detail-tiles expects a strength from 0 to 1") }
             detailTiles = v
@@ -216,7 +227,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--ray-space] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--ray-space] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {

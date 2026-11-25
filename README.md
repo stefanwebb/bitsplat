@@ -68,6 +68,19 @@ Features can be switched on and off. On the command line they work with `--snaps
 
 Each splat stands for a small piece of surface: its normal is its thinnest axis, and a plane through its centre gives its exact depth at every pixel it covers. The surface a pixel shows is the splat that carries it past half opacity. `Renderer.draw` can fill a `GBuffer` (view-space depth and normal textures) alongside the image, for an engine to light, shadow or composite with; `--verify-gbuffer` checks that output.
 
+## Lamps
+
+Lamps besides the sun light each splat in the cull pass. Positions and sizes are in units of the scene's radius from its centre, so the same lamp suits any model; any number can be given.
+
+| Option | Effect |
+| --- | --- |
+| `--lamp X,Y,Z[,R,G,B[,RANGE]]` | A point lamp, warm white unless a colour is given, fading out smoothly by RANGE (default 2.5). |
+| `--spot X,Y,Z,TX,TY,TZ,ANGLE[,COOKIE]` | A spot lamp aimed at a point, with a half-angle in degrees and a soft edge. A cookie (`bars`, `leaves`, `dots` or `window`) is a pattern it throws, as if shone through a cut-out. |
+| `--area X,Y,Z,W,H[,R,G,B]` | A rectangular area lamp W by H, facing the scene's centre: it lights each point from the nearest point of its rectangle, which softens its fall-off as a real panel's, and only from its front. |
+| `--sun S` | The sun's strength with lighting on: 1 by day, 0 for a night lit only by the ambient level and the lamps. |
+
+Lamps add their light to a splat's own colour. With colour ramps they step its shade up the ramp instead, never tinting it, as lamps light a palette picture.
+
 ## Pixel-art look
 
 A second set of options turns the render into pixel art. The quickest way to see it:
