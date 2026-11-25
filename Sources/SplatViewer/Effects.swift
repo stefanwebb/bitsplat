@@ -11,13 +11,18 @@ struct EffectOptions: Equatable {
     /// `aoRadius` art pixels around each pixel.
     var ambientOcclusion: Float = 0
     var aoRadius: Float = 3
+    /// Contact shadows, 0 to 1: a short march towards the sun through the
+    /// depth buffer from every pixel, darkening it where a nearer surface
+    /// stands in the way. `contactReach` is how far, as a share of depth.
+    var contactShadows: Float = 0
+    var contactReach: Float = 0.05
 
     /// Whether any effect is on, which puts the image through the art grid.
-    var active: Bool { ambientOcclusion > 0 }
+    var active: Bool { needsSurface }
     /// Whether the effects need each pixel's depth and normal.
-    var needsSurface: Bool { ambientOcclusion > 0 }
+    var needsSurface: Bool { ambientOcclusion > 0 || contactShadows > 0 }
 
-    static let usage = "[--ao STRENGTH] [--ao-radius PIXELS]"
+    static let usage = "[--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE]"
 
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         func number(_ range: ClosedRange<Float>, _ what: String) throws -> Float {
@@ -27,6 +32,8 @@ struct EffectOptions: Equatable {
         switch flag {
         case "--ao": ambientOcclusion = try number(0...1, "a strength from 0 to 1")
         case "--ao-radius": aoRadius = try number(1...32, "a radius from 1 to 32 art pixels")
+        case "--contact-shadows": contactShadows = try number(0...1, "a strength from 0 to 1")
+        case "--contact-reach": contactReach = try number(0.001...0.5, "a share of depth from 0.001 to 0.5")
         default: return false
         }
         return true
@@ -44,4 +51,6 @@ struct FinishUniforms {
     var shift = SIMD2<Float>.zero
     var aoStrength: Float = 0
     var aoRadius: Float = 3
+    var contactStrength: Float = 0
+    var contactReach: Float = 0.05
 }

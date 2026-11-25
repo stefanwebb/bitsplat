@@ -1189,7 +1189,8 @@ final class Renderer {
         let effects = options.effects
         var finish = FinishUniforms(viewToWorld: view.inverse, background: options.background, light: uniforms.light,
                                     size: gridSize, focal: nativeFocal, time: time, shift: nativeShift,
-                                    aoStrength: effects.ambientOcclusion, aoRadius: effects.aoRadius)
+                                    aoStrength: effects.ambientOcclusion, aoRadius: effects.aoRadius,
+                                    contactStrength: effects.contactShadows, contactReach: effects.contactReach)
         func runEffect(_ kernel: MTLComputePipelineState) {
             guard let current = sceneColor, let surface = sceneSurface, let spare = spareColor else { return }
             encoder.setTexture(current, index: 0)
@@ -1201,6 +1202,7 @@ final class Renderer {
             swap(&sceneColor, &spareColor)
         }
         if onArtGrid, effects.ambientOcclusion > 0 { runEffect(ambientOcclusionKernel) }
+        if onArtGrid, effects.contactShadows > 0, let kernel = contactShadowsKernel { runEffect(kernel) }
         if onArtGrid, !pixel.stylises, let sceneColor { target = sceneColor }
         if onArtGrid, pixel.stylises, let art, let sceneColor, let sceneSurface {
             updatePalette()
@@ -1458,6 +1460,7 @@ final class Renderer {
     private static let shadowSize = 1024
     private var shadowBuffer: MTLBuffer?
     private lazy var shadowClearKernel = try? makeKernel("shadowClear")
+    private lazy var contactShadowsKernel = try? makeKernel("contactShadows")
     private lazy var shadowSplatsKernel = try? makeKernel("shadowSplats")
 
     private func makeKernel(_ name: String) throws -> MTLComputePipelineState {

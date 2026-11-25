@@ -242,6 +242,8 @@ struct Finish {
     float2 shift;          // the shift it was drawn with
     float aoStrength;
     float aoRadius;
+    float contactStrength;
+    float contactReach;    // how far contact shadows march, as a share of the pixel's depth
 };
 
 // The view-space point a pixel's surface lies at, from its depth.
@@ -288,6 +290,44 @@ kernel void ambientOcclusion(uint2 pixel [[thread_position_in_grid]],
             occlusion += saturate(rise - 0.1) * saturate(1.0 - range * range);
         }
         c.rgb *= 1.0 - f.aoStrength * saturate(occlusion / 4.0);
+    }
+    out.write(c, pixel);
+}
+
+// Contact shadows: from each pixel's surface, a short march towards the sun
+// through the depth buffer. If the march passes behind a nearer surface (and
+// not so far behind that it must be a separate object well in front), that
+// surface shades the pixel: the small dark contacts where things touch the
+// ground, finer than any shadow map shows.
+kernel void contactShadows(uint2 pixel [[thread_position_in_grid]],
+                           texture2d<float, access::read> color [[texture(0)]],
+                           texture2d<float, access::read> depth [[texture(1)]],
+                           texture2d<float, access::read> normal [[texture(2)]],
+                           texture2d<float, access::write> out [[texture(3)]],
+                           constant Finish &f [[buffer(0)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    float4 c = color.read(pixel);
+    float4 n = normal.read(pixel);
+    if (n.w > 0.0 && dot(n.xyz, f.light.xyz) > 0.0) {
+        float d = depth.read(pixel).r;
+        float3 p = viewPoint(pixel, d, f) + n.xyz * d * 0.004;
+        float step = d * f.contactReach / 16.0;
+        float jitter = hash2(int2(pixel));
+        float shade = 0.0;
+        for (uint i = 0; i < 16; i++) {
+            float3 q = p + f.light.xyz * step * (float(i) + jitter);
+            if (-q.z <= 0.0) break;
+            float2 at = f.focal * q.xy / -q.z + f.shift;
+            int2 texel = int2(floor(float2(at.x + 0.5 * float(f.size.x), 0.5 * float(f.size.y) - at.y)));
+            if (any(texel < 0) || any(texel >= int2(f.size))) break;
+            float there = depth.read(uint2(texel)).r;
+            float behind = -q.z - there;
+            if (behind > d * 0.002 && behind < d * f.contactReach * 0.6) {
+                shade = 1.0 - float(i) / 16.0;
+                break;
+            }
+        }
+        c.rgb *= 1.0 - f.contactStrength * shade;
     }
     out.write(c, pixel);
 }

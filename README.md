@@ -132,6 +132,7 @@ Effects that work on the drawn image with its depth and normal. They put the ima
 | Option | Default | Effect |
 | --- | --- | --- |
 | `--ao S`, `--ao-radius R` | off, 3 | Screen-space ambient occlusion: eight depth samples on a ring R art pixels across, turned by a different amount at every pixel; a sample nearer than the pixel and in front of its surface darkens it, by up to S, less the farther in front it is, so a wall well in front casts no dark halo. |
+| `--contact-shadows S`, `--contact-reach R` | off, 0.05 | Contact shadows: from each pixel's surface, sixteen steps towards the sun through the depth buffer, out to R of the pixel's depth; where the march passes behind a nearer surface (not so far behind that it must be a separate object well in front), the pixel darkens by up to S, less the farther along. These are the small dark contacts where things touch, finer than the shadow map shows. |
 
 ## Scenes and instances
 
