@@ -88,6 +88,9 @@ struct RenderOptions: Equatable {
     var depthBits = 16
     /// Sort by distance from the camera instead of depth along its axis.
     var radialSort = false
+    /// Stable order: a splat keeps last frame's sort depth while its depth
+    /// stays within this share of the scene's depth range of it. 0 for off.
+    var stableOrder: Float = 0
     /// Evaluate each splat as a 3D Gaussian at its densest along the
     /// pixel's own ray, instead of as its projected screen ellipse.
     var raySpace = false
@@ -192,6 +195,9 @@ struct RenderOptions: Equatable {
         case "--flat-normals": smoothNormals = false
         case "--no-sheen": sheen = false
         case "--radial-sort": radialSort = true
+        case "--stable-order":
+            guard let v = Float(value() ?? ""), (0...0.1).contains(v) else { throw LoadError("--stable-order expects a share of the depth range from 0 to 0.1") }
+            stableOrder = v
         case "--ray-space": raySpace = true
         case "--no-sh": sphericalHarmonics = false
         case "--motion":
@@ -248,7 +254,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--ray-space] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--shadows] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--stable-order SHARE] [--ray-space] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--shadows] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {

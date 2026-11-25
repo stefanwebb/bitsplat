@@ -118,6 +118,8 @@ struct Uniforms {
     float bounce;             // how strongly bounce light adds to a surface
     float glassBelow;         // splats less opaque than this are glass, 0 for none
     float glassDepthScale;    // glass map: depth from the sun to 16-bit units
+    float stableOrder;        // depth, in world units, within which a splat keeps last frame's sort depth; 0 for off
+    float pad10, pad11, pad12;
 };
 
 #define PROBE_SIDE 4u         // must match Renderer.probeSide
@@ -1213,6 +1215,17 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
             // The tile follows the splat's colour, so a material keeps one texture.
             surface.detail = hashUint(s.color & 0xFFFFFFu) % DETAIL_TILE_COUNT;
             uint slot = atomic_fetch_add_explicit(visible, 1, memory_order_relaxed);
+            // Stable order: depths are put in slabs of the tolerance's
+            // thickness, and within a slab every splat has a fixed place of
+            // its own (from a hash of which splat it is). Splats that lie
+            // nearly in one plane (a pane, a sheet of water, a decal) then
+            // keep one order while the camera moves, instead of swapping
+            // places at every hair's breadth; they change places only as
+            // one crosses into the next slab.
+            if (u.stableOrder > 0.0) {
+                float slab = floor(depth / u.stableOrder);
+                depth = (slab + 0.98 * hash01(splatIndex * 2654435761u + instance.index * 40503u)) * u.stableOrder;
+            }
             keys[slot] = uint(clamp((depth - u.depthNear) * u.keyScale, 0.0f, float(u.keyMax)));
             projected[slot] = p;
             boxes[slot] = box;

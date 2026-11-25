@@ -60,6 +60,8 @@ struct Uniforms {
     var bounce: Float = 0
     var glassBelow: Float = 0
     var glassDepthScale: Float = 0
+    var stableOrder: Float = 0
+    var pad10: Float = 0, pad11: Float = 0, pad12: Float = 0
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -977,7 +979,8 @@ final class Renderer {
                         anisotropy: options.material.anisotropy, rim: options.material.rim,
                         rimColor: SIMD4(options.material.rimColor, 1),
                         viewToWorld: view.inverse,
-                        glassBelow: options.effects.glassBelow)
+                        glassBelow: options.effects.glassBelow,
+                        stableOrder: options.stableOrder * depthRange)
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
