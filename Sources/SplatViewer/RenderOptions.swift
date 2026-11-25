@@ -25,6 +25,9 @@ struct RenderOptions: Equatable {
     /// default: models usually come with their shading painted in, and only
     /// flat splats have a meaningful normal.
     var lit = false
+    /// The ambient level the pixel-art preset sets: high, so that shadowed
+    /// faces keep their colour and stay near entries the palette has.
+    static let presetAmbient: Float = 0.85
     /// With lighting, the share of light that reaches a surface facing away
     /// from the light: 0 leaves shadows black, 1 is no shading at all.
     var ambient: Float = 0.35
@@ -106,7 +109,8 @@ struct RenderOptions: Equatable {
 
     /// Handles a command-line flag. Returns false if it is not a render option.
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
-        if flag == "--pixel-art" { lit = true }      // the preset is lit; --no-lit after it undoes that
+        // The preset is lit, softly; --no-lit or --ambient after it changes that.
+        if flag == "--pixel-art" { (lit, ambient) = (true, RenderOptions.presetAmbient) }
         if try pixel.parse(flag, value: value) { return true }
         switch flag {
         case "--no-compensation": compensateOpacity = false
@@ -156,7 +160,10 @@ struct RenderOptions: Equatable {
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
         if pixel.handleKey(key) {
-            if key == "0" { lit = pixel != PixelArtOptions() }      // lighting goes on and off with the preset
+            if key == "0" {         // the preset's lighting goes on and off with it
+                lit = pixel != PixelArtOptions()
+                ambient = lit ? RenderOptions.presetAmbient : RenderOptions().ambient
+            }
             return true
         }
         switch key {
