@@ -81,6 +81,7 @@ struct PixelArtOptions: Equatable {
         case model          // drawn from the model's own colours
         case pico8, sweetie16, gameboy
         case ega            // the 16 colours of the IBM EGA and CGA
+        case ega64          // all 64 colours an EGA card can show: four levels of each of red, green and blue
         case vga            // the 256 colours a VGA card starts with in mode 13h
 
         /// The fixed palettes, as sRGB hex.
@@ -93,12 +94,18 @@ struct PixelArtOptions: Equatable {
                                      0x29366F, 0x3B5DC9, 0x41A6F6, 0x73EFF7, 0xF4F4F4, 0x94B0C2, 0x566C86, 0x333C57]
             case .gameboy: return [0x0F380F, 0x306230, 0x8BAC0F, 0x9BBC0F]
             case .ega: return Palette.egaColors
+            case .ega64: return Palette.ega64Colors
             case .vga: return Palette.vgaColors
             }
         }
 
         private static let egaColors: [UInt32] = [0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
                                                   0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF]
+
+        /// The EGA's whole gamut: two bits a channel, so levels 0x00, 0x55, 0xAA and 0xFF.
+        private static let ega64Colors: [UInt32] = (0..<64).map { (index: UInt32) in
+            (index >> 4 & 3) * 0x55 << 16 | (index >> 2 & 3) * 0x55 << 8 | (index & 3) * 0x55
+        }
 
         /// The VGA's default palette is made by rule: the 16 EGA colours, 16
         /// greys, then 24 hues around the colour wheel at three saturations
@@ -209,7 +216,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
