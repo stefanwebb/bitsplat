@@ -159,6 +159,7 @@ After the palette, on the finished art pixels:
 | `--letterbox ASPECT`, `--fade A[,R,G,B]` | off | Letterbox bars bringing the picture to an aspect ratio (2.35, say), and a fade by A towards a colour (black unless given). |
 | `--ascii CELL` | off | The picture as text, in place of enlarging the art grid: the screen is divided into character cells CELL screen pixels across, and each shows the glyph (of seventeen, from space to a full block) whose four quarters best match the brightness of the cell's quarters, in the cell's own colour on black. |
 | `--step-fps N` | smooth | Animation stepped to N frames a second, as hand-drawn animation is: the clock that poses models and moves clouds, water, motion and palette cycles holds each step, while the camera still moves smoothly. |
+| `--simulate-vision protan\|deutan\|tritan`, `--repair-vision protan\|deutan\|tritan` | none | Colour-vision deficiencies. Simulation, on the finished pixels, shows the picture as a viewer with protanopia, deuteranopia or tritanopia sees it (Machado, Oliveira and Fernandes's matrices at full severity, in linear rgb). Repair, before the palette, moves what such a viewer would lose into channels they can see (daltonisation: red-green differences into blue and lightness, blue-yellow into red and green), so colours that would look alike stay apart. |
 
 ## Scenes and instances
 

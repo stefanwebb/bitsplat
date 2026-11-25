@@ -274,6 +274,9 @@ struct Finish {
     float sortThreshold;   // pixel sorting: the brightness above which runs are sorted
     float letterbox;       // the aspect ratio letterbox bars bring the picture to, 0 for none
     float4 fadeColor;      // rgb, and in a, how far the picture has faded to it
+    uint visionRepair;     // colour-vision deficiency to repair for: 1 protan, 2 deutan, 3 tritan, 0 none
+    uint visionSimulate;   // and to show the picture as seen with
+    uint pad4, pad5;
 };
 
 // The view-space point a pixel's surface lies at, from its depth.
@@ -942,4 +945,51 @@ kernel void diffuseErrors(uint row [[thread_index_in_threadgroup]],
             threadgroup_barrier(mem_flags::mem_device);
         }
     }
+}
+
+// MARK: Colour vision
+//
+// What a viewer with a colour-vision deficiency sees (Machado, Oliveira and
+// Fernandes 2009, at full severity, in linear rgb), and a repair
+// (daltonisation): the difference between the colour and what such a viewer
+// sees of it is lost to them, so it is moved into channels they can see.
+
+static inline float3x3 visionMatrix(uint kind) {
+    // Columns, as Metal constructs matrices: each is a column of the paper's row-major matrix.
+    if (kind == 1) return transpose(float3x3(float3(0.152286, 1.052583, -0.204868), float3(0.114503, 0.786281, 0.099216), float3(-0.003882, -0.048116, 1.051998)));
+    if (kind == 2) return transpose(float3x3(float3(0.367322, 0.860646, -0.227968), float3(0.280085, 0.672501, 0.047413), float3(-0.011820, 0.042940, 0.968881)));
+    return transpose(float3x3(float3(1.255528, -0.076749, -0.178779), float3(-0.078411, 0.930809, 0.147602), float3(0.004733, 0.691367, 0.303900)));
+}
+
+static inline float3 seenWith(float3 display, uint kind) {
+    return displayFromLinear(saturate(visionMatrix(kind) * linearFromDisplay(saturate(display))));
+}
+
+// Repair before the palette (on the scene, with its depth and normal bound
+// like the other effects).
+kernel void repairVision(uint2 pixel [[thread_position_in_grid]],
+                         texture2d<float, access::read> color [[texture(0)]],
+                         texture2d<float, access::read> depth [[texture(1)]],
+                         texture2d<float, access::read> normal [[texture(2)]],
+                         texture2d<float, access::write> out [[texture(3)]],
+                         constant Finish &f [[buffer(0)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    float4 c = color.read(pixel);
+    float3 lost = c.rgb - seenWith(c.rgb, f.visionRepair);
+    // Red-green losses go into blue and lightness; blue-yellow into red and green.
+    float3x3 shift = f.visionRepair == 3 ? float3x3(float3(1, 0, 0), float3(0, 1, 0), float3(0.7, 0.7, 0))
+                                         : float3x3(float3(0, 0.7, 0.7), float3(0, 1, 0), float3(0, 0, 1));
+    c.rgb = saturate(c.rgb + transpose(shift) * lost);
+    out.write(c, pixel);
+}
+
+// Simulation after the palette, on the finished pixels: the picture as such a viewer sees it.
+kernel void simulateVision(uint2 pixel [[thread_position_in_grid]],
+                           texture2d<float, access::read> image [[texture(0)]],
+                           texture2d<float, access::write> out [[texture(1)]],
+                           constant Finish &f [[buffer(0)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    float4 c = image.read(pixel);
+    c.rgb = seenWith(c.rgb, f.visionSimulate);
+    out.write(c, pixel);
 }

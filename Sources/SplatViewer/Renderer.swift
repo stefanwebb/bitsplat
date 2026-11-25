@@ -1251,6 +1251,10 @@ final class Renderer {
             runEffect(kernel)
         }
         if onArtGrid, effects.ambientOcclusion > 0 { runEffect(ambientOcclusionKernel) }
+        if onArtGrid, effects.visionRepair != .none, let kernel = repairVisionKernel {
+            finish.visionRepair = effects.visionRepair.code
+            runEffect(kernel)
+        }
         if onArtGrid, effects.grade.active, let kernel = gradeKernel {
             var grade = effects.grade.uniforms()
             if effects.grade.lutPath != nil, lookupTable(for: effects.grade.lutPath) == nil { grade.lutMix = 0 }
@@ -1434,6 +1438,10 @@ final class Renderer {
             if effects.glitch > 0 { post(glitchKernel) }
             if effects.chromatic > 0 { post(chromaticKernel) }
             if effects.letterbox > 0 || effects.fade > 0 { post(frameKernel) }
+            if effects.visionSimulate != .none {
+                finish.visionSimulate = effects.visionSimulate.code
+                post(simulateVisionKernel)
+            }
             target = finished
         }
         if onArtGrid, effects.ascii > 0, let kernel = presentASCIIKernel {
@@ -1653,6 +1661,8 @@ final class Renderer {
     private lazy var diffuseErrorsKernel = try? makeKernel("diffuseErrors")
     private var errorBuffer: MTLBuffer?
     private lazy var frameKernel = try? makeKernel("frame")
+    private lazy var repairVisionKernel = try? makeKernel("repairVision")
+    private lazy var simulateVisionKernel = try? makeKernel("simulateVision")
     private lazy var presentASCIIKernel = try? makeKernel("presentASCII")
     private lazy var gradeKernel = try? makeKernel("grade")
     private var lut: MTLTexture?
