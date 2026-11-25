@@ -205,6 +205,7 @@ enum LowPoly {
 
         let bark = SIMD3<Float>(0.45, 0.30, 0.20)
         let lean = SIMD3<Float>(0.08, 0, -0.04)
+        mesh.smoothing = 1.2            // trunk and leaves are rounded; the mound and rocks keep their facets
         mesh.addLoft([ring(y * 0.2, x * 0.2, z * 0.2, sides: 6),
                       ring(y * 0.75 + lean, x * 0.13, z * 0.13, sides: 6, phase: 0.3),
                       ring(y * 1.35 + lean * 2, x * 0.1, z * 0.1, sides: 6, phase: 0.6)],
@@ -220,6 +221,7 @@ enum LowPoly {
         for (center, radius, color) in leaves {
             mesh.addBlob(center: center, radii: SIMD3(radius, radius * 0.85, radius), color: color, dice: &dice)
         }
+        mesh.smoothing = 0
 
         let stone = SIMD3<Float>(0.56, 0.56, 0.60)
         for (center, radius) in [(SIMD3<Float>(0.85, 0.2, 0.55), Float(0.2)), (SIMD3(1.05, 0.14, 0.25), 0.11),
@@ -498,6 +500,7 @@ enum LowPoly {
         // The tree: a leaning trunk, two boughs, and clumps of leaves.
         let foot = onGround(treeAt) - y * 0.1, bark = SIMD3<Float>(0.45, 0.30, 0.20)
         let crown = foot + SIMD3(0.18, 2.1, -0.08)
+        mesh.smoothing = 1.2            // trunk, boughs and leaves are rounded; everything else keeps its facets
         mesh.addLoft([ring(foot, x * 0.3, z * 0.3, sides: 6),
                       ring(foot + SIMD3(0.04, 0.35, 0), x * 0.2, z * 0.2, sides: 6, phase: 0.3),
                       ring(foot + SIMD3(0.12, 1.2, -0.05), x * 0.15, z * 0.15, sides: 6, phase: 0.6),
@@ -520,6 +523,7 @@ enum LowPoly {
             mesh.addBlob(center: crown + offset, radii: SIMD3(size, size * 0.82, size), color: color, dice: &dice,
                          skin: rigid(leafBone + index))
         }
+        mesh.smoothing = 0
 
         // Rocks.
         let stone = SIMD3<Float>(0.56, 0.56, 0.60)

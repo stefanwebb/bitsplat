@@ -9,9 +9,18 @@ struct SkinnedMesh {
     var weights: [SIMD4<Float>] = []            // ... and their weights, summing to 1
     var triangles: [SIMD3<UInt32>] = []         // counter-clockwise seen from outside
     var boneCount = 1
+    /// For meshes whose faces each have vertices of their own: the crease
+    /// angle given to vertices added from now on, in radians. Where such
+    /// vertices of different faces lie at the same point, each takes its
+    /// normal from all the faces there that are turned less than this from
+    /// its own, so the faces shade as one rounded surface while sharper
+    /// edges stay sharp. 0 leaves every face flat.
+    var smoothing: Float = 0
+    var creases: [Float] = []                   // per vertex, as `smoothing` was when it was added
 
     /// The surface normal at each vertex: the normals of the triangles that
-    /// meet there, averaged with each triangle's area as its weight.
+    /// meet there, averaged with each triangle's area as its weight. Vertices
+    /// with a crease angle also take in their neighbours at the same point.
     var vertexNormals: [SIMD3<Float>] {
         var normals = [SIMD3<Float>](repeating: .zero, count: positions.count)
         for triangle in triangles {
@@ -20,6 +29,20 @@ struct SkinnedMesh {
             normals[Int(triangle.x)] += weighted
             normals[Int(triangle.y)] += weighted
             normals[Int(triangle.z)] += weighted
+        }
+        let own = normals
+        var together: [SIMD3<Int32>: [Int]] = [:]
+        for index in positions.indices where index < creases.count && creases[index] > 0 {
+            let p = positions[index] * 2e4
+            together[SIMD3(Int32(p.x.rounded()), Int32(p.y.rounded()), Int32(p.z.rounded())), default: []].append(index)
+        }
+        for group in together.values where group.count > 1 {
+            for index in group {
+                let direction = simd_normalize(own[index]), limit = cos(creases[index])
+                normals[index] = group.reduce(.zero) { sum, other in
+                    simd_dot(simd_normalize(own[other]), direction) > limit ? sum + own[other] : sum
+                }
+            }
         }
         return normals.map { simd_length($0) > 0 ? simd_normalize($0) : SIMD3(0, 1, 0) }
     }
@@ -30,6 +53,7 @@ struct SkinnedMesh {
         colors.append(color)
         self.bones.append(bones)
         self.weights.append(weights)
+        creases.append(smoothing)
         return UInt32(positions.count - 1)
     }
 }

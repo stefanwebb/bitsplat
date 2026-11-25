@@ -120,7 +120,7 @@ swift run -c release SplatViewer --demo fox --pixel-art --ramps
 | `tree` | no | Low-poly tree on a mound, with rocks |
 | `crystals` | no | Low-poly crystals growing from a rock |
 
-The low-poly ones (`Demos.swift`) are built from a few helpers on `SkinnedMesh`: flat faces, lofts over rings of points, boxes and rough balls. Each face has vertices of its own, so it is shaded flat, and is turned to face outwards automatically. A long face is laid as several short ones, because the lattice of splats is wasteful on long thin triangles.
+The low-poly ones (`Demos.swift`) are built from a few helpers on `SkinnedMesh`: flat faces, lofts over rings of points, boxes and rough balls. Each face has vertices of its own, so it is shaded flat, and is turned to face outwards automatically. Setting `mesh.smoothing` to a crease angle before adding a part rounds it instead: where its faces meet at a point, each takes its normal from all the faces there turned less than that angle from its own, so they light as one curved surface while sharper edges stay sharp. The trunks and leaves of `tree` and `meadow` are rounded this way; `--flat-normals` (`N`) shows the facets again. A long face is laid as several short ones, because the lattice of splats is wasteful on long thin triangles.
 
 The splats of a mesh's surface keep their full opacity when the low-pass filter widens them. Scaled down as a cloud's splats are, a surface turns translucent wherever its splats are thinner than a pixel: on thin triangles, on faces seen edge-on, and at a distance.
 
