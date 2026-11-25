@@ -34,6 +34,10 @@ struct SkinnedMesh {
     /// light towards the camera.
     var sheen: Float = 0
     var sheens: [Float] = []                    // per triangle, as `sheen` was when it was added; 0 where missing
+    /// How opaque the splats of faces added from now on are, 0 to 1: below 1
+    /// for panes of glass and the like (see `--glass-below`).
+    var opacity: Float = 1
+    var opacities: [Float] = []                 // per triangle, as `opacity` was when it was added; 1 where missing
 
     /// The surface normal at each vertex: the normals of the triangles that
     /// meet there, averaged with each triangle's area as its weight. Vertices
@@ -163,7 +167,7 @@ struct BoundModel {
             let colors = (mesh.colors[Int(triangle.x)], mesh.colors[Int(triangle.y)], mesh.colors[Int(triangle.z)])
             func add(_ u: Float, _ v: Float) {
                 let rgb = simd_clamp(colors.0 * (1 - u - v) + colors.1 * u + colors.2 * v, .zero, SIMD3(repeating: 1))
-                let bytes = SIMD4<UInt32>(SIMD4<Float>(rgb, opacity) * 255 + 0.5)
+                let bytes = SIMD4<UInt32>(SIMD4<Float>(rgb, opacity * (face < mesh.opacities.count ? mesh.opacities[face] : 1)) * 255 + 0.5)
                 splats.append(BoundSplat(face: UInt32(face), u: u, v: v, cuu: 2 * scale, cuv: -scale, cvv: 2 * scale,
                                          color: bytes.x | bytes.y << 8 | bytes.z << 16 | bytes.w << 24, ramp: glow))
             }

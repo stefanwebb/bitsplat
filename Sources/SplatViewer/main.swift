@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 //   SplatViewer model.ply --shimmer                             (measure how much a slow pan makes the picture crawl)
 //   SplatViewer model.ply --flicker                             (measure pixels that flip colour and flip back in a slow turn)
 // In place of a model file, --demo NAME shows a built-in generated model
-// (anemone, tree, crystals, fish, fox, meadow, castle or trireme).
+// (see SceneContent.demos), and --show NAME a scene with a set of options (see Shows.swift).
 // Any of these also takes render options; see RenderOptions.swift.
 
 func fail(_ message: String) -> Never {
@@ -44,6 +44,7 @@ var recordSeconds: Double = 20
 var recordHold: Double = 3          // seconds the camera stays put before it starts to turn
 var recordTurn: Float = 0.1         // radians a second it then turns (the viewer's P turns the model at 0.8)
 var recordAudio: String?            // a sound file to lay under it
+var showName: String?               // the show the arguments began with, for the window to step on from
 var renderOptions = RenderOptions()
 var arguments = CommandLine.arguments.dropFirst()
 while let argument = arguments.popFirst() {
@@ -75,6 +76,16 @@ while let argument = arguments.popFirst() {
         gridSide = side
     case "--spin":
         spin = true
+    case "--show":
+        // A show stands for its arguments; whatever follows it adjusts it.
+        guard let name = arguments.popFirst(), let show = Show.named(name) else {
+            fail("--show expects one of: \(Show.all.map(\.name).joined(separator: ", "))")
+        }
+        arguments = (show.arguments + arguments)[...]
+        showName = name
+    case "--shows":
+        for show in Show.all { print("\(show.name.padding(toLength: 14, withPad: " ", startingAt: 0)) \(show.about)") }
+        exit(0)
     case "--demo":
         guard let name = arguments.popFirst(), SceneContent.demos.contains(name) else {
             fail("--demo expects one of: \(SceneContent.demos.joined(separator: ", "))")
@@ -112,6 +123,7 @@ while let argument = arguments.popFirst() {
         poseTime = time
     case "-h", "--help":
         print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS]] [--verify-sort] [--benchmark]")
+        print("shows: [--show \(Show.all.map(\.name).joined(separator: "|"))] [--shows]   (a scene with the options that bring out a group of features)")
         print("scene: [--demo \(SceneContent.demos.joined(separator: "|")) [--time SECONDS]] [--grid N] [--spin]")
         print("snapshot: [--orbit FRAMES [--orbit-step RADIANS]]   (turn the camera into the view first)")
         print("video: --record out.mp4 [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--seconds S] [--hold S] [--turn RADIANS_PER_SECOND] [--audio FILE]   (needs ffmpeg)")
@@ -533,6 +545,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.gridSide = gridSide
         view.spinning = spin
         view.demo = demo
+        view.showIndex = showName.flatMap { name in Show.all.firstIndex { $0.name == name } }
+        view.initialView = (snapshotYaw, snapshotPitch, snapshotZoom)
+        view.initialTime = poseTime
         window = NSWindow(contentRect: view.frame,
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)

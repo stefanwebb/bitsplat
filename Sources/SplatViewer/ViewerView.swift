@@ -13,6 +13,11 @@ final class ViewerView: MTKView, MTKViewDelegate {
     var gridSide = 1
     var spinning = false
     var demo: String?
+    /// The show on view, if the scene is one; Tab steps to the next.
+    var showIndex: Int?
+    /// The camera's direction and distance to begin with, where the command line gives them, and the clock.
+    var initialView: (yaw: Float?, pitch: Float?, zoom: Float) = (nil, nil, 1)
+    var initialTime: Float?
     private var animating = true            // an animated model keeps moving
     private var spinTime: Float = 0
     private var poseTime: Float = 0
@@ -57,7 +62,8 @@ final class ViewerView: MTKView, MTKViewDelegate {
         if instances.total > 1 { lines.append("\(instances.drawn) of \(instances.total) instances in view") }
         var scene = ["G  grid \(gridSide) x \(gridSide)", "P  turning \(spinning ? "on" : "off")"]
         if content?.isAnimated == true { scene.append("A  animation \(animating ? "on" : "off")") }
-        statsLabel.stringValue = (lines + (showOptions ? [""] + renderer.options.summary + scene : ["H  options"])).joined(separator: "\n")
+        scene.append("Tab  next show\(showIndex.map { " (now \(Show.all[$0].name))" } ?? "")")
+        statsLabel.stringValue = (lines + (showOptions ? [""] + renderer.options.summary + scene : ["H  options", "Tab  shows"])).joined(separator: "\n")
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -83,8 +89,52 @@ final class ViewerView: MTKView, MTKViewDelegate {
     func openDemo() {
         guard let demo else { return }
         do {
-            renderer.options.lit = true         // the demo's colours are flat; its shading comes from the light
+            if showIndex == nil { renderer.options.lit = true }     // the demo's colours are flat; its shading comes from the light
             try show(.demo(demo))
+            applyInitialView()
+        } catch {
+            print("error: \(error.localizedDescription)")
+        }
+    }
+
+    /// Points the camera as the command line (or a show) asks, and sets the clock.
+    private func applyInitialView() {
+        camera.distance *= initialView.zoom
+        if let yaw = initialView.yaw { camera.yaw = yaw }
+        if let pitch = initialView.pitch { camera.pitch = pitch }
+        if let initialTime {
+            poseTime = initialTime
+            content?.pose(in: renderer, time: poseTime)
+        }
+    }
+
+    /// Steps to the next show, or the one before: its scene, options, camera and clock.
+    private func stepShow(by step: Int) {
+        let count = Show.all.count
+        let next = ((showIndex ?? (step > 0 ? -1 : 0)) + step + count) % count
+        let chosen = Show.all[next]
+        var options = RenderOptions(), name: String?
+        var view: (yaw: Float?, pitch: Float?, zoom: Float) = (nil, nil, 1), time: Float?
+        var arguments = chosen.arguments[...]
+        do {
+            while let argument = arguments.popFirst() {
+                switch argument {
+                case "--demo": name = arguments.popFirst()
+                case "--yaw": view.yaw = Float(arguments.popFirst() ?? "")
+                case "--pitch": view.pitch = Float(arguments.popFirst() ?? "")
+                case "--zoom": view.zoom = Float(arguments.popFirst() ?? "") ?? 1
+                case "--time": time = Float(arguments.popFirst() ?? "")
+                default: _ = try options.parse(argument, value: { arguments.popFirst() })
+                }
+            }
+            guard let name else { return }
+            renderer.options = options
+            (showIndex, demo, initialView, initialTime, gridSide) = (next, name, view, time, 1)
+            try show(.demo(name))
+            applyInitialView()
+            window?.title = "\(chosen.name) — \(chosen.about)"
+            print("\(chosen.name): \(chosen.about)\n  --show \(chosen.name)  =  \(chosen.arguments.joined(separator: " "))")
+            updateStats()
         } catch {
             print("error: \(error.localizedDescription)")
         }
@@ -205,6 +255,8 @@ final class ViewerView: MTKView, MTKViewDelegate {
             spinning.toggle()
             showOptions = true
             updateStats()
+        case "\t", "\u{19}":               // Tab: the next show; with Shift, the one before
+            stepShow(by: event.modifierFlags.contains(.shift) ? -1 : 1)
         case "h":                          // show or hide the render options
             showOptions.toggle()
             updateStats()

@@ -15,7 +15,7 @@ struct DemoModel {
     /// beyond is given a pixel-art outline.
     var horizon: Float? = nil
 
-    static let names = ["anemone", "tree", "crystals", "fish", "fox", "meadow", "castle", "trireme"]
+    static let names = ["anemone", "tree", "crystals", "fish", "fox", "meadow", "castle", "trireme", "chapel"]
 
     static func named(_ name: String) -> DemoModel? {
         switch name {
@@ -29,6 +29,7 @@ struct DemoModel {
         case "meadow": return LowPoly.meadow()
         case "castle": return LowPoly.castle()
         case "trireme": return LowPoly.trireme()
+        case "chapel": return LowPoly.chapel()
         default: return nil
         }
     }
@@ -96,6 +97,8 @@ extension SkinnedMesh {
             glows.append(glow)
             sheens.append(contentsOf: repeatElement(0, count: max(triangles.count - 1 - sheens.count, 0)))
             sheens.append(sheen)
+            opacities.append(contentsOf: repeatElement(1, count: max(triangles.count - 1 - opacities.count, 0)))
+            opacities.append(opacity)
         }
     }
 

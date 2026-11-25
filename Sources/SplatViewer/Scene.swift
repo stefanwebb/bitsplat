@@ -92,9 +92,11 @@ enum SceneContent {
     case cloud(SplatCloud, name: String)
     case demo(DemoModel)
 
-    static let demos = DemoModel.names
+    static let demos = DemoModel.names + ["opal", "galaxy"]
 
     static func demo(_ name: String) throws -> SceneContent {
+        if name == "opal" { return .cloud(Opal.cloud(), name: "opal demo") }       // a cloud, for its spherical harmonics
+        if name == "galaxy" { return .cloud(Galaxy.cloud(), name: "galaxy demo") }
         guard let model = DemoModel.named(name) else {
             throw LoadError("Unknown demo \(name). The demos are: \(demos.joined(separator: ", ")).")
         }
