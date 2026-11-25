@@ -126,6 +126,7 @@ struct Instance {
 #define FLAG_RAMPS 512u        // a splat's colour is a shade of its ramp, not its own
 #define FLAG_SHEEN 1024u       // surfaces with a sheen mirror the backdrop and glint
 #define FLAG_IDS 2048u         // write which splat each pixel shows
+#define FLAG_SNAP_SPLATS 4096u // put every splat's centre on a pixel centre
 
 #define OCCLUSION_BLOCK 16u    // pixels along a block's edge; must match Renderer.occlusionBlock
 
@@ -349,6 +350,13 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // point of the scene on the art grid; everything below works from the
     // shifted position.)
     float2 centre = u.focal * v.xy / depth + u.shift;
+    if (u.flags & FLAG_SNAP_SPLATS) {
+        // On the pixel centre it falls in: small splats then cover whole
+        // pixels in fixed patterns, and do not crawl by fractions of one.
+        float2 at = float2(centre.x + 0.5 * u.viewport.x, 0.5 * u.viewport.y - centre.y);
+        at = floor(at) + 0.5;
+        centre = float2(at.x - 0.5 * u.viewport.x, 0.5 * u.viewport.y - at.y);
+    }
 
     // Project the 3D covariance to a 2D screen-space covariance (EWA):
     // cov2D = J W Sigma W^T J^T, with J the Jacobian of the perspective
