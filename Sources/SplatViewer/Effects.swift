@@ -199,8 +199,9 @@ struct SkyOptions: Equatable {
     var cloudScale: Float = 1               // larger for smaller clouds
     var cloudShadows: Float = 0.6           // how much they darken the sunlight below
     var horizonBands: Float = 0             // rings of land round the horizon, 0 to 4
+    var smooth = false                      // drawn at the screen's resolution behind the art grid
 
-    static let usage = "[--sky] [--sky-colors ZR,ZG,ZB,HR,HG,HB] [--sky-bands N] [--sun-disc DEGREES] [--clouds COVER] [--cloud-scale S] [--cloud-shadows S] [--horizon-bands N]"
+    static let usage = "[--sky] [--sky-colors ZR,ZG,ZB,HR,HG,HB] [--sky-bands N] [--sun-disc DEGREES] [--clouds COVER] [--cloud-scale S] [--cloud-shadows S] [--horizon-bands N] [--smooth-sky]"
 
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         func number(_ range: ClosedRange<Float>) throws -> Float {
@@ -209,6 +210,7 @@ struct SkyOptions: Equatable {
         }
         switch flag {
         case "--sky": on = true
+        case "--smooth-sky": (smooth, on) = (true, true)
         case "--sky-colors":
             let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
             guard numbers.count == 6 else { throw LoadError("--sky-colors expects ZR,ZG,ZB,HR,HG,HB") }

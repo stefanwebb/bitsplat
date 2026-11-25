@@ -1018,3 +1018,36 @@ kernel void simulateVision(uint2 pixel [[thread_position_in_grid]],
     c.rgb = seenWith(c.rgb, f.visionSimulate);
     out.write(c, pixel);
 }
+
+// MARK: Mixed resolution
+//
+// The scene on the art grid, the sky behind it at the screen's own
+// resolution: wherever an art pixel shows only background (nothing of the
+// scene covers any of it), the screen pixel shows the sky as seen along its
+// own ray, smooth, instead of the art pixel's blocky, palette-matched sky.
+struct PresentSky {
+    float4x4 viewToWorld;
+    float2 targetSize;
+    float2 artSize;
+    float2 shift;
+    float pixelSize;
+    float focal;         // the screen's focal length in pixels
+};
+
+kernel void presentWithSky(uint2 pixel [[thread_position_in_grid]],
+                           texture2d<float, access::read> art [[texture(0)]],
+                           texture2d<float, access::write> target [[texture(1)]],
+                           texture2d<float, access::read> coverage [[texture(2)]],
+                           constant PresentSky &p [[buffer(0)]],
+                           constant Sky &sky [[buffer(1)]]) {
+    if (pixel.x >= uint(p.targetSize.x) || pixel.y >= uint(p.targetSize.y)) return;
+    float2 at = (float2(pixel) + 0.5 - 0.5 * p.targetSize) / p.pixelSize + 0.5 * p.artSize - p.shift;
+    uint2 texel = uint2(clamp(int2(floor(at)), int2(0), int2(p.artSize) - 1));
+    float4 c = art.read(texel);
+    if (coverage.read(texel).a <= 0.0) {
+        float2 point = float2(float(pixel.x) + 0.5 - 0.5 * p.targetSize.x, 0.5 * p.targetSize.y - float(pixel.y) - 0.5);
+        float3 d = normalize((p.viewToWorld * float4(normalize(float3(point / p.focal, -1.0)), 0)).xyz);
+        c = float4(skyColor(d, sky), 1);
+    }
+    target.write(c, pixel);
+}

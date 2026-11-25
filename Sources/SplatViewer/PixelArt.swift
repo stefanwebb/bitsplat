@@ -440,6 +440,16 @@ struct PresentUniforms {
     var pad: Float = 0
 }
 
+/// Must match `PresentSky` in Effects.metal.
+struct PresentSkyUniforms {
+    var viewToWorld: simd_float4x4
+    var targetSize: SIMD2<Float>
+    var artSize: SIMD2<Float>
+    var shift: SIMD2<Float>
+    var pixelSize: Float
+    var focal: Float
+}
+
 /// Must match `PresentText` in Effects.metal.
 struct PresentTextUniforms {
     var targetSize: SIMD2<Float>

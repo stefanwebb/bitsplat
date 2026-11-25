@@ -1482,6 +1482,20 @@ final class Renderer {
             let width = kernel.threadExecutionWidth
             encoder.dispatchThreads(MTLSize(width: finalTarget.width, height: finalTarget.height, depth: 1),
                                     threadsPerThreadgroup: MTLSize(width: width, height: kernel.maxTotalThreadsPerThreadgroup / width, depth: 1))
+        } else if onArtGrid, effects.sky.smooth, let kernel = presentWithSkyKernel, let coverage = sceneColor {
+            var present = PresentSkyUniforms(viewToWorld: view.inverse, targetSize: SIMD2(Float(finalTarget.width), Float(finalTarget.height)),
+                                             artSize: size, shift: SIMD2(leftover.x, -leftover.y), pixelSize: scale,
+                                             focal: Float(finalTarget.height) / (2 * tan(camera.fovY / 2)))
+            var sky = skyUniforms(view: view)
+            encoder.setComputePipelineState(kernel)
+            encoder.setTexture(target, index: 0)
+            encoder.setTexture(finalTarget, index: 1)
+            encoder.setTexture(coverage, index: 2)
+            encoder.setBytes(&present, length: MemoryLayout<PresentSkyUniforms>.stride, index: 0)
+            encoder.setBytes(&sky, length: MemoryLayout<SkyUniforms>.stride, index: 1)
+            let width = kernel.threadExecutionWidth
+            encoder.dispatchThreads(MTLSize(width: finalTarget.width, height: finalTarget.height, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: width, height: kernel.maxTotalThreadsPerThreadgroup / width, depth: 1))
         } else if onArtGrid {
             var present = PresentUniforms(targetSize: SIMD2(Float(finalTarget.width), Float(finalTarget.height)),
                                           artSize: size, shift: SIMD2(leftover.x, -leftover.y), pixelSize: scale)
@@ -1689,6 +1703,7 @@ final class Renderer {
     private lazy var diffuseErrorsKernel = try? makeKernel("diffuseErrors")
     private var errorBuffer: MTLBuffer?
     private lazy var frameKernel = try? makeKernel("frame")
+    private lazy var presentWithSkyKernel = try? makeKernel("presentWithSky")
     private lazy var repairVisionKernel = try? makeKernel("repairVision")
     private lazy var simulateVisionKernel = try? makeKernel("simulateVision")
     private lazy var presentASCIIKernel = try? makeKernel("presentASCII")
