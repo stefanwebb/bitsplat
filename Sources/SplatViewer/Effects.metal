@@ -269,7 +269,9 @@ struct Finish {
     float bloomThreshold;  // the level above which a colour blooms
     float bloomRadius;     // in art pixels
     float halation;        // red glow round bright edges
-    float pad1, pad2, pad3;
+    float chromatic;       // how far red and blue are pulled apart
+    float glitch;          // how often bands are knocked sideways
+    float sortThreshold;   // pixel sorting: the brightness above which runs are sorted
 };
 
 // The view-space point a pixel's surface lies at, from its depth.
@@ -619,4 +621,87 @@ kernel void bloomAdd(uint2 pixel [[thread_position_in_grid]],
     float3 g = glow.read(pixel).rgb;
     c.rgb += f.bloom * g + f.halation * g * float3(1.0, 0.32, 0.18) * 2.0;
     out.write(c, pixel);
+}
+
+// MARK: Effects on the finished pixels
+//
+// These run after the palette, on the art pixels as they will be shown, so
+// they move whole pixels about and keep to the palette's colours (all but
+// chromatic aberration, which splits them).
+
+// Chromatic aberration: red and blue pulled apart, outwards from the centre,
+// by whole art pixels.
+kernel void chromatic(uint2 pixel [[thread_position_in_grid]],
+                      texture2d<float, access::read> image [[texture(0)]],
+                      texture2d<float, access::write> out [[texture(1)]],
+                      constant Finish &f [[buffer(0)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    float2 from = (float2(pixel) + 0.5) / float2(f.size) * 2.0 - 1.0;
+    int2 shift = int2(round(from * f.chromatic * float(max(f.size.x, f.size.y)) / 160.0));
+    int2 last = int2(f.size) - 1;
+    float4 c = image.read(pixel);
+    c.r = image.read(uint2(clamp(int2(pixel) - shift, int2(0), last))).r;
+    c.b = image.read(uint2(clamp(int2(pixel) + shift, int2(0), last))).b;
+    out.write(c, pixel);
+}
+
+// Block glitches: bands of the picture knocked sideways, a different few
+// every tenth of a second.
+kernel void glitch(uint2 pixel [[thread_position_in_grid]],
+                   texture2d<float, access::read> image [[texture(0)]],
+                   texture2d<float, access::write> out [[texture(1)]],
+                   constant Finish &f [[buffer(0)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    uint tick = uint(floor(f.time * 10.0));
+    uint band = pixel.y / max(f.size.y / 24u, 1u);
+    int2 at = int2(pixel);
+    if (hash01(band * 7919u + tick * 104729u) < f.glitch * 0.35) {
+        int span = int(f.size.x) / 8;
+        at.x += int((hash01(band * 31u + tick * 977u) - 0.5) * 2.0 * float(span));
+        // Every other glitched band also loses a channel's alignment.
+        if ((band + tick) & 1u) at.y += 1;
+    }
+    at = clamp(at, int2(0), int2(f.size) - 1);
+    out.write(image.read(uint2(at)), pixel);
+}
+
+// Pixel sorting: in every row, each run of pixels brighter than a threshold
+// is sorted by brightness, which smears bright areas into streaks. One
+// thread group per row, one thread per pixel: an odd-even transposition
+// sort, in which neighbours swap only if both lie in the same run.
+#define SORT_ROW_MAX 1024u
+kernel void pixelSort(uint2 group [[threadgroup_position_in_grid]],
+                      uint x [[thread_index_in_threadgroup]],
+                      texture2d<float, access::read> image [[texture(0)]],
+                      texture2d<float, access::write> out [[texture(1)]],
+                      constant Finish &f [[buffer(0)]]) {
+    threadgroup float4 colors[SORT_ROW_MAX];
+    threadgroup float levels[SORT_ROW_MAX];
+    threadgroup ushort runs[SORT_ROW_MAX];        // which run each place belongs to, 0 for none
+    uint row = group.y;
+    uint width = min(f.size.x, SORT_ROW_MAX);
+    bool live = x < width && row < f.size.y;
+    if (live) {
+        colors[x] = image.read(uint2(x, row));
+        levels[x] = luminance(colors[x].rgb);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (live) {
+        // A run's number is the place where it starts, plus one.
+        bool in = levels[x] > f.sortThreshold;
+        uint start = x;
+        if (in) { while (start > 0 && levels[start - 1] > f.sortThreshold) start--; }
+        runs[x] = in ? ushort(start + 1) : 0;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint pass = 0; pass < width; pass++) {
+        uint i = x * 2 + (pass & 1);
+        if (live && i + 1 < width && runs[i] != 0 && runs[i] == runs[i + 1] && levels[i] > levels[i + 1]) {
+            float4 c = colors[i]; colors[i] = colors[i + 1]; colors[i + 1] = c;
+            float l = levels[i]; levels[i] = levels[i + 1]; levels[i + 1] = l;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (live) out.write(colors[x], uint2(x, row));
+    else if (x < f.size.x && row < f.size.y) out.write(image.read(uint2(x, row)), uint2(x, row));
 }

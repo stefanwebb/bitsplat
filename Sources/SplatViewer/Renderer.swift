@@ -1366,6 +1366,32 @@ final class Renderer {
                 threadsPerThreadgroup: MTLSize(width: width, height: styliseKernel.maxTotalThreadsPerThreadgroup / width, depth: 1))
             target = art.styled
         }
+        // Effects on the finished pixels.
+        if onArtGrid, effects.finishing, let art {
+            var finished = target
+            func post(_ kernel: MTLComputePipelineState?, rows: Bool = false) {
+                guard let kernel else { return }
+                let output = finished === art.spareStyled ? art.styled : art.spareStyled
+                encoder.setComputePipelineState(kernel)
+                encoder.setTexture(finished, index: 0)
+                encoder.setTexture(output, index: 1)
+                encoder.setBytes(&finish, length: MemoryLayout<FinishUniforms>.stride, index: 0)
+                if rows {
+                    encoder.dispatchThreadgroups(MTLSize(width: 1, height: drawHeight, depth: 1),
+                                                 threadsPerThreadgroup: MTLSize(width: min(1024, kernel.maxTotalThreadsPerThreadgroup), height: 1, depth: 1))
+                } else {
+                    runOnGrid(kernel)
+                }
+                finished = output
+            }
+            finish.chromatic = effects.chromatic
+            finish.glitch = effects.glitch
+            finish.sortThreshold = effects.pixelSort ?? 1
+            if effects.pixelSort != nil { post(pixelSortKernel, rows: true) }
+            if effects.glitch > 0 { post(glitchKernel) }
+            if effects.chromatic > 0 { post(chromaticKernel) }
+            target = finished
+        }
         if onArtGrid {
             var present = PresentUniforms(targetSize: SIMD2(Float(finalTarget.width), Float(finalTarget.height)),
                                           artSize: size, shift: SIMD2(leftover.x, -leftover.y), pixelSize: scale)
@@ -1569,6 +1595,9 @@ final class Renderer {
     private lazy var bloomBrightKernel = try? makeKernel("bloomBright")
     private lazy var bloomBlurKernel = try? makeKernel("bloomBlur")
     private lazy var bloomAddKernel = try? makeKernel("bloomAdd")
+    private lazy var chromaticKernel = try? makeKernel("chromatic")
+    private lazy var glitchKernel = try? makeKernel("glitch")
+    private lazy var pixelSortKernel = try? makeKernel("pixelSort")
     private var scratch: (MTLTexture, MTLTexture)?
 
     /// Two more textures the size of the art grid, for passes that need room to work.

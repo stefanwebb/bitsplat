@@ -45,15 +45,24 @@ struct EffectOptions: Equatable {
     var bloomThreshold: Float = 0.75
     var bloomRadius: Float = 6
     var halation: Float = 0
+    /// After the palette, on the finished pixels: chromatic aberration (red
+    /// and blue pulled apart by whole pixels), block glitches, and pixel
+    /// sorting of every row's runs brighter than `pixelSort` (nil for off).
+    var chromatic: Float = 0
+    var glitch: Float = 0
+    var pixelSort: Float?
+
+    /// Whether any effect runs on the finished pixels.
+    var finishing: Bool { chromatic > 0 || glitch > 0 || pixelSort != nil }
 
     /// Whether any effect is on, which puts the image through the art grid.
-    var active: Bool { needsSurface || sky.on || water != nil || glassBelow > 0 || bloom > 0 || halation > 0 }
+    var active: Bool { needsSurface || sky.on || water != nil || glassBelow > 0 || bloom > 0 || halation > 0 || finishing }
     /// Whether the sun's shadow map is wanted.
     var needsShadowMap: Bool { scatter > 0 }
     /// Whether the effects need each pixel's depth and normal.
     var needsSurface: Bool { ambientOcclusion > 0 || contactShadows > 0 || fog > 0 || scatter > 0 || water != nil }
 
-    static let usage = SkyOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE] [--fog DENSITY] [--fog-falloff RADII] [--fog-bands N] [--fog-color R,G,B] [--sunbeams S] [--water HEIGHT] [--water-clarity RADII] [--water-foam RADII] [--glass-below OPACITY] [--bloom S] [--bloom-threshold T] [--bloom-radius PIXELS] [--halation S]"
+    static let usage = SkyOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE] [--fog DENSITY] [--fog-falloff RADII] [--fog-bands N] [--fog-color R,G,B] [--sunbeams S] [--water HEIGHT] [--water-clarity RADII] [--water-foam RADII] [--glass-below OPACITY] [--bloom S] [--bloom-threshold T] [--bloom-radius PIXELS] [--halation S] [--chromatic S] [--glitch S] [--pixel-sort THRESHOLD]"
 
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         func number(_ range: ClosedRange<Float>, _ what: String) throws -> Float {
@@ -75,6 +84,9 @@ struct EffectOptions: Equatable {
         case "--bloom-threshold": bloomThreshold = try number(0...0.99, "a level from 0 to 0.99")
         case "--bloom-radius": bloomRadius = try number(1...128, "a radius from 1 to 128 art pixels")
         case "--halation": halation = try number(0...4, "a strength from 0 to 4")
+        case "--chromatic": chromatic = try number(0...8, "a strength from 0 to 8")
+        case "--glitch": glitch = try number(0...1, "a share from 0 to 1")
+        case "--pixel-sort": pixelSort = try number(0...1, "a brightness from 0 to 1")
         case "--glass-below": glassBelow = try number(0...1.01, "an opacity from 0 to 1")
         case "--water": water = try number(-2...4, "a height in scene radii above its foot")
         case "--water-clarity": waterClarity = try number(0.01...100, "a distance in scene radii")
@@ -123,7 +135,9 @@ struct FinishUniforms {
     var bloomThreshold: Float = 0.75
     var bloomRadius: Float = 6
     var halation: Float = 0
-    var pad1: Float = 0, pad2: Float = 0, pad3: Float = 0
+    var chromatic: Float = 0
+    var glitch: Float = 0
+    var sortThreshold: Float = 1
 }
 
 /// A procedural sky behind the scene: a gradient from horizon to zenith,

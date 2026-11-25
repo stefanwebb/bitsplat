@@ -143,6 +143,14 @@ Effects that work on the drawn image with its depth and normal. They put the ima
 | `--ao S`, `--ao-radius R` | off, 3 | Screen-space ambient occlusion: eight depth samples on a ring R art pixels across, turned by a different amount at every pixel; a sample nearer than the pixel and in front of its surface darkens it, by up to S, less the farther in front it is, so a wall well in front casts no dark halo. |
 | `--contact-shadows S`, `--contact-reach R` | off, 0.05 | Contact shadows: from each pixel's surface, sixteen steps towards the sun through the depth buffer, out to R of the pixel's depth; where the march passes behind a nearer surface (not so far behind that it must be a separate object well in front), the pixel darkens by up to S, less the farther along. These are the small dark contacts where things touch, finer than the shadow map shows. |
 
+After the palette, on the finished art pixels:
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--chromatic S` | off | Chromatic aberration: red and blue pulled apart, outwards from the centre, by whole art pixels. |
+| `--glitch S` | off | Block glitches: bands of the picture knocked sideways, a different few every tenth of a second; S is how many. |
+| `--pixel-sort T` | off | Pixel sorting: in every row, each run of pixels brighter than T is sorted by brightness, which smears bright areas into streaks. An odd-even transposition sort per row, in which neighbours swap only within a run; rows up to 1024 art pixels. |
+
 ## Scenes and instances
 
 A scene is a set of models, uploaded once each, and any number of instances that place a model with its own transform (`Renderer.setScene`). Any affine transform works, including non-uniform scale. All instances go through one depth sort, so objects that overlap are ordered correctly. `Renderer.setInstances` moves them; a frame in which anything moves costs the same as one in which the camera moves.
