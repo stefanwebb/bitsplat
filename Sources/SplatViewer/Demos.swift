@@ -10,7 +10,7 @@ struct DemoModel {
     /// The bone matrices at a moment in time; `nil` asks for the rest pose.
     let pose: (Float?) -> [simd_float4x4]
 
-    static let names = ["anemone", "tree", "crystals", "fish", "fox", "meadow"]
+    static let names = ["anemone", "tree", "crystals", "fish", "fox", "meadow", "castle"]
 
     static func named(_ name: String) -> DemoModel? {
         switch name {
@@ -22,6 +22,7 @@ struct DemoModel {
         case "fish": return LowPoly.fish()
         case "fox": return LowPoly.fox()
         case "meadow": return LowPoly.meadow()
+        case "castle": return LowPoly.castle()
         default: return nil
         }
     }

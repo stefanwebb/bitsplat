@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 //   SplatViewer model.ply --shimmer                             (measure how much a slow pan makes the picture crawl)
 //   SplatViewer model.ply --flicker                             (measure pixels that flip colour and flip back in a slow turn)
 // In place of a model file, --demo NAME shows a built-in generated model
-// (anemone, tree, crystals, fish, fox or meadow).
+// (anemone, tree, crystals, fish, fox, meadow or castle).
 // Any of these also takes render options; see RenderOptions.swift.
 
 func fail(_ message: String) -> Never {
