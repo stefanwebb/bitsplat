@@ -497,6 +497,31 @@ enum LowPoly {
         mesh.addLoft([outline(0.18, half * 0.98), outline(0.7, half * 0.8)], color: soil, caps: false, variation: 0.1, dice: &dice)
         mesh.addLoft([outline(0.7, half * 0.8), outline(1.25, half * 0.4), outline(1.5, 0)], color: deep, caps: false, variation: 0.1, dice: &dice)
 
+        // A dirt path winding across the field: a ribbon of short faces laid
+        // just above the ground, two across, with ragged edges.
+        func pathAt(_ along: Float) -> SIMD2<Float> { SIMD2(along, 1.6 + 0.8 * sin(0.5 * along + 1.0)) }
+        func offPath(_ p: SIMD2<Float>) -> Float {          // roughly how far a point is from the path's middle
+            abs(p.y - pathAt(p.x).y) / sqrt(1 + pow(0.4 * cos(0.5 * p.x + 1.0), 2))
+        }
+        let pathWidth: Float = 0.38, dirt = SIMD3<Float>(0.62, 0.50, 0.34)
+        let stations = Int((2 * half / 0.25).rounded())
+        var rows: [[SIMD3<Float>]] = []
+        for station in 0...stations {
+            let along = -half + 2 * half * Float(station) / Float(stations)
+            let middle = pathAt(along), ahead = simd_normalize(pathAt(along + 0.01) - pathAt(along - 0.01))
+            let across = SIMD2(-ahead.y, ahead.x)
+            rows.append([-1, 0, 1].map { (edge: Float) -> SIMD3<Float> in
+                let reach = edge * pathWidth * (1 + 0.22 * dice.roll()) + 0.05 * dice.roll()
+                return onGround(simd_clamp(middle + across * reach, SIMD2(repeating: -half), SIMD2(repeating: half))) + y * 0.035
+            })
+        }
+        for (near, far) in zip(rows, rows.dropFirst()) {
+            for lane in 0..<2 {
+                mesh.addFace([near[lane], near[lane + 1], far[lane + 1], far[lane]], color: dirt, awayFrom: below,
+                             shade: 1 + 0.07 * dice.roll())
+            }
+        }
+
         // The tree: a leaning trunk, two boughs, and clumps of leaves.
         let foot = onGround(treeAt) - y * 0.1, bark = SIMD3<Float>(0.45, 0.30, 0.20)
         let crown = foot + SIMD3(0.18, 2.1, -0.08)
@@ -548,7 +573,7 @@ enum LowPoly {
         // Tufts of grass: a few flat blades each, fanned out, in two pieces so they can bend.
         for _ in 0..<1500 {
             let at = scatter()
-            if simd_distance(at, treeAt) < 0.35 { continue }
+            if simd_distance(at, treeAt) < 0.35 || offPath(at) < pathWidth * 1.15 { continue }
             let root = onGround(at) - y * 0.02
             let green = simd_mix(SIMD3<Float>(0.30, 0.60, 0.22), SIMD3<Float>(0.62, 0.74, 0.30), SIMD3(repeating: 0.5 + 0.5 * dice.roll()))
             let turn = dice.roll() * .pi
@@ -568,7 +593,7 @@ enum LowPoly {
         let petals = [SIMD3<Float>(0.98, 0.96, 0.90), SIMD3(0.98, 0.82, 0.25), SIMD3(0.93, 0.42, 0.55), SIMD3(0.80, 0.25, 0.22), SIMD3(0.62, 0.50, 0.92)]
         for index in 0..<6 {
             let at = scatter()
-            if simd_distance(at, treeAt) < 0.5 { continue }
+            if simd_distance(at, treeAt) < 0.5 || offPath(at) < pathWidth * 1.3 { continue }
             let root = onGround(at) - y * 0.02, tall = 0.36 + 0.1 * dice.roll()
             let skin = leaning(from: root, tall: tall, dice: &dice)
             mesh.addLoft([ring(root, x * 0.018, z * 0.018, sides: 3), ring(root + y * tall, x * 0.014, z * 0.014, sides: 3, phase: 0.5)],
