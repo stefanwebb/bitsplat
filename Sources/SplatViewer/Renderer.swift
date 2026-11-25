@@ -35,7 +35,10 @@ struct Uniforms {
     var time: Float = 0
     var minSplatPixels: Float = 0
     var shape: UInt32 = 0
-    var pad: (Float, Float) = (0, 0)
+    var motion: UInt32 = 0
+    var motionSpeed: Float = 1
+    var motionAmount: Float = 0
+    var pad: (Float, Float, Float) = (0, 0, 0)
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -480,6 +483,7 @@ final class Renderer {
     static let lightDirection = simd_normalize(SIMD3<Float>(0.45, 0.8, 0.4))
 
     private var preparedFor: (view: simd_float4x4, size: SIMD2<Float>, options: RenderOptions, scene: Int)?
+    private var preparedClock: Float = 0
 
     init(device: MTLDevice) throws {
         self.device = device
@@ -882,7 +886,7 @@ final class Renderer {
                                       eye: modelView.inverse.columns.3,
                                       first: UInt32(first), splat: UInt32(level.first), count: UInt32(level.count),
                                       flags: (model.oriented && options.cullBackFaces ? 1 : 0) | (moved ? 2 : 0) | (model.surface ? 4 : 0),
-                                      index: UInt32(index)))
+                                      index: UInt32(index), bounds: SIMD4(model.center, model.radius)))
             first += level.count
         }
         return placed
@@ -933,7 +937,8 @@ final class Renderer {
                         topK: UInt32(options.pixel.topK),
                         time: time,
                         minSplatPixels: options.minSplatPixels,
-                        shape: options.pixel.splatShape.code)
+                        shape: options.pixel.splatShape.code,
+                        motion: options.motion.code, motionSpeed: options.motionSpeed, motionAmount: options.motionAmount)
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -1046,8 +1051,11 @@ final class Renderer {
             uniforms.previousShift = occlusionFrame.shift
         }
 
+        // Procedural motion moves splats with every tick of the clock.
+        let clock = options.motion != .none ? time : 0
         if count > 0, preparedFor?.view != view || preparedFor?.size != rasterSize || preparedFor?.options != options
-            || preparedFor?.scene != sceneVersion {
+            || preparedFor?.scene != sceneVersion || preparedClock != clock {
+            preparedClock = clock
             guard encodePrepare(encoder, uniforms: &uniforms, view: view) else {
                 encoder.endEncoding()
                 return nil

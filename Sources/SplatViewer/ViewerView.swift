@@ -129,9 +129,10 @@ final class ViewerView: MTKView, MTKViewDelegate {
             spinTime += elapsed
             renderer.setInstances(DemoScene.grid(side: gridSide, radius: content.radius, time: spinTime))
         }
-        if animating, let content, content.isAnimated {
+        if animating, let content {
             poseTime += elapsed
-            content.pose(in: renderer, time: poseTime)
+            // The clock runs for effects that move with it even when the model does not.
+            if content.isAnimated { content.pose(in: renderer, time: poseTime) } else { renderer.time = poseTime }
         }
         lastFrame = now
         guard let drawable = currentDrawable,

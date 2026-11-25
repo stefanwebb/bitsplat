@@ -94,6 +94,18 @@ struct RenderOptions: Equatable {
     /// Add the higher spherical-harmonic bands a model file carries, for
     /// colour that changes with the direction it is seen from.
     var sphericalHarmonics = true
+    /// Procedural motion, by the scene's clock: every splat twinkles,
+    /// shimmers, glows, bobs, falls, rises, orbits, swells, writhes, bends
+    /// in the wind, flutters or flaps, `motionAmount` of its model's radius
+    /// at `motionSpeed` times the natural pace.
+    var motion = Motion.none
+    var motionAmount: Float = 0.05
+    var motionSpeed: Float = 1
+
+    enum Motion: String, CaseIterable {
+        case none, twinkle, shimmer, glow, bob, fall, rise, orbit, swell, writhe, wind, flutter, flap
+        var code: UInt32 { UInt32(Motion.allCases.firstIndex(of: self)!) }
+    }
     /// Splats smaller than this many pixels on screen fade out, and are
     /// dropped below half of it. 0 for off.
     var minSplatPixels: Float = 0
@@ -160,6 +172,17 @@ struct RenderOptions: Equatable {
         case "--radial-sort": radialSort = true
         case "--ray-space": raySpace = true
         case "--no-sh": sphericalHarmonics = false
+        case "--motion":
+            guard let choice = Motion(rawValue: value() ?? "") else {
+                throw LoadError("--motion expects one of: \(Motion.allCases.map(\.rawValue).joined(separator: ", "))")
+            }
+            motion = choice
+        case "--motion-amount":
+            guard let v = Float(value() ?? ""), (0...2).contains(v) else { throw LoadError("--motion-amount expects a share of the model's radius from 0 to 2") }
+            motionAmount = v
+        case "--motion-speed":
+            guard let v = Float(value() ?? ""), (0...20).contains(v) else { throw LoadError("--motion-speed expects a factor from 0 to 20") }
+            motionSpeed = v
         case "--min-splat-pixels":
             guard let v = Float(value() ?? ""), (0...64).contains(v) else { throw LoadError("--min-splat-pixels expects a size from 0 to 64 pixels") }
             minSplatPixels = v
@@ -185,7 +208,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--ray-space] [--no-sh] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--ray-space] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {

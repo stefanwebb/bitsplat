@@ -93,8 +93,25 @@ struct Uniforms {
     float time;               // seconds, as the scene's animation counts them: for ripples
     float minSplatPixels;     // splats smaller than this on screen fade out
     uint shape;               // SHAPE_: with SQUARE_SPLATS, the outline every splat is drawn with
-    float pad1, pad2;
+    uint motion;              // MOTION_: how every splat moves with time, or 0
+    float motionSpeed;        // how fast, 1 is the natural pace
+    float motionAmount;       // how far, as a share of its model's radius
+    float pad3, pad4, pad5;
 };
+
+#define MOTION_TWINKLE 1u
+#define MOTION_SHIMMER 2u
+#define MOTION_GLOW 3u
+#define MOTION_BOB 4u
+#define MOTION_FALL 5u
+#define MOTION_RISE 6u
+#define MOTION_ORBIT 7u
+#define MOTION_SWELL 8u
+#define MOTION_WRITHE 9u
+#define MOTION_WIND 10u
+#define MOTION_FLUTTER 11u
+#define MOTION_FLAP 12u
+
 
 #define SHAPE_SQUARE 1u
 #define SHAPE_DIAMOND 2u
@@ -147,6 +164,7 @@ struct Instance {
     uint flags;           // INSTANCE_ bits
     uint index;           // its place among the scene's instances, culled or not: the same from frame to frame
     uint pad0, pad1, pad2;
+    float4 bounds;        // its model's bounding sphere in model space: centre and radius
 };
 
 #define INSTANCE_CULL_BACK 1u  // its splats' normals point outwards, and those facing away are to be dropped
@@ -399,6 +417,74 @@ kernel void rebuildSplats(uint id [[thread_position_in_grid]],
     splats[id] = s;
 }
 
+// Procedural motion: moves a splat (its centre, and for turning motions its
+// axes) or changes how much it shows, by the scene's clock. Each splat has
+// its own phase, from its index, so a field of them does not move in step;
+// motions that should hold a form together (bob, swell, wind, flap) take
+// their phase from where the splat is instead.
+static inline void applyMotion(thread float3 &p, thread float3x3 &R, thread float &fade, thread float &glow,
+                               uint index, const device Instance &instance, constant Uniforms &u) {
+    const float tau = 2.0 * M_PI_F;
+    float phase = hash01(index * 2654435761u + 7u);
+    float t = u.time * u.motionSpeed;
+    float3 c = instance.bounds.xyz;
+    float r = max(instance.bounds.w, 1e-6);
+    float a = u.motionAmount * r;
+    float height = saturate((p.y - (c.y - r)) / (2.0 * r));      // 0 at the model's foot, 1 at its top
+    switch (u.motion) {
+    case MOTION_TWINKLE: fade = 0.55 + 0.45 * sin(tau * (1.3 * t + phase)); break;
+    case MOTION_SHIMMER: glow = 1.0 + 0.3 * sin(tau * (2.5 * t + phase)); break;
+    case MOTION_GLOW: glow = 1.0 + 0.35 * (0.5 + 0.5 * sin(tau * 0.5 * t)); break;
+    case MOTION_BOB: p.y += a * sin(tau * 0.6 * t + (p.x - c.x) / r * 0.6); break;
+    case MOTION_FALL:
+    case MOTION_RISE: {
+        // Round and round through the model's height, each at its own
+        // speed, drifting a little from side to side: snow, sparks, bubbles.
+        float speed = 0.12 * (0.6 + 0.8 * phase) * (u.motion == MOTION_FALL ? -1.0 : 1.0);
+        float along = fract((p.y - (c.y - r)) / (2.0 * r) + speed * t + phase);
+        p.y = c.y - r + along * 2.0 * r;
+        p.x += 0.5 * a * sin(tau * (0.4 * t + phase));
+        break;
+    }
+    case MOTION_ORBIT: {
+        // Round the model's upright axis, the outer ones no faster than the inner.
+        float angle = 0.4 * t * (0.7 + 0.6 * phase) * tau * 0.25;
+        float2 d = p.xz - c.xz;
+        float cs = cos(angle), sn = sin(angle);
+        p.xz = c.xz + float2(cs * d.x + sn * d.y, -sn * d.x + cs * d.y);
+        float3x3 turn = float3x3(float3(cs, 0, -sn), float3(0, 1, 0), float3(sn, 0, cs));
+        R = turn * R;
+        break;
+    }
+    case MOTION_SWELL: {
+        float3 out = p - c;
+        float reach = length(out);
+        p += (reach > 1e-6 ? out / reach : float3(0)) * a * sin(tau * 0.5 * t - reach / r * 3.0);
+        break;
+    }
+    case MOTION_WRITHE:
+        p.x += a * sin(tau * 0.7 * t + (p.y - c.y) / r * 4.0);
+        p.z += a * cos(tau * 0.5 * t + (p.y - c.y) / r * 3.0);
+        break;
+    case MOTION_WIND: {
+        // Bending more the higher up, in gusts that cross the model, with a
+        // little quiver of each splat's own on top.
+        float gust = 0.6 + 0.4 * sin(tau * 0.25 * t + (p.x - c.x) / r * 1.5);
+        float bend = a * height * height * gust;
+        p.x += bend * (1.0 + 0.15 * sin(tau * (1.7 * t + phase)));
+        p.y -= 0.3 * bend * height;
+        break;
+    }
+    case MOTION_FLUTTER: {
+        float3 direction = normalize(float3(hash01(index * 3u + 1u), hash01(index * 3u + 2u), hash01(index * 3u + 3u)) - 0.5 + 1e-4);
+        p += direction * 0.4 * a * sin(tau * (5.0 * t + phase));
+        break;
+    }
+    case MOTION_FLAP: p.y += a * abs(p.x - c.x) / r * 4.0 * sin(tau * 1.2 * t); break;
+    default: break;
+    }
+}
+
 // MARK: Projection and culling
 
 // Projects a splat to its screen ellipse and that ellipse's bounding box in
@@ -410,12 +496,14 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
                                 thread float &viewDepth, thread RayGaussian &ray,
                                 const device Harmonics *harmonics, uint splatIndex) {
     float3 position = float3(s.position);
+    float3x3 R = unpackRotation(s.rotation);
+    float motionFade = 1.0, motionGlow = 1.0;
+    if (u.motion != 0) applyMotion(position, R, motionFade, motionGlow, splatIndex, instance, u);
     float3 v = (instance.modelView * float4(position, 1)).xyz;
     float depth = -v.z;
     if (depth < u.near) return false;
     // The splat's axes (the columns of R) and its extent along each. Its
     // normal is the axis of least extent.
-    float3x3 R = unpackRotation(s.rotation);
     float3 extent = float3(half4(s.scale).xyz);
     float3 thinnest = extent.x <= extent.y ? (extent.x <= extent.z ? R[0] : R[2])
                                            : (extent.y <= extent.z ? R[1] : R[2]);
@@ -466,7 +554,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     a += u.filterVariance;
     c += u.filterVariance;
     float4 authored = unpack_unorm4x8_to_float(s.color);
-    float opacity = authored.a;
+    float opacity = authored.a * motionFade;
     // Detail that shrinks below a few pixels fades out, and is dropped once
     // it is half that, rather than sparkling as it comes and goes.
     if (u.minSplatPixels > 0.0) {
@@ -662,7 +750,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     }
 
     out.cut = cut;
-    out.color = half4(float4(rgb, opacity));
+    out.color = half4(float4(min(rgb * motionGlow, 1.0), opacity));
     float2 pixel = float2(centre.x + 0.5 * u.viewport.x, 0.5 * u.viewport.y - centre.y);
     float2 last = u.viewport - 1.0;
     float2 lo = clamp(pixel - reach, float2(0), last), hi = clamp(pixel + reach, float2(0), last);
