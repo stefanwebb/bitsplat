@@ -82,6 +82,7 @@ struct PixelArtOptions: Equatable {
         case pico8, sweetie16, gameboy
         case ega            // the 16 colours of the IBM EGA and CGA
         case ega64          // all 64 colours an EGA card can show: four levels of each of red, green and blue
+        case u7             // the 256 colours of Ultima VII by day; its moods are the game's own palettes
         case vga            // the 256 colours a VGA card starts with in mode 13h
 
         /// The fixed palettes, as sRGB hex.
@@ -95,7 +96,21 @@ struct PixelArtOptions: Equatable {
             case .gameboy: return [0x0F380F, 0x306230, 0x8BAC0F, 0x9BBC0F]
             case .ega: return Palette.egaColors
             case .ega64: return Palette.ega64Colors
+            case .u7: return Ultima7.day
             case .vga: return Palette.vgaColors
+            }
+        }
+
+        /// For a palette that has palettes of its own for the moods: what its
+        /// entries show under one, entry for entry.
+        func hex(under mood: Mood) -> [UInt32]? {
+            guard self == .u7 else { return nil }
+            switch mood {
+            case .day: return Ultima7.day
+            case .twilight: return Ultima7.dusk
+            case .night: return Ultima7.night
+            case .rain: return Ultima7.overcast
+            case .snow: return Ultima7.fog
             }
         }
 
@@ -216,7 +231,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }

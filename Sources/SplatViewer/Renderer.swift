@@ -404,10 +404,16 @@ final class Renderer {
         }
         if let moodShown, moodShown == moodMix { return }
         moodShown = moodMix
-        let entries = paletteByDay.map { entry -> PaletteEntry in
+        // A palette with palettes of its own for the moods shows those,
+        // entry for entry; any other is shifted by rule.
+        let own = moods.map { options.pixel.palette.hex(under: $0).map(PaletteBuilder.colors(hex:)) }
+        let entries = paletteByDay.enumerated().map { index, entry -> PaletteEntry in
             let day = SIMD3(entry.rgb.x, entry.rgb.y, entry.rgb.z)
             var shown = SIMD3<Float>.zero
-            for (mood, share) in zip(moods, moodMix) where share > 0 { shown += mood.shift(day) * share }
+            for (mood, share) in zip(moods.indices, moodMix) where share > 0 {
+                if let table = own[mood], table.count == paletteByDay.count { shown += table[index] * share }
+                else { shown += moods[mood].shift(day) * share }
+            }
             return PaletteEntry(rgb: SIMD4(shown, 1), lab: entry.lab)
         }
         paletteBuffer = entries.isEmpty ? nil : entries.withUnsafeBytes {
