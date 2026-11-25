@@ -1213,6 +1213,19 @@ final class Renderer {
             encoder.setBytes(&sky, length: MemoryLayout<SkyUniforms>.stride, index: 1)
             runEffect(kernel)
         }
+        if onArtGrid, let level = effects.water, let kernel = waterKernel {
+            let (center, radius) = sceneBounds()
+            finish.sceneRadius = radius
+            finish.waterLevel = center.y - radius + level * radius
+            // Red is lost first, then green: clarity is how far blue carries.
+            finish.waterAbsorb = SIMD4(SIMD3<Float>(4.5, 1.6, 1.0) / (effects.waterClarity * radius), 0)
+            finish.waterTint = SIMD4(0.04, 0.16, 0.22, 1)
+            finish.waterRefraction = max(1.5, Float(drawHeight) / 200)
+            finish.waterFoam = effects.waterFoam
+            var sky = skyUniforms(view: view)
+            encoder.setBytes(&sky, length: MemoryLayout<SkyUniforms>.stride, index: 1)
+            runEffect(kernel)
+        }
         if onArtGrid, effects.ambientOcclusion > 0 { runEffect(ambientOcclusionKernel) }
         if onArtGrid, effects.fog > 0 || effects.scatter > 0, let kernel = fogKernel {
             let (center, radius) = sceneBounds()
@@ -1499,6 +1512,7 @@ final class Renderer {
     private lazy var contactShadowsKernel = try? makeKernel("contactShadows")
     private lazy var drawSkyKernel = try? makeKernel("drawSky")
     private lazy var fogKernel = try? makeKernel("fog")
+    private lazy var waterKernel = try? makeKernel("water")
     private lazy var shadowSplatsKernel = try? makeKernel("shadowSplats")
 
     private func makeKernel(_ name: String) throws -> MTLComputePipelineState {

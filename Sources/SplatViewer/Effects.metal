@@ -257,6 +257,12 @@ struct Finish {
     float sceneRadius;
     uint shadowSize;       // 0 when there is no shadow map
     float shadowBias;
+    float4 waterAbsorb;    // per world unit, per channel
+    float4 waterTint;      // what deep water looks like
+    float waterLevel;      // the height of the water plane in world space
+    float waterRefraction; // art pixels the ripples bend the view under water by
+    float waterFoam;       // depth of water over a surface, in scene radii, under which foam breaks
+    float pad0;
 };
 
 // The view-space point a pixel's surface lies at, from its depth.
@@ -412,4 +418,105 @@ kernel void fog(uint2 pixel [[thread_position_in_grid]],
         c.rgb += f.scatter * float3(1.0, 0.95, 0.82) * phase * 4.0 * (lit / 24.0) * (1.0 - exp(-density * march));
     }
     out.write(c, pixel);
+}
+
+// MARK: Water
+//
+// A plane of water at a given height, laid over the drawn scene. Wherever a
+// pixel's ray meets the plane before the surface it shows, the pixel shows
+// water instead: what lies under it, seen through it, and what it mirrors,
+// in the proportion Fresnel's law gives for the angle.
+//
+// Under the water, light is absorbed with distance travelled (Beer-Lambert,
+// red first, so the deep goes blue-green), the bottom is lit by caustics,
+// and the view is bent by the ripples: refraction as a shift of whole art
+// pixels, which keeps the image crisp. The mirror image is found by marching
+// the reflected ray through the depth buffer (screen-space reflection), and
+// is the sky where that finds nothing. Where the water is shallow over a
+// surface, foam breaks.
+
+// The rippled water's normal at a point of its plane: a few trains of small
+// waves crossing, moving with the clock.
+static inline float3 waterNormal(float2 p, float time, float scale) {
+    const float4 trains[4] = { float4(0.8, 0.6, 1.0, 0.05), float4(-0.6, 0.8, 1.7, 0.04), float4(0.2, -1.0, 2.9, 0.03), float4(-0.9, -0.4, 4.3, 0.02) };
+    float2 slope = float2(0);
+    for (uint i = 0; i < 4; i++) {
+        float k = trains[i].z * scale;
+        slope += trains[i].w * trains[i].z * trains[i].xy * cos(dot(p, trains[i].xy) * k + time * 1.6 * sqrt(trains[i].z));
+    }
+    return normalize(float3(-slope.x, 1.0, -slope.y));
+}
+
+// Caustics: the bright net that focused sunlight draws on a shallow bottom.
+static inline float caustics(float2 p, float time) {
+    float2 q = p + float2(0.07, 0.05) * time;
+    float a = abs(fbm(q * 1.0, 3) - 0.5), b = abs(fbm(q * 1.3 + 4.0 - 0.04 * time, 3) - 0.5);
+    return pow(saturate(1.0 - 6.0 * min(a, b)), 6.0);
+}
+
+kernel void water(uint2 pixel [[thread_position_in_grid]],
+                  texture2d<float, access::read> color [[texture(0)]],
+                  texture2d<float, access::read> depth [[texture(1)]],
+                  texture2d<float, access::read> normal [[texture(2)]],
+                  texture2d<float, access::write> out [[texture(3)]],
+                  constant Finish &f [[buffer(0)]],
+                  constant Sky &sky [[buffer(1)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    float4 c = color.read(pixel);
+    float3 ray = viewRay(pixel, f);
+    float3 worldRay = (f.viewToWorld * float4(ray, 0)).xyz;
+    float3 eye = f.viewToWorld[3].xyz;
+    if (worldRay.y >= -1e-4 || eye.y <= f.waterLevel) { out.write(c, pixel); return; }
+    float t = (f.waterLevel - eye.y) / worldRay.y;           // along the (unit) ray
+    float d = depth.read(pixel).r;
+    float beyond = d < INFINITY ? d / max(-ray.z, 1e-4) : INFINITY;
+    if (t >= beyond) { out.write(c, pixel); return; }
+    float3 onWater = eye + worldRay * t;
+    float scale = 6.0 / f.sceneRadius;
+    // Ripples flatten with distance, where they would be finer than a pixel and only alias.
+    float3 n = normalize(mix(float3(0, 1, 0), waterNormal(onWater.xz * scale, f.time, 1.0), 1.0 / (1.0 + t / (2.0 * f.sceneRadius))));
+    float3 viewNormal = normalize((transpose(f.viewToWorld) * float4(n, 0)).xyz);   // the view matrix is a rotation here
+
+    // What lies under it: the scene a few art pixels over, as the ripple bends
+    // the ray, if that is still under the water; dimmed by the path through it.
+    int2 bent = int2(pixel) + int2(round(float2(viewNormal.x, -viewNormal.y) * f.waterRefraction));
+    bent = clamp(bent, int2(0), int2(f.size) - 1);
+    float bentDepth = depth.read(uint2(bent)).r;
+    float bentBeyond = bentDepth < INFINITY ? bentDepth / max(-viewRay(uint2(bent), f).z, 1e-4) : INFINITY;
+    uint2 under = bentBeyond > t ? uint2(bent) : pixel;
+    float path = (under.x == pixel.x && under.y == pixel.y ? beyond : bentBeyond) - t;
+    float3 below = color.read(under).rgb;
+    if (path < INFINITY) {
+        float3 bottom = onWater + worldRay * path;
+        below += sky.sunColor.rgb * 0.6 * caustics(bottom.xz * scale * 0.5, f.time) * exp(-path * f.waterAbsorb.g);
+    }
+    float3 through = exp(-min(path, 1e6) * f.waterAbsorb.rgb);
+    below = below * through + f.waterTint.rgb * (1.0 - through);
+
+    // What it mirrors: the reflected ray marched through the depth buffer.
+    float3 reflected = reflect(worldRay, n);
+    float3 mirrored = sky.on > 0.0 ? skyColor(reflected, sky) : f.background.rgb;
+    float3 start = ray * t;
+    float3 viewReflected = normalize((transpose(f.viewToWorld) * float4(reflected, 0)).xyz);
+    float stride = f.sceneRadius * 0.06;
+    for (uint i = 1; i <= 32; i++) {
+        float3 q = start + viewReflected * stride * float(i) * (1.0 + 0.1 * float(i));
+        if (-q.z <= 0.0) break;
+        float2 at = f.focal * q.xy / -q.z + f.shift;
+        int2 texel = int2(floor(float2(at.x + 0.5 * float(f.size.x), 0.5 * float(f.size.y) - at.y)));
+        if (any(texel < 0) || any(texel >= int2(f.size))) break;
+        float there = depth.read(uint2(texel)).r;
+        if (there < -q.z && -q.z - there < stride * 3.0) { mirrored = color.read(uint2(texel)).rgb; break; }
+    }
+    float facing = saturate(dot(-worldRay, n));
+    float fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
+    float3 water = mix(below, mirrored, fresnel);
+    water += sky.sunColor.rgb * pow(saturate(dot(reflected, sky.sun.xyz)), 200.0) * 1.5;
+    // Foam where it is shallow over a surface, broken up by noise.
+    if (path < INFINITY && f.waterFoam > 0.0) {
+        float shallow = saturate(1.0 - path / (f.waterFoam * f.sceneRadius));
+        float breakup = smoothstep(0.45, 0.6, fbm(onWater.xz * scale * 1.5 + float2(0.1, 0.05) * f.time, 3) + shallow * 0.4);
+        water = mix(water, float3(0.95, 0.97, 1.0), shallow * breakup);
+    }
+    out.write(float4(water, 1), pixel);
 }

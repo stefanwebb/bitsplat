@@ -29,15 +29,21 @@ struct EffectOptions: Equatable {
     /// Sunbeams: sunlight scattered by the haze, marched through the sun's
     /// shadow map so that shadows cast shafts through it.
     var scatter: Float = 0
+    /// A plane of water at `water` scene radii above the scene's foot (nil
+    /// for none), with `waterClarity` radii of clear sight down through it
+    /// and foam where it is shallower than `waterFoam` radii.
+    var water: Float?
+    var waterClarity: Float = 0.5
+    var waterFoam: Float = 0.04
 
     /// Whether any effect is on, which puts the image through the art grid.
-    var active: Bool { needsSurface || sky.on }
+    var active: Bool { needsSurface || sky.on || water != nil }
     /// Whether the sun's shadow map is wanted.
     var needsShadowMap: Bool { scatter > 0 }
     /// Whether the effects need each pixel's depth and normal.
-    var needsSurface: Bool { ambientOcclusion > 0 || contactShadows > 0 || fog > 0 || scatter > 0 }
+    var needsSurface: Bool { ambientOcclusion > 0 || contactShadows > 0 || fog > 0 || scatter > 0 || water != nil }
 
-    static let usage = SkyOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE] [--fog DENSITY] [--fog-falloff RADII] [--fog-bands N] [--fog-color R,G,B] [--sunbeams S]"
+    static let usage = SkyOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE] [--fog DENSITY] [--fog-falloff RADII] [--fog-bands N] [--fog-color R,G,B] [--sunbeams S] [--water HEIGHT] [--water-clarity RADII] [--water-foam RADII]"
 
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         func number(_ range: ClosedRange<Float>, _ what: String) throws -> Float {
@@ -55,6 +61,9 @@ struct EffectOptions: Equatable {
             let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
             guard numbers.count == 3 else { throw LoadError("--fog-color expects R,G,B") }
             fogColor = SIMD3(numbers[0], numbers[1], numbers[2])
+        case "--water": water = try number(-2...4, "a height in scene radii above its foot")
+        case "--water-clarity": waterClarity = try number(0.01...100, "a distance in scene radii")
+        case "--water-foam": waterFoam = try number(0...1, "a depth in scene radii")
         case "--sunbeams": scatter = try number(0...4, "a strength from 0 to 4")
         case "--contact-shadows": contactShadows = try number(0...1, "a strength from 0 to 1")
         case "--contact-reach": contactReach = try number(0.001...0.5, "a share of depth from 0.001 to 0.5")
@@ -87,6 +96,12 @@ struct FinishUniforms {
     var sceneRadius: Float = 1
     var shadowSize: UInt32 = 0
     var shadowBias: Float = 0
+    var waterAbsorb = SIMD4<Float>.zero
+    var waterTint = SIMD4<Float>.zero
+    var waterLevel: Float = 0
+    var waterRefraction: Float = 0
+    var waterFoam: Float = 0
+    var pad0: Float = 0
 }
 
 /// A procedural sky behind the scene: a gradient from horizon to zenith,
