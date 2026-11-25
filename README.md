@@ -98,6 +98,14 @@ swift run -c release SplatViewer --demo anemone --pixel-art --ramps
 | `--clean-pixels` | | off | Clean up stray pixels: before the palette, a lone art pixel clearly unlike all four of its neighbours (by 0.08 in OKLab), three or more of which look alike, takes their colour. Dither patterns are made afterwards, so their dots are left alone. |
 | `--supersample` | | off | Draw the scene at twice the art grid's resolution and resolve each art pixel from its 2 x 2 samples. Inside a surface the four are averaged, and the palette and dithering work on that as usual. At an edge, with a palette, the covered samples vote: each takes its nearest palette entry and the most common wins, so an edge pixel gets a colour the surface really has rather than a blend that matches some unrelated entry. Three covered samples give the winner, two an ink tone (the winner darkened and drawn towards the background, as edges are anti-aliased by hand), one the background. Without a palette it is plain 4x supersampling. Rasterising costs about four times as much. |
 
+## Effects
+
+Effects that work on the drawn image with its depth and normal. They put the image through the art grid (at pixel size 1 if nothing asks for more) and run before the palette, so whatever they add is matched to it and dithered like the rest.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--ao S`, `--ao-radius R` | off, 3 | Screen-space ambient occlusion: eight depth samples on a ring R art pixels across, turned by a different amount at every pixel; a sample nearer than the pixel and in front of its surface darkens it, by up to S, less the farther in front it is, so a wall well in front casts no dark halo. |
+
 ## Scenes and instances
 
 A scene is a set of models, uploaded once each, and any number of instances that place a model with its own transform (`Renderer.setScene`). Any affine transform works, including non-uniform scale. All instances go through one depth sort, so objects that overlap are ordered correctly. `Renderer.setInstances` moves them; a frame in which anything moves costs the same as one in which the camera moves.

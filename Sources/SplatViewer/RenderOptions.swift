@@ -89,6 +89,8 @@ struct RenderOptions: Equatable {
 
     /// The pixel-art look; see PixelArt.swift.
     var pixel = PixelArtOptions()
+    /// Effects on the drawn image; see Effects.swift.
+    var effects = EffectOptions()
 
     /// Bit flags as the shaders read them. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 {
@@ -121,6 +123,7 @@ struct RenderOptions: Equatable {
         // The preset is lit, softly; --no-lit or --ambient after it changes that.
         if flag == "--pixel-art" { (lit, ambient) = (true, RenderOptions.presetAmbient) }
         if try pixel.parse(flag, value: value) { return true }
+        if try effects.parse(flag, value: value) { return true }
         switch flag {
         case "--no-compensation": compensateOpacity = false
         case "--no-tile-test": exactTileTest = false
@@ -165,7 +168,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] " + PixelArtOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] " + PixelArtOptions.usage + " " + EffectOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {

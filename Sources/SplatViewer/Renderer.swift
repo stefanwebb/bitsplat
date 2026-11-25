@@ -241,6 +241,7 @@ final class Renderer {
     private let presentKernel: MTLComputePipelineState
     private let fillHolesKernel: MTLComputePipelineState
     private let resolveFineKernel: MTLComputePipelineState
+    private let ambientOcclusionKernel: MTLComputePipelineState
     /// With supersampling: the scene at twice the art grid's resolution.
     private var fine: (color: MTLTexture, surface: GBuffer, ids: MTLTexture)?
 
@@ -491,6 +492,7 @@ final class Renderer {
         presentKernel = try kernel("presentArt")
         fillHolesKernel = try kernel("fillHoles")
         resolveFineKernel = try kernel("resolveFine")
+        ambientOcclusionKernel = try kernel("ambientOcclusion")
         cleanPixelsKernel = try kernel("cleanPixels")
         styliseKernel = try kernel("styliseArt")
         skinKernel = try kernel("skinVertices")
@@ -927,7 +929,7 @@ final class Renderer {
         // put on the target at the end. A caller that wants a G-buffer gets
         // the plain image at full resolution instead.
         let pixel = options.pixel
-        let onArtGrid = pixel.usesArtGrid && gBuffer == nil
+        let onArtGrid = (pixel.usesArtGrid || options.effects.active) && gBuffer == nil
         var target = finalTarget
         var focal: Float?
         var scale: Float = 1
@@ -1033,7 +1035,7 @@ final class Renderer {
         // Outlines are found from the depth and normal of each art pixel, and
         // dither patterns fixed to the scene from where each pixel's surface is.
         let ditherFixed = pixel.palette != .none && pixel.dither > 0 && pixel.ditherSpace != .screen
-        let artSurface = onArtGrid && (pixel.outlines || pixel.creases || ditherFixed || pixel.fillHoles) ? art?.surface : nil
+        let artSurface = onArtGrid && (pixel.outlines || pixel.creases || ditherFixed || pixel.fillHoles || options.effects.needsSurface) ? art?.surface : nil
         if gBuffer != nil || artSurface != nil || supersampling { uniforms.flags |= 16 }      // FLAG_GBUFFER
         // Which splat each art pixel shows, for what needs to know which object it belongs to.
         let wantsIDs = onArtGrid && (ditherFixed && pixel.ditherSpace == .object || pixel.surfaceHistory && pixel.palette != .none)
@@ -1124,6 +1126,22 @@ final class Renderer {
             runOnGrid(cleanPixelsKernel)
             swap(&sceneColor, &spareColor)
         }
+        // Effects on the scene, before the palette.
+        let effects = options.effects
+        var finish = FinishUniforms(viewToWorld: view.inverse, background: options.background, light: uniforms.light,
+                                    size: gridSize, focal: nativeFocal, time: time, shift: nativeShift,
+                                    aoStrength: effects.ambientOcclusion, aoRadius: effects.aoRadius)
+        func runEffect(_ kernel: MTLComputePipelineState) {
+            guard let current = sceneColor, let surface = sceneSurface, let spare = spareColor else { return }
+            encoder.setTexture(current, index: 0)
+            encoder.setTexture(surface.depth, index: 1)
+            encoder.setTexture(surface.normal, index: 2)
+            encoder.setTexture(spare, index: 3)
+            encoder.setBytes(&finish, length: MemoryLayout<FinishUniforms>.stride, index: 0)
+            runOnGrid(kernel)
+            swap(&sceneColor, &spareColor)
+        }
+        if onArtGrid, effects.ambientOcclusion > 0 { runEffect(ambientOcclusionKernel) }
         if onArtGrid, !pixel.stylises, let sceneColor { target = sceneColor }
         if onArtGrid, pixel.stylises, let art, let sceneColor, let sceneSurface {
             updatePalette()

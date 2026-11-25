@@ -227,3 +227,67 @@ kernel void resolveFine(uint2 pixel [[thread_position_in_grid]],
     outNormal.write(surface ? normals[nearest] : float4(0), pixel);
     outIds.write(surface ? fineIds.read(front) : uint4(0), pixel);
 }
+
+// MARK: Effects on the drawn scene
+//
+// These run on the art grid before the palette, on the scene's colour with
+// its depth and normal. Must match `FinishUniforms` in Effects.swift.
+struct Finish {
+    float4x4 viewToWorld;
+    float4 background;
+    float4 light;          // xyz: towards the light in view space; w: ambient
+    uint2 size;            // the art grid
+    float focal;           // its focal length in pixels
+    float time;            // the scene's clock, in seconds
+    float2 shift;          // the shift it was drawn with
+    float aoStrength;
+    float aoRadius;
+};
+
+// The view-space point a pixel's surface lies at, from its depth.
+static inline float3 viewPoint(uint2 pixel, float depth, constant Finish &f) {
+    float2 point = float2(float(pixel.x) + 0.5 - 0.5 * float(f.size.x), 0.5 * float(f.size.y) - float(pixel.y) - 0.5) - f.shift;
+    return float3(point * depth / f.focal, -depth);
+}
+
+// The direction of a pixel's ray in view space.
+static inline float3 viewRay(uint2 pixel, constant Finish &f) {
+    float2 point = float2(float(pixel.x) + 0.5 - 0.5 * float(f.size.x), 0.5 * float(f.size.y) - float(pixel.y) - 0.5) - f.shift;
+    return normalize(float3(point / f.focal, -1.0));
+}
+
+// Screen-space ambient occlusion: eight samples on a ring around the pixel,
+// turned by a per-pixel amount so that the ring's pattern does not show.
+// A sample whose surface is nearer than the pixel's, and lies in front of
+// its surface rather than beside it, occludes it, less so the further in
+// front it is, so that a wall far in front casts no dark halo.
+kernel void ambientOcclusion(uint2 pixel [[thread_position_in_grid]],
+                             texture2d<float, access::read> color [[texture(0)]],
+                             texture2d<float, access::read> depth [[texture(1)]],
+                             texture2d<float, access::read> normal [[texture(2)]],
+                             texture2d<float, access::write> out [[texture(3)]],
+                             constant Finish &f [[buffer(0)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    float4 c = color.read(pixel);
+    float4 n = normal.read(pixel);
+    if (n.w > 0.0) {
+        float d = depth.read(pixel).r;
+        float3 p = viewPoint(pixel, d, f);
+        float turn = hash2(int2(pixel)) * M_PI_F * 0.25;
+        float occlusion = 0.0;
+        for (uint i = 0; i < 8; i++) {
+            float angle = float(i) * M_PI_F * 0.25 + turn;
+            float reach = f.aoRadius * (0.5 + 0.5 * float((i * 5) & 7) / 7.0);
+            int2 at = int2(round(float2(pixel) + reach * float2(cos(angle), sin(angle))));
+            if (any(at < 0) || any(at >= int2(f.size))) continue;
+            float od = depth.read(uint2(at)).r;
+            if (od == INFINITY) continue;
+            float3 q = viewPoint(uint2(at), od, f) - p;
+            float rise = dot(q, n.xyz) / max(length(q), 1e-6);         // how far in front of the surface, as a cosine
+            float range = length(q) / (d * 0.15);                        // against a fixed share of the depth
+            occlusion += saturate(rise - 0.1) * saturate(1.0 - range * range);
+        }
+        c.rgb *= 1.0 - f.aoStrength * saturate(occlusion / 4.0);
+    }
+    out.write(c, pixel);
+}
