@@ -1300,6 +1300,7 @@ static inline int2 latticeCell(float3 p, float cell) {
 // pixel's depth, and a crease is where normals differ by more than this.
 #define OUTLINE_DEPTH_STEP 0.08
 #define OUTLINE_CREASE_COSINE 0.55
+#define PART_BEND 0.012
 // Last frame's palette entry is kept while its (squared) distance is within
 // this factor of the nearest entry's.
 #define HYSTERESIS 1.7
@@ -1346,6 +1347,26 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
             }
             if (edge && (s.outlines & 1u)) color *= 0.4;
             else if (crease && (s.outlines & 2u)) color *= 0.72;
+            else if ((s.outlines & 16u) && !edge) {
+                // Part lines: where the depth bends, along x or y, the pixel
+                // is on a line between two parts of a form. The second
+                // difference of depth is nothing on any plane, a floor
+                // running away from the camera included, so only real folds
+                // and steps show. The side facing up and left, towards the
+                // light as pixel artists place it, gets a lighter line, the
+                // other a darker one.
+                const int2 axes[2] = { int2(1, 0), int2(0, 1) };
+                for (uint i = 0; i < 2; i++) {
+                    int2 a = int2(pixel) + axes[i], b = int2(pixel) - axes[i];
+                    if (any(b < 0) || any(a >= int2(s.size))) continue;
+                    if (normals.read(uint2(a)).w == 0.0 || normals.read(uint2(b)).w == 0.0) continue;
+                    float after = depths.read(uint2(a)).r, before = depths.read(uint2(b)).r;
+                    if (abs(after + before - 2.0 * depth) > PART_BEND * depth) {
+                        color *= abs(after - depth) > abs(depth - before) ? 1.25 : 0.75;
+                        break;
+                    }
+                }
+            }
         }
     }
     if (s.paletteCount > 0) {

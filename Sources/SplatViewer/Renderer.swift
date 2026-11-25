@@ -1035,7 +1035,7 @@ final class Renderer {
         // Outlines are found from the depth and normal of each art pixel, and
         // dither patterns fixed to the scene from where each pixel's surface is.
         let ditherFixed = pixel.palette != .none && pixel.dither > 0 && pixel.ditherSpace != .screen
-        let artSurface = onArtGrid && (pixel.outlines || pixel.creases || ditherFixed || pixel.fillHoles || options.effects.needsSurface) ? art?.surface : nil
+        let artSurface = onArtGrid && (pixel.outlines || pixel.creases || pixel.partLines || ditherFixed || pixel.fillHoles || options.effects.needsSurface) ? art?.surface : nil
         if gBuffer != nil || artSurface != nil || supersampling { uniforms.flags |= 16 }      // FLAG_GBUFFER
         // Which splat each art pixel shows, for what needs to know which object it belongs to.
         let wantsIDs = onArtGrid && (ditherFixed && pixel.ditherSpace == .object || pixel.surfaceHistory && pixel.palette != .none)
@@ -1150,7 +1150,7 @@ final class Renderer {
                                           paletteCount: UInt32(paletteBuffer == nil ? 0 : paletteCount), dither: pixel.dither,
                                           chromaWeight: paletteMatch.chromaWeight, lightnessScale: paletteMatch.lightnessScale,
                                           lightnessOffset: paletteMatch.lightnessOffset,
-                                          outlines: (pixel.outlines ? 1 : 0) | (pixel.creases ? 2 : 0),
+                                          outlines: (pixel.outlines ? 1 : 0) | (pixel.creases ? 2 : 0) | (pixel.partLines ? 16 : 0),
                                           anchor: anchor, background: options.background, horizon: options.horizon ?? .infinity,
                                           ditherPattern: pixel.ditherPattern.code, ditherSpace: pixel.ditherSpace.code,
                                           focal: nativeFocal, shift: nativeShift, viewToWorld: view.inverse,

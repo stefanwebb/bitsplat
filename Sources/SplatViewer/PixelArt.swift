@@ -55,6 +55,10 @@ struct PixelArtOptions: Equatable {
     /// Also mark creases, where a surface turns sharply, in a slightly
     /// darker shade. Good on smooth forms; busy on grass and fur.
     var creases = false
+    /// Part lines: where the surface folds or steps (the depth bends), a
+    /// line one art pixel wide, lighter on the side facing up and left and
+    /// darker on the other, as pixel artists draw the joins between parts.
+    var partLines = false
     /// Pin the scene to the art grid: the image is drawn with the scene's
     /// centre on a whole art pixel, so that panning the camera moves the
     /// picture by whole pixels instead of making its edges crawl, and the
@@ -257,7 +261,7 @@ struct PixelArtOptions: Equatable {
     var usesArtGrid: Bool { pixelSize > 1 || tiedToModel || stylises || supersample }
 
     /// Whether the image needs the pass that works on finished art pixels.
-    var stylises: Bool { palette != .none || outlines || creases || fillHoles || cleanPixels }
+    var stylises: Bool { palette != .none || outlines || creases || partLines || fillHoles || cleanPixels }
 
     var summary: [String] {
         ["0  pixel-art preset",
@@ -279,7 +283,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--surface-history] [--fill-holes] [--clean-pixels] [--supersample] [--dither-pattern bayer|blue] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--surface-history] [--fill-holes] [--clean-pixels] [--supersample] [--dither-pattern bayer|blue] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
@@ -318,6 +322,7 @@ struct PixelArtOptions: Equatable {
         case "--outlines": outlines = true
         case "--no-outlines": (outlines, creases) = (false, false)
         case "--creases": (outlines, creases) = (true, true)
+        case "--part-lines": partLines = true
         case "--palette":
             guard let choice = Palette(rawValue: value() ?? "") else {
                 throw LoadError("--palette expects one of: \(Palette.allCases.map(\.rawValue).joined(separator: ", "))")
