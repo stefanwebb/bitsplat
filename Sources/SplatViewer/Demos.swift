@@ -375,8 +375,10 @@ enum LowPoly {
     /// legs each on a bone, and a tail of two bones that bends.
     static func fox() -> DemoModel {
         let body = 0, head = 1, legs = 2, tail = 6          // bone numbers; legs are 2...5
+        let shins = 8                                       // the lower legs, 8...11, in the legs' order
+        let boneCount = 12
         var mesh = SkinnedMesh()
-        mesh.boneCount = 8
+        mesh.boneCount = boneCount
         var dice = Dice(7)
 
         let orange = SIMD3<Float>(0.90, 0.47, 0.16), cream = SIMD3<Float>(0.96, 0.92, 0.84)
@@ -411,19 +413,24 @@ enum LowPoly {
             mesh.addBox(center: SIMD3(0.88, 0.97, 0.115 * side), half: SIMD3(0.025, 0.03, 0.02), color: black, dice: &dice, skin: rigid(head))
         }
 
-        // Legs: front pair then back pair, left then right. Dark from the knee down.
-        var hips: [SIMD3<Float>] = []
+        // Legs: front pair then back pair, left then right. Dark from the
+        // joint down. Each is in two parts: the upper leg swings from the
+        // hip, and the lower leg, with its paw, bends at the joint between
+        // them. The two overlap a little there, so the joint stays closed.
+        var hips: [SIMD3<Float>] = [], joints: [SIMD3<Float>] = []
+        let jointHigh: Float = 0.3
         for (along, top) in [(Float(0.34), Float(0.62)), (-0.42, 0.62)] {
             for side: Float in [1, -1] {
                 let hip = SIMD3<Float>(along, top, 0.13 * side)
-                let bone = legs + hips.count
+                let bone = legs + hips.count, lower = shins + hips.count
                 hips.append(hip)
+                joints.append(SIMD3(along - 0.02, jointHigh, 0.13 * side))
                 let square = { (height: Float, half: Float, forward: Float) in
                     ring(SIMD3(along + forward, height, 0.13 * side), x * half * 1.41, z * half * 1.41, sides: 4, phase: 0.5)
                 }
-                mesh.addLoft([square(top + 0.04, 0.085, 0), square(0.3, 0.055, -0.02)], color: orange, dice: &dice, skin: rigid(bone))
-                mesh.addLoft([square(0.3, 0.056, -0.02), square(0.05, 0.045, 0)], color: sock, dice: &dice, skin: rigid(bone))
-                mesh.addBox(center: SIMD3(along + 0.03, 0.03, 0.13 * side), half: SIMD3(0.075, 0.03, 0.055), color: sock, dice: &dice, skin: rigid(bone))
+                mesh.addLoft([square(top + 0.04, 0.085, 0), square(jointHigh - 0.03, 0.055, -0.02)], color: orange, dice: &dice, skin: rigid(bone))
+                mesh.addLoft([square(jointHigh + 0.03, 0.056, -0.02), square(0.05, 0.045, 0)], color: sock, dice: &dice, skin: rigid(lower))
+                mesh.addBox(center: SIMD3(along + 0.03, 0.03, 0.13 * side), half: SIMD3(0.075, 0.03, 0.055), color: sock, dice: &dice, skin: rigid(lower))
             }
         }
 
@@ -442,7 +449,7 @@ enum LowPoly {
 
         let model = BoundModel(mesh: mesh, spacing: spacing, reach: 1.2)
         return DemoModel(name: "fox", model: model, isAnimated: true) { time in
-            var bones = [simd_float4x4](repeating: matrix_identity_float4x4, count: 8)
+            var bones = [simd_float4x4](repeating: matrix_identity_float4x4, count: boneCount)
             guard let time else { return bones }
             let stride = time * 7
             // The body bobs twice a stride and rocks a little.
@@ -451,11 +458,16 @@ enum LowPoly {
             bones[body] = trunk
             bones[head] = trunk * .turn(0.06 * sin(stride * 2 - 0.8), about: z, through: neck)
                 * .turn(0.05 * sin(stride), about: y, through: neck)
-            // A trot: diagonal legs move together. A leg swinging forwards is lifted.
+            // A trot: diagonal legs move together. A leg swinging forwards
+            // folds at its joint, which lifts the paw clear, and straightens
+            // to reach; it stays nearly straight while it pushes back. A
+            // foreleg folds its paw back under it, as a wrist does; a hind
+            // leg folds the other way, as a hock does.
             for (index, hip) in hips.enumerated() {
                 let phase = stride + (index == 0 || index == 3 ? 0 : .pi)
-                let lift = 0.07 * max(cos(phase), 0)
-                bones[legs + index] = trunk * .translation(SIMD3(0, lift, 0)) * .turn(0.5 * sin(phase), about: z, through: hip)
+                let fold = 0.08 + 0.95 * pow(max(cos(phase + 0.3), 0), 1.5)
+                bones[legs + index] = trunk * .translation(SIMD3(0, 0.02 * max(cos(phase), 0), 0)) * .turn(0.5 * sin(phase), about: z, through: hip)
+                bones[shins + index] = bones[legs + index] * .turn(index < 2 ? -fold : 0.75 * fold, about: z, through: joints[index])
             }
             let wag = sin(stride * 0.5), flick = sin(stride * 0.5 - 0.9)
             bones[tail] = trunk * .turn(0.3 * wag, about: y, through: tailRoot) * .turn(0.08 * sin(stride * 2), about: z, through: tailRoot)
