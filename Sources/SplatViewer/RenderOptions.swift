@@ -101,6 +101,11 @@ struct RenderOptions: Equatable {
     var motion = Motion.none
     var motionAmount: Float = 0.05
     var motionSpeed: Float = 1
+    /// Detail tiles: a 4 x 4 tile of marks (bricks, dots, stripes, checks,
+    /// speckle, grain, scales or hatching, one per colour) laid on every
+    /// splat along its own axes, lightening or darkening it by this much.
+    /// 0 for none.
+    var detailTiles: Float = 0
 
     enum Motion: String, CaseIterable {
         case none, twinkle, shimmer, glow, bob, fall, rise, orbit, swell, writhe, wind, flutter, flap
@@ -180,6 +185,9 @@ struct RenderOptions: Equatable {
         case "--motion-amount":
             guard let v = Float(value() ?? ""), (0...2).contains(v) else { throw LoadError("--motion-amount expects a share of the model's radius from 0 to 2") }
             motionAmount = v
+        case "--detail-tiles":
+            guard let v = Float(value() ?? ""), (0...1).contains(v) else { throw LoadError("--detail-tiles expects a strength from 0 to 1") }
+            detailTiles = v
         case "--motion-speed":
             guard let v = Float(value() ?? ""), (0...20).contains(v) else { throw LoadError("--motion-speed expects a factor from 0 to 20") }
             motionSpeed = v
@@ -208,7 +216,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--ray-space] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--ray-space] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {

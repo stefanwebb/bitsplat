@@ -96,7 +96,24 @@ struct Uniforms {
     uint motion;              // MOTION_: how every splat moves with time, or 0
     float motionSpeed;        // how fast, 1 is the natural pace
     float motionAmount;       // how far, as a share of its model's radius
-    float pad3, pad4, pad5;
+    float detailStrength;     // with DETAIL_TILES: how much a tile's marks lighten or darken
+    float pad4, pad5;
+};
+
+// Detail tiles: 4 x 4 marks laid on a splat along its own axes, so that a
+// surface made of splats a few pixels across gets texture of its own: brick
+// courses, dots, stripes, checks, speckle, grain, scales, hatching. Each
+// mark lightens (+1) or darkens (-1) the splat's colour, or leaves it (0).
+#define DETAIL_TILE_COUNT 8u
+constant char detailTiles[DETAIL_TILE_COUNT][16] = {
+    { -1, -1, -1, -1,   0, -1,  0,  0,  -1, -1, -1, -1,   0,  0,  0, -1 },   // bricks
+    {  0,  0,  0,  0,   0,  1,  0,  0,   0,  0,  0,  0,   0,  0,  0,  1 },   // dots
+    {  1,  0, -1,  0,   1,  0, -1,  0,   1,  0, -1,  0,   1,  0, -1,  0 },   // stripes
+    {  1,  0,  1,  0,   0, -1,  0, -1,   1,  0,  1,  0,   0, -1,  0, -1 },   // checks
+    {  0, -1,  0,  0,   0,  0,  0,  1,   1,  0,  0,  0,   0,  0, -1,  0 },   // speckle
+    { -1,  0,  0,  0,  -1,  0,  1,  0,   0,  0,  1,  0,   0,  0,  0,  0 },   // grain
+    {  0, -1, -1,  0,  -1,  1,  1, -1,   0, -1, -1,  0,  -1,  1,  1, -1 },   // scales
+    { -1,  0,  0,  0,   0, -1,  0,  0,   0,  0, -1,  0,   0,  0,  0, -1 },   // hatching
 };
 
 #define MOTION_TWINKLE 1u
@@ -240,6 +257,7 @@ constant bool OWNER_TAKES_ALL [[function_constant(4)]];   // the nearest splat t
 constant bool SQUARE_SPLATS [[function_constant(5)]];     // splats are rectangles along their own axes, not ellipses
 constant bool TOP_K [[function_constant(7)]];             // each pixel blends only its few nearest surfaces, in exact order
 constant bool DEPTH_TEST [[function_constant(6)]];        // a pixel's owner is the splat whose surface is nearest along the pixel's own ray
+constant bool DETAIL_TILES [[function_constant(10)]];     // lay a 4 x 4 tile of marks on each splat
 constant bool RAY_SPACE [[function_constant(9)]];         // evaluate each splat as a 3D Gaussian along the pixel's ray
 constant bool COVERAGE_EDGES [[function_constant(8)]];    // with hard edges: a splat's alpha follows how much of its Gaussian covers the pixel, in a short ramp
 
@@ -258,6 +276,7 @@ struct Surface {
     uint normal;           // view-space normal facing the camera, 10 bits per axis
     uint splat;            // the splat's index in the splat buffer, and
     uint instance;         // the index of its instance: which bit of the scene it is, frame after frame
+    uint detail;           // with detail tiles: which tile is laid on it
 };
 
 // A visible splat's footprint on screen, computed once per camera move.
@@ -842,6 +861,8 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
         if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray, harmonics, splatIndex)) {
             surface.splat = instance.splat + (id - instance.first);
             surface.instance = instance.index;
+            // The tile follows the splat's colour, so a material keeps one texture.
+            surface.detail = hashUint(s.color & 0xFFFFFFu) % DETAIL_TILE_COUNT;
             uint slot = atomic_fetch_add_explicit(visible, 1, memory_order_relaxed);
             keys[slot] = uint(clamp((depth - u.depthNear) * u.keyScale, 0.0f, float(u.keyMax)));
             projected[slot] = p;
@@ -1298,6 +1319,19 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         // surfaces hard-edged without the rim aliasing of a crisp disc.
         float falloff = HARD_EDGES ? (COVERAGE_EDGES ? smoothstep(0.16, 0.30, exp(-r2)) : saturate((HARD_EDGE + HARD_BAND - r2) / (2.0 * HARD_BAND))) : exp(-r2);
         Fragment f = { float4(float3(p.color.rgb), float(p.color.a) * falloff), 0.0, slot };
+        if (DETAIL_TILES) {
+            // Where the pixel lies on the splat, along its own axes and
+            // scaled so that the ellipse is the unit circle; the tile spans
+            // the drawn disc, out to where a hard edge ends.
+            float a = p.conic.x, b = p.conic.y, c = p.conic.z;
+            float mid = 0.5 * (a + c), spread = length(float2(0.5 * (a - c), b));
+            float2 e = float2(b, mid + spread - a);
+            e = dot(e, e) > 1e-12 * mid * mid ? normalize(e) : float2(1, 0);
+            float2 local = float2(sqrt(mid + spread) * dot(d, e), sqrt(max(mid - spread, 0.0)) * dot(d, float2(-e.y, e.x)));
+            int2 cell = clamp(int2(floor((local / sqrt(HARD_EDGE) * 0.5 + 0.5) * 4.0)), int2(0), int2(3));
+            float mark = float(detailTiles[surfaces[slot].detail][cell.y * 4 + cell.x]);
+            f.color.rgb = saturate(f.color.rgb * (1.0 + u.detailStrength * mark));
+        }
         if (TOP_K) {
             // Blend only the pixel's k nearest surfaces, ordered by where
             // each meets the pixel's own ray. Like the depth test, this does

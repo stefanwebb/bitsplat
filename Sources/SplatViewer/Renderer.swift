@@ -38,7 +38,8 @@ struct Uniforms {
     var motion: UInt32 = 0
     var motionSpeed: Float = 1
     var motionAmount: Float = 0
-    var pad: (Float, Float, Float) = (0, 0, 0)
+    var detailStrength: Float = 0
+    var pad: (Float, Float) = (0, 0)
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -47,6 +48,7 @@ struct SplatSurface {
     var normal: UInt32
     var splat: UInt32
     var instance: UInt32
+    var detail: UInt32
 }
 
 /// Must match `DitherInstance` in Shaders.metal.
@@ -139,7 +141,8 @@ final class Renderer {
         static let topK = RasterFeatures(rawValue: 1 << 7)          // TOP_K
         static let coverageEdges = RasterFeatures(rawValue: 1 << 8) // COVERAGE_EDGES
         static let raySpace = RasterFeatures(rawValue: 1 << 9)      // RAY_SPACE
-        static let count = 10
+        static let detailTiles = RasterFeatures(rawValue: 1 << 10)  // DETAIL_TILES
+        static let count = 11
     }
 
     private var depthPasses: Int { options.depthBits / 8 }      // the sort takes 8 bits a pass
@@ -938,7 +941,8 @@ final class Renderer {
                         time: time,
                         minSplatPixels: options.minSplatPixels,
                         shape: options.pixel.splatShape.code,
-                        motion: options.motion.code, motionSpeed: options.motionSpeed, motionAmount: options.motionAmount)
+                        motion: options.motion.code, motionSpeed: options.motionSpeed, motionAmount: options.motionAmount,
+                        detailStrength: options.detailTiles)
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -1080,6 +1084,7 @@ final class Renderer {
         if pixel.hardEdges || pixel.coverageEdges { features.insert(.hardEdges) }
         if pixel.coverageEdges { features.insert(.coverageEdges) }
         if options.raySpace { features.insert(.raySpace) }
+        if options.detailTiles > 0 { features.insert(.detailTiles) }
         if pixel.ownerTakesAll { features.insert(.ownerTakesAll) }
         if pixel.ownerTakesAll && pixel.depthTest { features.insert(.depthTest) }
         if pixel.topK > 0 { features.insert(.topK) }
