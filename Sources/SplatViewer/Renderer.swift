@@ -1308,6 +1308,11 @@ final class Renderer {
                                           ditherPattern: pixel.ditherPattern.code, ditherSpace: pixel.ditherSpace.code,
                                           focal: nativeFocal, shift: nativeShift, viewToWorld: view.inverse,
                                           match: pixel.paletteMatch.code)
+            if let cycle = pixel.cycle, cycle.start < paletteCount {
+                stylise.cycleStart = UInt32(cycle.start)
+                stylise.cycleLength = UInt32(min(cycle.length, paletteCount - cycle.start))
+                stylise.cycleShift = UInt32(max(0, Int(floor(time * cycle.rate))) % max(Int(stylise.cycleLength), 1))
+            }
             // A pattern fixed to the scene has cells about an art pixel across
             // where the scene is, in steps of a power of two so that they keep
             // their size while the camera moves a little.

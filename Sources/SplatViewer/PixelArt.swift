@@ -229,6 +229,17 @@ struct PixelArtOptions: Equatable {
     /// in the picture moves or re-dithers; it only changes colour. Needs a
     /// palette, and works with any of them.
     var mood = Mood.day
+    /// Palette cycling: `cycle.length` entries from `cycle.start` (counted
+    /// in the palette's order, from 0) show each other's colours in turn,
+    /// `cycle.rate` steps a second, as 256-colour games animated water and
+    /// fire. Nil for none.
+    var cycle: PaletteCycle?
+
+    struct PaletteCycle: Equatable {
+        var start: Int
+        var length: Int
+        var rate: Float
+    }
 
     enum Mood: String, CaseIterable {
         case day, twilight, night, rain, snow
@@ -299,7 +310,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--splat-shape circle|square|diamond|hexagon|triangle|star|cross] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--snap-splats] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--surface-history] [--fill-holes] [--clean-pixels] [--supersample] [--dither-pattern bayer|blue] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--splat-shape circle|square|diamond|hexagon|triangle|star|cross] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--snap-splats] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--cycle START,LENGTH[,RATE]] [--dither AMOUNT] [--surface-history] [--fill-holes] [--clean-pixels] [--supersample] [--dither-pattern bayer|blue] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges || coverageEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) | (snapSplats ? 4096 : 0) }
@@ -362,6 +373,10 @@ struct PixelArtOptions: Equatable {
             }
             mood = choice
         case "--hysteresis": hysteresis = true
+        case "--cycle":
+            let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
+            guard numbers.count == 2 || numbers.count == 3, numbers[0] >= 0, numbers[1] >= 2 else { throw LoadError("--cycle expects START,LENGTH[,RATE]") }
+            cycle = PaletteCycle(start: Int(numbers[0]), length: Int(numbers[1]), rate: numbers.count == 3 ? numbers[2] : 8)
         case "--surface-history": surfaceHistory = true
         case "--fill-holes": fillHoles = true
         case "--clean-pixels": cleanPixels = true
@@ -444,7 +459,10 @@ struct StyliseUniforms {
     var previousFocal: Float = 0            // how the last frame was drawn, for surface history
     var previousSize: SIMD2<Float> = .zero
     var previousShift: SIMD2<Float> = .zero
-    var pad: (Float, Float) = (0, 0)
+    var cycleStart: UInt32 = 0
+    var cycleLength: UInt32 = 0
+    var cycleShift: UInt32 = 0
+    var pad3: UInt32 = 0
 }
 
 /// Must match `Resolve` in Effects.metal.

@@ -1892,7 +1892,10 @@ struct Stylise {
     float previousFocal; // how the last frame was drawn, for surface history
     float2 previousSize;
     float2 previousShift;
-    float2 pad;
+    uint cycleStart;     // palette cycling: the first entry of the range that cycles,
+    uint cycleLength;    // how many entries it has (0 for no cycling),
+    uint cycleShift;     // and how far round they have turned
+    uint pad3;
 };
 
 
@@ -2111,7 +2114,14 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
             }
             if (share > 0.5 + (patternThreshold(cell, s.ditherPattern, blueNoise) - 0.5) * strength) best = second;
         }
-        color = palette[best].rgb.rgb;
+        // Palette cycling: the entries of a range show each other's colours
+        // in turn, so that water flows and fire flickers with no pixel
+        // changing which entry it is.
+        uint shown = best;
+        if (s.cycleLength > 1 && best >= s.cycleStart && best < s.cycleStart + s.cycleLength) {
+            shown = s.cycleStart + (best - s.cycleStart + s.cycleShift) % s.cycleLength;
+        }
+        color = palette[shown].rgb.rgb;
     }
     styled.write(float4(color, 1), pixel);
 }
