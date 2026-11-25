@@ -181,7 +181,8 @@ struct FinishUniforms {
     var fadeColor = SIMD4<Float>.zero
     var visionRepair: UInt32 = 0
     var visionSimulate: UInt32 = 0
-    var pad4: UInt32 = 0, pad5: UInt32 = 0
+    var lampCount: UInt32 = 0
+    var pad5: UInt32 = 0
 }
 
 /// A procedural sky behind the scene: a gradient from horizon to zenith,

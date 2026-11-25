@@ -276,7 +276,17 @@ struct Finish {
     float4 fadeColor;      // rgb, and in a, how far the picture has faded to it
     uint visionRepair;     // colour-vision deficiency to repair for: 1 protan, 2 deutan, 3 tritan, 0 none
     uint visionSimulate;   // and to show the picture as seen with
-    uint pad4, pad5;
+    uint lampCount;        // lamps, for their glow in the fog
+    uint pad5;
+};
+
+// A lamp as the cull pass reads it (`Lamp` in Shaders.metal), in view space.
+struct FogLamp {
+    float4 position;
+    float4 color;        // w: range
+    float4 axis;
+    float4 across;
+    float4 up;
 };
 
 // The view-space point a pixel's surface lies at, from its depth.
@@ -397,7 +407,8 @@ kernel void fog(uint2 pixel [[thread_position_in_grid]],
                 texture2d<float, access::write> out [[texture(3)]],
                 constant Finish &f [[buffer(0)]],
                 const device uint *shadow [[buffer(1)]],
-                const device uint *glassMap [[buffer(2)]]) {
+                const device uint *glassMap [[buffer(2)]],
+                const device FogLamp *lamps [[buffer(3)]]) {
     if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
     float4 c = color.read(pixel);
     float d = depth.read(pixel).r;
@@ -414,6 +425,20 @@ kernel void fog(uint2 pixel [[thread_position_in_grid]],
         float amount = 1.0 - exp(-thickness);
         if (f.fogBands > 0.0) amount = floor(amount * f.fogBands + 0.5) / f.fogBands;
         c.rgb = mix(c.rgb, f.fogColor.rgb, amount * max(c.a, surface ? 1.0 : 0.0));
+    }
+    // Lamps glow in the fog: the light each scatters towards the camera
+    // along the ray, from the inverse square of its distance, integrated in
+    // closed form (an arctangent), so a lamp in mist gets its halo.
+    if (f.fogDensity > 0.0) {
+        float reach = surface ? distance : 8.0 * f.sceneRadius;
+        for (uint i = 0; i < f.lampCount; i++) {
+            float3 p = lamps[i].position.xyz;
+            float along = dot(p, ray);
+            float h = max(length(p - ray * along), f.sceneRadius * 0.01);
+            float seen = (atan((reach - along) / h) - atan(-along / h)) / h;
+            float fade = saturate(1.0 - length(p) / (lamps[i].color.w * 4.0));
+            c.rgb += lamps[i].color.rgb * seen * f.fogDensity * f.sceneRadius * 0.05 * (0.3 + 0.7 * fade);
+        }
     }
     if (f.scatter > 0.0 && f.shadowSize > 0) {
         float march = min(distance, 4.0 * f.sceneRadius);

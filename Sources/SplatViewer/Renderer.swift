@@ -1326,6 +1326,13 @@ final class Renderer {
                 encoder.setBuffer(rangeBuffer, offset: 0, index: 1)
                 encoder.setBuffer(rangeBuffer, offset: 0, index: 2)
             }
+            let lamps = options.lamps.map { $0.gpu(view: view, center: center, radius: radius) }
+            finish.lampCount = UInt32(lamps.count)
+            if !lamps.isEmpty, let buffer = lamps.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {
+                encoder.setBuffer(buffer, offset: 0, index: 3)
+            } else {
+                encoder.setBuffer(rangeBuffer, offset: 0, index: 3)
+            }
             runEffect(kernel)
         }
         if onArtGrid, effects.contactShadows > 0, let kernel = contactShadowsKernel { runEffect(kernel) }
