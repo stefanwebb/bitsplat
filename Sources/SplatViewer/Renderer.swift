@@ -135,7 +135,8 @@ final class Renderer {
         static let depthTest = RasterFeatures(rawValue: 1 << 6)     // DEPTH_TEST
         static let topK = RasterFeatures(rawValue: 1 << 7)          // TOP_K
         static let coverageEdges = RasterFeatures(rawValue: 1 << 8) // COVERAGE_EDGES
-        static let count = 9
+        static let raySpace = RasterFeatures(rawValue: 1 << 9)      // RAY_SPACE
+        static let count = 10
     }
 
     private var depthPasses: Int { options.depthBits / 8 }      // the sort takes 8 bits a pass
@@ -469,6 +470,7 @@ final class Renderer {
         }
     }
     private var surfaceBuffer: MTLBuffer?       // per visible splat: a SplatSurface
+    private var rayBuffer: MTLBuffer?           // per visible splat: a RayGaussian, when splats are evaluated along rays
     private let noGBuffer: GBuffer              // bound when no G-buffer is asked for
 
     /// Direction towards the light, in the model's space.
@@ -711,6 +713,7 @@ final class Renderer {
         projectedBuffer = try makeBuffer(total * MemoryLayout<ProjectedSplat>.stride)
         boxBuffer = try makeBuffer(total * MemoryLayout<SIMD4<UInt16>>.stride)
         surfaceBuffer = try makeBuffer(total * MemoryLayout<SplatSurface>.stride)
+        rayBuffer = try makeBuffer(total * 48)
         keyBuffers = [try makeBuffer(total * word), try makeBuffer(total * word)]
         seedBuffers = [try makeBuffer(total * 2 * word), try makeBuffer(total * 2 * word)]
         visibleState = try RadixSorter.makeState(device: device)
@@ -1055,6 +1058,7 @@ final class Renderer {
         if recordOcclusion { features.insert(.occlusion) }
         if pixel.hardEdges || pixel.coverageEdges { features.insert(.hardEdges) }
         if pixel.coverageEdges { features.insert(.coverageEdges) }
+        if options.raySpace { features.insert(.raySpace) }
         if pixel.ownerTakesAll { features.insert(.ownerTakesAll) }
         if pixel.ownerTakesAll && pixel.depthTest { features.insert(.depthTest) }
         if pixel.topK > 0 { features.insert(.topK) }
@@ -1075,6 +1079,7 @@ final class Renderer {
         encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 3)
         encoder.setBuffer(gridBuffer, offset: 0, index: 4)
         encoder.setBuffer(occlusionBuffer ?? rangeBuffer, offset: 0, index: 6)
+        encoder.setBuffer(rayBuffer ?? rangeBuffer, offset: 0, index: 7)
         // One thread group per occlusion block.
         encoder.dispatchThreads(
             MTLSize(width: rasterWidth, height: rasterHeight, depth: 1),
@@ -1311,6 +1316,7 @@ final class Renderer {
         encoder.setBuffer(instanceBuffer, offset: 0, index: 8)
         encoder.setBuffer(occlusionBuffer ?? rangeBuffer, offset: 0, index: 9)
         encoder.setBuffer(rampBuffer ?? rangeBuffer, offset: 0, index: 10)
+        encoder.setBuffer(rayBuffer ?? rangeBuffer, offset: 0, index: 11)
         encoder.dispatchThreadgroups(
             MTLSize(width: (looked + RadixSorter.group - 1) / RadixSorter.group, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: RadixSorter.group, height: 1, depth: 1))

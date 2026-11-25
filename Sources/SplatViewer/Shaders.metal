@@ -169,6 +169,16 @@ struct Instance {
 #define FLAG_IDS 2048u         // write which splat each pixel shows
 #define FLAG_SNAP_SPLATS 4096u // put every splat's centre on a pixel centre
 #define FLAG_RADIAL_SORT 8192u // sort by distance from the camera, not depth along its axis
+#define FLAG_RAY_SPACE 16384u  // evaluate each splat as a 3D Gaussian along the pixel's ray
+
+// A visible splat as a 3D Gaussian in view space, for evaluating it along
+// each pixel's own ray: its centre and the six entries of the inverse of
+// its covariance. Must match the 48-byte records Renderer.swift allocates.
+struct RayGaussian {
+    float4 centre;      // xyz; w: the inverse covariance's xx
+    float4 inverse;     // xy, xz, yy, yz
+    float4 last;        // x: zz
+};
 
 #define OCCLUSION_BLOCK 16u    // pixels along a block's edge; must match Renderer.occlusionBlock
 
@@ -187,6 +197,7 @@ constant bool OWNER_TAKES_ALL [[function_constant(4)]];   // the nearest splat t
 constant bool SQUARE_SPLATS [[function_constant(5)]];     // splats are rectangles along their own axes, not ellipses
 constant bool TOP_K [[function_constant(7)]];             // each pixel blends only its few nearest surfaces, in exact order
 constant bool DEPTH_TEST [[function_constant(6)]];        // a pixel's owner is the splat whose surface is nearest along the pixel's own ray
+constant bool RAY_SPACE [[function_constant(9)]];         // evaluate each splat as a 3D Gaussian along the pixel's ray
 constant bool COVERAGE_EDGES [[function_constant(8)]];    // with hard edges: a splat's alpha follows how much of its Gaussian covers the pixel, in a short ramp
 
 // A hard-edged splat is fully there out to r^2 = HARD_EDGE, where a Gaussian
@@ -371,7 +382,7 @@ kernel void rebuildSplats(uint id [[thread_position_in_grid]],
 static inline bool projectSplat(const Splat s, const device Instance &instance, constant Uniforms &u,
                                 const device uint *occlusion, const device float4 *ramps,
                                 thread Projected &out, thread ushort4 &box, thread Surface &surface,
-                                thread float &viewDepth) {
+                                thread float &viewDepth, thread RayGaussian &ray) {
     float3 position = float3(s.position);
     float3 v = (instance.modelView * float4(position, 1)).xyz;
     float depth = -v.z;
@@ -606,6 +617,23 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     }
     surface.plane = plane;
 
+    if (u.flags & FLAG_RAY_SPACE) {
+        // The inverse covariance in view space: with M = N R (N the normal
+        // matrix, the inverse transpose of model -> view), Sigma^-1 in view
+        // space is M S^-2 M^T. A flat splat has no extent along its normal,
+        // which would make it infinite there; it is given the same sliver
+        // as above, plus a small 3D low-pass filter of the size of the
+        // screen-space one at the splat's depth, so that splats thinner than
+        // a pixel are still sampled.
+        float world = sqrt(u.filterVariance) * depth / u.focal;
+        float3x3 M = N * R;
+        float3 w = 1.0 / (extent * extent + pad + world * world);
+        float3x3 P = float3x3(M[0] * w.x, M[1] * w.y, M[2] * w.z) * transpose(M);
+        ray.centre = float4(v, P[0][0]);
+        ray.inverse = float4(P[0][1], P[0][2], P[1][1], P[1][2]);
+        ray.last = float4(P[2][2], 0, 0, 0);
+    }
+
     out.cut = cut;
     out.color = half4(float4(rgb, opacity));
     float2 pixel = float2(centre.x + 0.5 * u.viewport.x, 0.5 * u.viewport.y - centre.y);
@@ -673,7 +701,8 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
                        device Surface *surfaces [[buffer(7)]],
                        const device Instance *instances [[buffer(8)]],
                        const device uint *occlusion [[buffer(9)]],
-                       const device float4 *ramps [[buffer(10)]]) {
+                       const device float4 *ramps [[buffer(10)]],
+                       device RayGaussian *rays [[buffer(11)]]) {
     threadgroup atomic_uint sums[TILE_LEVELS];
     if (local < TILE_LEVELS) atomic_store_explicit(&sums[local], 0, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -683,6 +712,7 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
     ushort4 box;
     Surface surface;
     float depth;
+    RayGaussian ray;
     if (id < u.count) {
         // Find the instance this splat belongs to: the last one that starts at or before it.
         uint low = 0, high = u.instanceCount;
@@ -692,7 +722,7 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
         }
         const device Instance &instance = instances[low];
         Splat s = splats[instance.splat + (id - instance.first)];
-        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth)) {
+        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray)) {
             surface.splat = instance.splat + (id - instance.first);
             surface.instance = instance.index;
             uint slot = atomic_fetch_add_explicit(visible, 1, memory_order_relaxed);
@@ -700,6 +730,7 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
             projected[slot] = p;
             boxes[slot] = box;
             surfaces[slot] = surface;
+            if (u.flags & FLAG_RAY_SPACE) rays[slot] = ray;
 
             uint2 bases = tileBases(u.minTileSize);
             uint4 rect[2] = { uint4(box) / bases.x, uint4(box) / bases.y };
@@ -1076,7 +1107,8 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
                         const device uint *entrySlots [[buffer(1)]],
                         const device uint *ranges [[buffer(2)]],
                         constant Uniforms &u [[buffer(3)]],
-                        const device TileGrid &grid [[buffer(4)]]) {
+                        const device TileGrid &grid [[buffer(4)]],
+                        const device RayGaussian *rays [[buffer(7)]]) {
     threadgroup atomic_uint opaqueBy;      // a depth, as the bits of a float: for positive floats the order is the same
     if (WRITE_OCCLUSION) {
         if (local == 0) atomic_store_explicit(&opaqueBy, 0, memory_order_relaxed);
@@ -1091,6 +1123,8 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
     float2 point = float2(float(pixel.x) + 0.5 - 0.5 * u.viewport.x,
                           0.5 * u.viewport.y - float(pixel.y) - 0.5);
     Blend blend = { float3(0), 1.0, 0u, 0u, 0.0, 0.0 };
+    // The pixel's ray in view space, for splats evaluated along it.
+    float3 rayDirection = float3((point - u.shift) / u.focal, -1.0);
 
     // The window: always full, nearest first in x. It starts out holding
     // empty fragments nearer than anything, which blend as nothing when
@@ -1110,6 +1144,24 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         Projected p = projected[slot];
         float2 d = point - p.centre;
         float r2 = footprintR2(p, d);
+        if (RAY_SPACE) {
+            // The Gaussian at its densest along the ray: with P its inverse
+            // covariance and c its centre, the ray t d comes nearest (in P's
+            // measure) at t = d.Pc / d.Pd, where the squared distance is
+            // c.Pc - (d.Pc)^2 / d.Pd. That is exact however wide the view
+            // and however the splat is turned, where the screen ellipse is a
+            // linear approximation; for a flat splat it is the point where
+            // the ray meets its plane.
+            RayGaussian g = rays[slot];
+            float3 c = g.centre.xyz;
+            float3x3 P = float3x3(float3(g.centre.w, g.inverse.x, g.inverse.y),
+                                  float3(g.inverse.x, g.inverse.z, g.inverse.w),
+                                  float3(g.inverse.y, g.inverse.w, g.last.x));
+            float3 Pd = P * rayDirection;
+            float dPd = dot(rayDirection, Pd), dPc = dot(c, Pd);
+            // Halved: exp(-r^2) here is exp(-1/2 m) for the Mahalanobis distance m.
+            r2 = 0.5 * max(dot(c, P * c) - dPc * dPc / max(dPd, 1e-30), 0.0);
+        }
         if (r2 > p.cut) continue;
         if (SQUARE_SPLATS) {
             // Take the ellipse apart into its axes and measure along each
