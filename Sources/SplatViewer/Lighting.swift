@@ -74,3 +74,39 @@ struct GPULamp {
     var across: SIMD4<Float>        // an area's half-width (a spot's side); w: cookie
     var up: SIMD4<Float>            // an area's half-height (a spot's up); w: tangent of a spot's half-angle
 }
+
+/// How surfaces reflect light, for every splat in the scene: physically based
+/// highlights from the sun and the lamps (GGX microfacets with Fresnel),
+/// what the surface mirrors of the backdrop, and a facing colour at its rim.
+struct Material: Equatable {
+    var specular: Float = 0          // 0 for no highlights
+    var roughness: Float = 0.5
+    var metallic: Float = 0
+    var clearcoat: Float = 0
+    var anisotropy: Float = 0        // -1 to 1: highlights stretched across or along each splat's longer axis
+    var rim: Float = 0               // how much of rimColor shows at grazing angles
+    var rimColor = SIMD3<Float>(1, 1, 1)
+
+    static let usage = "[--specular S] [--roughness R] [--metallic M] [--clearcoat C] [--anisotropy A] [--rim S[,R,G,B]]"
+
+    mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
+        func number(_ range: ClosedRange<Float>) throws -> Float {
+            guard let v = Float(value() ?? ""), range.contains(v) else { throw LoadError("\(flag) expects a number from \(range.lowerBound) to \(range.upperBound)") }
+            return v
+        }
+        switch flag {
+        case "--specular": specular = try number(0...4)
+        case "--roughness": roughness = try number(0...1)
+        case "--metallic": metallic = try number(0...1)
+        case "--clearcoat": clearcoat = try number(0...1)
+        case "--anisotropy": anisotropy = try number(-0.95...0.95)
+        case "--rim":
+            let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
+            guard numbers.count == 1 || numbers.count == 4, (0...1).contains(numbers[0]) else { throw LoadError("--rim expects S[,R,G,B]") }
+            rim = numbers[0]
+            if numbers.count == 4 { rimColor = SIMD3(numbers[1], numbers[2], numbers[3]) }
+        default: return false
+        }
+        return true
+    }
+}

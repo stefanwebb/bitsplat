@@ -99,7 +99,36 @@ struct Uniforms {
     float detailStrength;     // with DETAIL_TILES: how much a tile's marks lighten or darken
     uint lampCount;           // lamps besides the sun
     float sun;                // the sun's strength: 1 by day, 0 at night
+    float specular;           // physically based highlights: their strength, 0 for none,
+    float roughness;          // how rough the surface is, 0 to 1,
+    float metallic;           // how metallic, 0 to 1,
+    float clearcoat;          // a glossy clear coat over it, 0 to 1,
+    float anisotropy;         // and highlights stretched along each splat's longer axis, -1 to 1
+    float rim;                // facing colour: how much of rimColor shows at grazing angles
+    float pad6, pad7;
+    float4 rimColor;
 };
+
+// GGX microfacet highlights (Trowbridge-Reitz distribution, Smith-Schlick
+// shadowing, Schlick Fresnel), for light of radiance `light` arriving from
+// direction l, seen from v, on a surface facing n with tangent t (for
+// anisotropy). Returns the reflected rgb.
+static inline float3 microfacet(float3 n, float3 v, float3 l, float3 t, float3 f0, float roughness, float anisotropy, float3 light) {
+    float ndl = dot(n, l), ndv = max(dot(n, v), 1e-3);
+    if (ndl <= 0.0) return float3(0);
+    float3 h = normalize(l + v);
+    float ndh = max(dot(n, h), 0.0);
+    float alpha = max(roughness * roughness, 2e-3);
+    float ax = alpha * (1.0 + anisotropy), ay = alpha * (1.0 - anisotropy);
+    float3 b = cross(n, t);
+    float th = dot(t, h), bh = dot(b, h);
+    float denominator = th * th / (ax * ax) + bh * bh / (ay * ay) + ndh * ndh;
+    float d = 1.0 / (M_PI_F * ax * ay * denominator * denominator);
+    float k = alpha * 0.5;
+    float g = (ndl / (ndl * (1.0 - k) + k)) * (ndv / (ndv * (1.0 - k) + k));
+    float3 f = f0 + (1.0 - f0) * pow(1.0 - saturate(dot(h, v)), 5.0);
+    return f * d * g / (4.0 * ndv) * light;
+}
 
 // A lamp, in view space. Must match `GPULamp` in Lighting.swift.
 struct Lamp {
@@ -136,7 +165,7 @@ static inline float cookieShade(float2 q, uint cookie) {
 
 // The light a lamp throws on a surface at view-space point v facing n, as
 // an rgb amount (1 is a lamp at full strength straight on).
-static inline float3 lampLight(const device Lamp &lamp, float3 v, float3 n) {
+static inline float3 lampLight(const device Lamp &lamp, float3 v, float3 n, thread float3 &towards) {
     uint kind = uint(lamp.position.w);
     float3 from = lamp.position.xyz;
     if (kind == LAMP_AREA) {
@@ -152,6 +181,7 @@ static inline float3 lampLight(const device Lamp &lamp, float3 v, float3 n) {
     float3 toLamp = from - v;
     float distance = length(toLamp);
     float3 l = toLamp / max(distance, 1e-6);
+    towards = l;
     float fade = saturate(1.0 - (distance * distance) / (lamp.color.w * lamp.color.w));
     float amount = fade * fade * max(dot(n, l), 0.0);
     if (kind == LAMP_SPOT) {
@@ -731,7 +761,28 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // The lamps' light at the splat. With ramps it steps the shade up the
     // ramp instead, never tinting it, as lamps light a palette picture.
     float3 lamped = float3(0);
-    for (uint i = 0; i < u.lampCount; i++) lamped += lampLight(lamps[i], v, normal);
+    // Highlights: the sun's and each lamp's, by the microfacet model, and
+    // what the surface mirrors of the backdrop by Fresnel's law.
+    float3 shine = float3(0);
+    float3 toEyeView = -normalize(v);
+    float3 longest = extent.x >= extent.y ? (extent.x >= extent.z ? R[0] : R[2]) : (extent.y >= extent.z ? R[1] : R[2]);
+    float3 tangent = normalize(W * longest);
+    tangent = normalize(tangent - normal * dot(tangent, normal) + 1e-6);
+    float3 f0 = mix(float3(0.04), authored.rgb, u.metallic);
+    if (u.specular > 0.0) {
+        shine += microfacet(normal, toEyeView, u.light.xyz, tangent, f0, u.roughness, u.anisotropy, float3(u.sun * 2.5));
+        if (u.clearcoat > 0.0) shine += u.clearcoat * microfacet(normal, toEyeView, u.light.xyz, tangent, float3(0.04), 0.08, 0.0, float3(u.sun * 2.5));
+        float3 mirrored = u.background.rgb * (f0 + (1.0 - f0) * pow(1.0 - saturate(dot(normal, toEyeView)), 5.0));
+        shine += mirrored * (1.0 - u.roughness) * (1.0 - u.roughness);
+    }
+    for (uint i = 0; i < u.lampCount; i++) {
+        float3 towards;
+        float3 light = lampLight(lamps[i], v, normal, towards);
+        lamped += light;
+        float ndl = max(dot(normal, towards), 1e-3);
+        if (u.specular > 0.0) shine += microfacet(normal, toEyeView, towards, tangent, f0, u.roughness, u.anisotropy, light / ndl * 2.5);
+    }
+    shine *= u.specular;
     if (u.flags & FLAG_SH) rgb = saturate(rgb + harmonicColor(harmonics[splatIndex], normalize(position - instance.eye.xyz)));
     if (u.flags & FLAG_RAMPS) {
         // The colour is one of the shades of the splat's ramp. Lit, the
@@ -755,7 +806,8 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
                 }
             }
         }
-        shade = min(shade + uint(luminance(lamped) * float(u.rampSteps) + 0.25), u.rampSteps - 1);
+        // Highlights step up the ramp too, so they stay colours the ramp has.
+        shade = min(shade + uint((luminance(lamped) + luminance(shine)) * float(u.rampSteps) + 0.25), u.rampSteps - 1);
         rgb = ramp[shade].rgb;
     } else {
         uint extras = uint(fract(float(half4(s.scale).w)) / 0.9 * 255.0 + 0.5);
@@ -764,7 +816,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
             float glow = float(extras >> 4) / 15.0;
             rgb *= mix(u.light.w + (1.0 - u.light.w) * 1.4 * u.sun * max(dot(normal, u.light.xyz), 0.0), 1.0, glow);
         }
-        rgb = min(rgb + authored.rgb * lamped, 1.0);
+        rgb = min(rgb * (1.0 - u.metallic * (u.specular > 0.0 ? 1.0 : 0.0)) + authored.rgb * lamped + shine, 1.0);
         if ((u.flags & FLAG_SHEEN) && (extras & 15u)) {
             // A surface with a sheen, like water. Where it leans towards
             // the light it is paler and greener, as waves are with the sun
@@ -839,6 +891,9 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
         ray.last = float4(P[2][2], 0, 0, 0);
     }
 
+    // Facing colour: towards the rim, where the surface turns away from the
+    // camera, it takes on another colour, as velvet or a backlit edge does.
+    if (u.rim > 0.0) rgb = mix(rgb, u.rimColor.rgb, u.rim * pow(1.0 - saturate(dot(normal, -normalize(v))), 3.0));
     out.cut = cut;
     out.color = half4(float4(min(rgb * motionGlow, 1.0), opacity));
     float2 pixel = float2(centre.x + 0.5 * u.viewport.x, 0.5 * u.viewport.y - centre.y);

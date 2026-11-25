@@ -41,6 +41,14 @@ struct Uniforms {
     var detailStrength: Float = 0
     var lampCount: UInt32 = 0
     var sun: Float = 1
+    var specular: Float = 0
+    var roughness: Float = 0.5
+    var metallic: Float = 0
+    var clearcoat: Float = 0
+    var anisotropy: Float = 0
+    var rim: Float = 0
+    var pad6: Float = 0, pad7: Float = 0
+    var rimColor = SIMD4<Float>(1, 1, 1, 1)
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -945,7 +953,11 @@ final class Renderer {
                         motion: options.motion.code, motionSpeed: options.motionSpeed, motionAmount: options.motionAmount,
                         detailStrength: options.detailTiles,
                         lampCount: UInt32(options.lamps.count),
-                        sun: options.sun)
+                        sun: options.sun,
+                        specular: options.material.specular, roughness: options.material.roughness,
+                        metallic: options.material.metallic, clearcoat: options.material.clearcoat,
+                        anisotropy: options.material.anisotropy, rim: options.material.rim,
+                        rimColor: SIMD4(options.material.rimColor, 1))
     }
 
     /// The smallest tile that divides the target into at most 256 tiles

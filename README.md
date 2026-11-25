@@ -78,8 +78,10 @@ Lamps besides the sun light each splat in the cull pass. Positions and sizes are
 | `--spot X,Y,Z,TX,TY,TZ,ANGLE[,COOKIE]` | A spot lamp aimed at a point, with a half-angle in degrees and a soft edge. A cookie (`bars`, `leaves`, `dots` or `window`) is a pattern it throws, as if shone through a cut-out. |
 | `--area X,Y,Z,W,H[,R,G,B]` | A rectangular area lamp W by H, facing the scene's centre: it lights each point from the nearest point of its rectangle, which softens its fall-off as a real panel's, and only from its front. |
 | `--sun S` | The sun's strength with lighting on: 1 by day, 0 for a night lit only by the ambient level and the lamps. |
+| `--specular S`, `--roughness R`, `--metallic M`, `--clearcoat C`, `--anisotropy A` | Physically based highlights from the sun and every lamp, by GGX microfacets (Trowbridge-Reitz distribution, Smith-Schlick shadowing, Schlick Fresnel), with what the surface mirrors of the backdrop added by Fresnel's law. Metals take their highlights' colour from the surface and lose their diffuse light; a clear coat adds a second, sharp lobe; anisotropy stretches highlights across or along each splat's longer axis, as on brushed metal or hair. Defaults: off, 0.5, 0, 0, 0. |
+| `--rim S[,R,G,B]` | Facing colour: towards the rim, where a surface turns away from the camera, it takes on another colour (white unless given), by up to S, as velvet or a backlit edge does. |
 
-Lamps add their light to a splat's own colour. With colour ramps they step its shade up the ramp instead, never tinting it, as lamps light a palette picture.
+Lamps add their light to a splat's own colour. With colour ramps, lamps and highlights step its shade up the ramp instead, never tinting it, as lamps light a palette picture.
 
 ## Pixel-art look
 
