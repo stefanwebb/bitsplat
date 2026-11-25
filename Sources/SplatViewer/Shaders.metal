@@ -385,12 +385,18 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // adds light, which makes distant models brighter and fatter; scaling
     // the opacity by the ratio of the areas keeps the total the same.
     float sharp = max(a * c - b * b, 0.0);
-
+    // Its size on screen before filtering: the longer axis, in pixels.
+    float sharpMajor = sqrt(2.0 * (0.5 * (a + c) + length(float2(0.5 * (a - c), b))));
     a += u.filterVariance;
     c += u.filterVariance;
     float4 authored = unpack_unorm4x8_to_float(s.color);
     float opacity = authored.a;
-
+    // Detail that shrinks below a few pixels fades out, and is dropped once
+    // it is half that, rather than sparkling as it comes and goes.
+    if (u.minSplatPixels > 0.0) {
+        opacity *= saturate(2.0 * sharpMajor / u.minSplatPixels - 1.0);
+        if (opacity <= 0.0) return false;
+    }
     // A hard-edged or pixel-owning disc is meant to cover what it covers, so it keeps its opacity.
     // So do the splats of a mesh's surface: they overlap just enough to be
     // opaque together, and dimmed where they are thinner than a pixel (a long

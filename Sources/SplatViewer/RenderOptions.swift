@@ -88,6 +88,9 @@ struct RenderOptions: Equatable {
     var depthBits = 16
     /// Sort by distance from the camera instead of depth along its axis.
     var radialSort = false
+    /// Splats smaller than this many pixels on screen fade out, and are
+    /// dropped below half of it. 0 for off.
+    var minSplatPixels: Float = 0
 
     /// The pixel-art look; see PixelArt.swift.
     var pixel = PixelArtOptions()
@@ -149,6 +152,9 @@ struct RenderOptions: Equatable {
         case "--flat-normals": smoothNormals = false
         case "--no-sheen": sheen = false
         case "--radial-sort": radialSort = true
+        case "--min-splat-pixels":
+            guard let v = Float(value() ?? ""), (0...64).contains(v) else { throw LoadError("--min-splat-pixels expects a size from 0 to 64 pixels") }
+            minSplatPixels = v
         case "--no-lod": levelOfDetail = false
         case "--lod-pixels":
             guard let v = Float(value() ?? ""), (0.1...64).contains(v) else { throw LoadError("--lod-pixels expects a spacing between 0.1 and 64 pixels") }
@@ -171,7 +177,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] " + PixelArtOptions.usage + " " + EffectOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {

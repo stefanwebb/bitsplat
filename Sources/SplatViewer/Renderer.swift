@@ -914,7 +914,8 @@ final class Renderer {
                         rampCount: UInt32(rampCount),
                         rampSteps: UInt32(options.pixel.rampSteps),
                         topK: UInt32(options.pixel.topK),
-                        time: time)
+                        time: time,
+                        minSplatPixels: options.minSplatPixels)
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -994,6 +995,7 @@ final class Renderer {
             uniforms.viewport *= 2
             uniforms.focal *= 2
             uniforms.shift *= 2
+            uniforms.minSplatPixels *= 2
             uniforms.minTileSize = UInt32(Renderer.minTileSize(for: uniforms.viewport))
         }
         let rasterSize = uniforms.viewport
