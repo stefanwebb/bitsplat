@@ -86,6 +86,8 @@ struct RenderOptions: Equatable {
     /// Bits in the depth sort's key, 16 or 24. 24 takes one more sorting
     /// pass and separates splats that are very close in depth.
     var depthBits = 16
+    /// Sort by distance from the camera instead of depth along its axis.
+    var radialSort = false
 
     /// The pixel-art look; see PixelArt.swift.
     var pixel = PixelArtOptions()
@@ -94,7 +96,7 @@ struct RenderOptions: Equatable {
 
     /// Bit flags as the shaders read them. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 {
-        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0) | (sheen ? 1024 : 0) | pixel.flags
+        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0) | (sheen ? 1024 : 0) | (radialSort ? 8192 : 0) | pixel.flags
     }
 
     /// One line per option, for the viewer's overlay.
@@ -146,6 +148,7 @@ struct RenderOptions: Equatable {
         case "--occlusion-culling": occlusionCulling = true
         case "--flat-normals": smoothNormals = false
         case "--no-sheen": sheen = false
+        case "--radial-sort": radialSort = true
         case "--no-lod": levelOfDetail = false
         case "--lod-pixels":
             guard let v = Float(value() ?? ""), (0.1...64).contains(v) else { throw LoadError("--lod-pixels expects a spacing between 0.1 and 64 pixels") }
@@ -168,7 +171,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] " + PixelArtOptions.usage + " " + EffectOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] " + PixelArtOptions.usage + " " + EffectOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {

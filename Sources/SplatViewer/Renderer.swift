@@ -33,6 +33,8 @@ struct Uniforms {
     var previousShift: SIMD2<Float> = .zero
     var topK: UInt32 = 0
     var time: Float = 0
+    var minSplatPixels: Float = 0
+    var pad: (Float, Float, Float) = (0, 0, 0)
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.

@@ -91,6 +91,8 @@ struct Uniforms {
     float2 previousShift;     // the shift in the frame the occlusion buffer was filled from
     uint topK;                // with TOP_K: how many surfaces each pixel blends
     float time;               // seconds, as the scene's animation counts them: for ripples
+    float minSplatPixels;     // splats smaller than this on screen fade out
+    float pad0, pad1, pad2;
 };
 
 // One placement of a model. Must match `GPUInstance` in Scene.swift.
@@ -127,6 +129,7 @@ struct Instance {
 #define FLAG_SHEEN 1024u       // surfaces with a sheen mirror the backdrop and glint
 #define FLAG_IDS 2048u         // write which splat each pixel shows
 #define FLAG_SNAP_SPLATS 4096u // put every splat's centre on a pixel centre
+#define FLAG_RADIAL_SORT 8192u // sort by distance from the camera, not depth along its axis
 
 #define OCCLUSION_BLOCK 16u    // pixels along a block's edge; must match Renderer.occlusionBlock
 
@@ -365,7 +368,10 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // Sigma = R S^2 R^T, so t^T Sigma t' is the dot product of S R^T t and
     // S R^T t', and Sigma itself is never formed.
     float3x3 W = float3x3(instance.modelView[0].xyz, instance.modelView[1].xyz, instance.modelView[2].xyz);
-    viewDepth = depth;
+    // The sort key: depth along the view axis, or with a radial sort the
+    // distance from the camera, which does not change as the camera turns
+    // in place, so splats do not swap order then.
+    viewDepth = (u.flags & FLAG_RADIAL_SORT) ? length(v) : depth;
     float f = u.focal / depth;
     float3 t0 = float3(f, 0, f * v.x / depth) * W;   // rows of J * W
     float3 t1 = float3(0, f, f * v.y / depth) * W;
@@ -379,10 +385,12 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // adds light, which makes distant models brighter and fatter; scaling
     // the opacity by the ratio of the areas keeps the total the same.
     float sharp = max(a * c - b * b, 0.0);
+
     a += u.filterVariance;
     c += u.filterVariance;
     float4 authored = unpack_unorm4x8_to_float(s.color);
     float opacity = authored.a;
+
     // A hard-edged or pixel-owning disc is meant to cover what it covers, so it keeps its opacity.
     // So do the splats of a mesh's surface: they overlap just enough to be
     // opaque together, and dimmed where they are thinner than a pixel (a long
