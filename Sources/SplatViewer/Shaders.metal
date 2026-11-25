@@ -92,8 +92,47 @@ struct Uniforms {
     uint topK;                // with TOP_K: how many surfaces each pixel blends
     float time;               // seconds, as the scene's animation counts them: for ripples
     float minSplatPixels;     // splats smaller than this on screen fade out
-    float pad0, pad1, pad2;
+    uint shape;               // SHAPE_: with SQUARE_SPLATS, the outline every splat is drawn with
+    float pad1, pad2;
 };
+
+#define SHAPE_SQUARE 1u
+#define SHAPE_DIAMOND 2u
+#define SHAPE_HEXAGON 3u
+#define SHAPE_TRIANGLE 4u
+#define SHAPE_STAR 5u
+#define SHAPE_CROSS 6u
+
+// A shape's r^2 at a point (x along the splat's longer axis, y along the
+// other, both scaled so that the ellipse would be the unit circle): the
+// square of its gauge, the factor the shape must be scaled by to pass
+// through the point. 1 is on the outline. Every shape reaches at most
+// sqrt(2) from the centre, which the footprint's cut-off allows for.
+static inline float shapeR2(float2 p, uint shape) {
+    float2 a = abs(p);
+    float g;
+    switch (shape) {
+    case SHAPE_SQUARE: g = max(a.x, a.y); break;
+    case SHAPE_DIAMOND: g = a.x + a.y; break;
+    case SHAPE_HEXAGON: g = max(a.y, dot(a, float2(0.8660254, 0.5))) / 0.8660254; break;   // corners along x
+    case SHAPE_TRIANGLE: {
+        // Pointing along the longer axis, corners at radius 1.
+        float3 n = float3(dot(p, float2(1, 0)), dot(p, float2(-0.5, 0.8660254)), dot(p, float2(-0.5, -0.8660254)));
+        g = max(n.x, max(n.y, n.z)) / 0.5;
+        break;
+    }
+    case SHAPE_STAR: {
+        // Five points: the radius swings between 0.45 and 1 around the centre.
+        float angle = atan2(p.y, p.x);
+        float swing = pow(0.5 + 0.5 * cos(5.0 * angle), 2.0);
+        g = length(p) / mix(0.45, 1.0, swing);
+        break;
+    }
+    case SHAPE_CROSS: g = min(max(a.x, a.y / 0.34), max(a.x / 0.34, a.y)); break;
+    default: g = length(p); break;
+    }
+    return g * g;
+}
 
 // One placement of a model. Must match `GPUInstance` in Scene.swift.
 struct Instance {
@@ -1082,7 +1121,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
             float2 e = float2(b, mid + spread - a);
             e = dot(e, e) > 1e-12 * mid * mid ? normalize(e) : float2(1, 0);
             float along = dot(d, e), across = dot(d, float2(-e.y, e.x));
-            r2 = max((mid + spread) * along * along, max(mid - spread, 0.0) * across * across);
+            r2 = shapeR2(float2(sqrt(mid + spread) * along, sqrt(max(mid - spread, 0.0)) * across), u.shape);
             if (2.0 * r2 > p.cut) continue;
         }
         // Coverage edges: solid where the Gaussian is above about a quarter,

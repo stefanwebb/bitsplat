@@ -38,7 +38,18 @@ struct PixelArtOptions: Equatable {
     var topK = 0
     /// Draw each splat as a rectangle along its own axes instead of an
     /// ellipse; a round splat becomes a square that is square to the screen.
-    var squareSplats = false
+    var squareSplats: Bool {
+        get { splatShape != .circle }
+        set { splatShape = newValue ? .square : .circle }
+    }
+    /// The outline every splat is drawn with, along its own axes and as
+    /// wide as its ellipse: `circle` is the ordinary ellipse.
+    var splatShape = SplatShape.circle
+
+    enum SplatShape: String, CaseIterable {
+        case circle, square, diamond, hexagon, triangle, star, cross
+        var code: UInt32 { UInt32(SplatShape.allCases.firstIndex(of: self)!) }
+    }
     /// Colour ramps: the model's colours are reduced to `rampColors` base
     /// colours, each with `rampSteps` shades from dark to light, and every
     /// splat is drawn in a shade of its base colour's ramp. With lighting
@@ -277,7 +288,7 @@ struct PixelArtOptions: Equatable {
          "T  winner takes all \(ownerTakesAll ? "on" : "off")\(ownerTakesAll && topK > 0 ? " (top-k in charge)" : "")",
          "I  top-k blending \(topK == 0 ? "off" : "nearest \(topK)")",
          "J  depth test \(depthTest ? "on" : "off")\(depthTest && topK > 0 ? " (top-k in charge)" : depthTest && !ownerTakesAll ? " (needs winner takes all)" : "")",
-         "Q  square splats \(squareSplats ? "on" : "off")",
+         "Q  splat shape \(splatShape.rawValue)",
          "M  colour ramps \(ramps ? "\(rampColors) x \(rampSteps) shades" : "off")",
          "U  hue shift \(hueShift > 0 ? String(format: "%.0f°", hueShift) : "off")",
          "S  snap to grid \(snap ? "on" : "off")",
@@ -288,7 +299,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--snap-splats] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--surface-history] [--fill-holes] [--clean-pixels] [--supersample] [--dither-pattern bayer|blue] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--splat-shape circle|square|diamond|hexagon|triangle|star|cross] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--snap-splats] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--surface-history] [--fill-holes] [--clean-pixels] [--supersample] [--dither-pattern bayer|blue] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges || coverageEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) | (snapSplats ? 4096 : 0) }
@@ -314,6 +325,11 @@ struct PixelArtOptions: Equatable {
             guard let k = Int(value() ?? ""), k == 0 || (2...4).contains(k) else { throw LoadError("--top-k expects 2, 3 or 4, or 0 for off") }
             topK = k
         case "--square-splats": squareSplats = true
+        case "--splat-shape":
+            guard let choice = SplatShape(rawValue: value() ?? "") else {
+                throw LoadError("--splat-shape expects one of: \(SplatShape.allCases.map(\.rawValue).joined(separator: ", "))")
+            }
+            splatShape = choice
         case "--ramps": ramps = true
         case "--ramp-colors":
             guard let n = Int(value() ?? ""), (1...32).contains(n) else { throw LoadError("--ramp-colors expects a number from 1 to 32") }

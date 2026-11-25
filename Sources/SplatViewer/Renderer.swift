@@ -34,7 +34,8 @@ struct Uniforms {
     var topK: UInt32 = 0
     var time: Float = 0
     var minSplatPixels: Float = 0
-    var pad: (Float, Float, Float) = (0, 0, 0)
+    var shape: UInt32 = 0
+    var pad: (Float, Float) = (0, 0)
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -915,7 +916,8 @@ final class Renderer {
                         rampSteps: UInt32(options.pixel.rampSteps),
                         topK: UInt32(options.pixel.topK),
                         time: time,
-                        minSplatPixels: options.minSplatPixels)
+                        minSplatPixels: options.minSplatPixels,
+                        shape: options.pixel.splatShape.code)
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
