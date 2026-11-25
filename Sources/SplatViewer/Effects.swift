@@ -26,6 +26,9 @@ struct EffectOptions: Equatable {
     var fogFalloff: Float = 0.5
     var fogBands: Float = 0
     var fogColor: SIMD3<Float>?
+    /// The height in the world at and below which the fog is at its full
+    /// density; the bottom of the scene's bounds if not given.
+    var fogBase: Float?
     /// Sunbeams: sunlight scattered by the haze, marched through the sun's
     /// shadow map so that shadows cast shafts through it.
     var scatter: Float = 0
@@ -93,7 +96,7 @@ struct EffectOptions: Equatable {
     /// Whether the effects need each pixel's depth and normal.
     var needsSurface: Bool { ambientOcclusion > 0 || contactShadows > 0 || fog > 0 || scatter > 0 || hasWater }
 
-    static let usage = SkyOptions.usage + " " + GradeOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE] [--fog DENSITY] [--fog-falloff RADII] [--fog-bands N] [--fog-color R,G,B] [--sunbeams S] [--water HEIGHT] [--water-clarity RADII] [--water-foam RADII] [--glass-below OPACITY] [--bloom S] [--bloom-threshold T] [--bloom-radius PIXELS] [--halation S] [--chromatic S] [--glitch S] [--pixel-sort THRESHOLD] [--letterbox ASPECT] [--fade A[,R,G,B]] [--ascii CELL] [--step-fps N] [--repair-vision protan|deutan|tritan] [--simulate-vision protan|deutan|tritan]"
+    static let usage = SkyOptions.usage + " " + GradeOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE] [--fog DENSITY] [--fog-falloff RADII] [--fog-bands N] [--fog-color R,G,B] [--fog-base HEIGHT] [--sunbeams S] [--water HEIGHT] [--water-clarity RADII] [--water-foam RADII] [--glass-below OPACITY] [--bloom S] [--bloom-threshold T] [--bloom-radius PIXELS] [--halation S] [--chromatic S] [--glitch S] [--pixel-sort THRESHOLD] [--letterbox ASPECT] [--fade A[,R,G,B]] [--ascii CELL] [--step-fps N] [--repair-vision protan|deutan|tritan] [--simulate-vision protan|deutan|tritan]"
 
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         func number(_ range: ClosedRange<Float>, _ what: String) throws -> Float {
@@ -107,6 +110,7 @@ struct EffectOptions: Equatable {
         case "--ao-radius": aoRadius = try number(1...32, "a radius from 1 to 32 art pixels")
         case "--fog": fog = try number(0...50, "a density from 0 to 50 per scene radius")
         case "--fog-falloff": fogFalloff = try number(0.01...100, "a height in scene radii")
+        case "--fog-base": fogBase = try number(-1e6...1e6, "a height in the world")
         case "--fog-bands": fogBands = try number(0...32, "a number of bands from 0 to 32")
         case "--fog-color":
             let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
@@ -205,7 +209,7 @@ struct SkyOptions: Equatable {
     var horizonBands: Float = 0             // rings of land round the horizon, 0 to 4
     var smooth = false                      // drawn at the screen's resolution behind the art grid
 
-    static let usage = "[--sky] [--sky-colors ZR,ZG,ZB,HR,HG,HB] [--sky-bands N] [--sun-disc DEGREES] [--clouds COVER] [--cloud-scale S] [--cloud-shadows S] [--horizon-bands N] [--smooth-sky]"
+    static let usage = "[--sky] [--sky-colors ZR,ZG,ZB,HR,HG,HB] [--sky-bands N] [--sun-disc DEGREES] [--clouds COVER] [--cloud-scale S] [--cloud-shadows S] [--horizon-bands N] [--smooth-sky] [--sky-ground R,G,B]"
 
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         func number(_ range: ClosedRange<Float>) throws -> Float {
@@ -219,6 +223,10 @@ struct SkyOptions: Equatable {
             let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
             guard numbers.count == 6 else { throw LoadError("--sky-colors expects ZR,ZG,ZB,HR,HG,HB") }
             (zenith, horizon, on) = (SIMD3(numbers[0], numbers[1], numbers[2]), SIMD3(numbers[3], numbers[4], numbers[5]), true)
+        case "--sky-ground":
+            let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
+            guard numbers.count == 3 else { throw LoadError("--sky-ground expects R,G,B") }
+            (ground, on) = (SIMD3(numbers[0], numbers[1], numbers[2]), true)
         case "--sky-bands": (bands, on) = (try number(0...64), true)
         case "--sun-disc": (sunDisc, on) = (try number(0...20), true)
         case "--clouds": (clouds, on) = (try number(0...1), true)

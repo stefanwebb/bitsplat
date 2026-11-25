@@ -120,6 +120,7 @@ struct Uniforms {
     float glassDepthScale;    // glass map: depth from the sun to 16-bit units
     float stableOrder;        // depth, in world units, within which a splat keeps last frame's sort depth; 0 for off
     float pad10, pad11, pad12;
+    float4 sunColor;          // the colour of the sun's light: white by day, pale blue for a moon
 };
 
 #define PROBE_SIDE 4u         // must match Renderer.probeSide
@@ -844,14 +845,14 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     if (u.shadowSize > 0) sunLight *= sunVisibility(v + normal * min(u.shadowBias, 1e30) * (1.0 + 2.0 * (1.0 - abs(dot(normal, u.light.xyz)))), u, shadow, thickness);
     // Sunlight that has come through glass arrives in the glass's colour:
     // the glass map says whether any lies between the sun and the splat.
-    float3 sunStain = float3(1);
+    float3 sunStain = u.sunColor.rgb;
     if (u.shadowSize > 0 && u.glassBelow > 0.0) {
         float3 at = (u.viewToLight * float4(v, 1)).xyz;
         int2 texel = int2(floor(at.xy));
         if (all(texel >= 0) && all(texel < int2(u.shadowSize))) {
             uint key = glassMap[uint(texel.y) * u.shadowSize + uint(texel.x)];
             if (key != 0xffffffffu && at.z * u.glassDepthScale > float(key >> 16) + 4.0) {
-                sunStain = float3((key >> 11) & 31u, (key >> 5) & 63u, key & 31u) / float3(31, 63, 31);
+                sunStain *= float3((key >> 11) & 31u, (key >> 5) & 63u, key & 31u) / float3(31, 63, 31);
             }
         }
     }

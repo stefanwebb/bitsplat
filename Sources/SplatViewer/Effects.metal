@@ -417,14 +417,24 @@ kernel void fog(uint2 pixel [[thread_position_in_grid]],
     float3 eye = f.viewToWorld[3].xyz;
     bool surface = d < INFINITY;
     float distance = surface ? d / max(-ray.z, 1e-4) : 4.0 * f.sceneRadius;
-    if (surface && f.fogDensity > 0.0) {
-        // The density falls off exponentially with height above the
-        // scene's foot; integrated along the ray, by the mean height.
-        float meanHeight = eye.y + worldRay.y * distance * 0.5 - f.fogBase;
-        float thickness = f.fogDensity * exp(-max(meanHeight, 0.0) / max(f.fogFalloff, 1e-6)) * distance;
-        float amount = 1.0 - exp(-thickness);
+    // Where the pixel shows the scene's water, the fog lies over the water,
+    // however deep whatever is seen through it; and where it shows nothing,
+    // the fog goes on into the distance, so that mist does not stop where
+    // the model does.
+    float reach = distance;
+    if (f.waterLevel > -1e29 && worldRay.y < -1e-4 && eye.y > f.waterLevel) reach = min(reach, (f.waterLevel - eye.y) / worldRay.y);
+    if (f.fogDensity > 0.0) {
+        // The density falls off exponentially with height above the fog's
+        // base. Along a ray from height h0 climbing at rate s, that
+        // integrates exactly: exp(-h0 / H) (1 - exp(-s L / H)) / (s / H).
+        // At and below the base the fog is at its full density.
+        float fall = max(f.fogFalloff, 1e-6);
+        float start = max(eye.y - f.fogBase, 0.0) / fall, climb = worldRay.y / fall;
+        float through = abs(climb * reach) < 1e-3 ? reach : (1.0 - exp(-climb * reach)) / climb;
+        float thickness = f.fogDensity * min(exp(-start) * through, reach);
+        float amount = 1.0 - exp(-max(thickness, 0.0));
         if (f.fogBands > 0.0) amount = floor(amount * f.fogBands + 0.5) / f.fogBands;
-        c.rgb = mix(c.rgb, f.fogColor.rgb, amount * max(c.a, surface ? 1.0 : 0.0));
+        c.rgb = mix(c.rgb, f.fogColor.rgb, amount);
     }
     // Lamps glow in the fog: the light each scatters towards the camera
     // along the ray, from the inverse square of its distance, integrated in
@@ -595,6 +605,10 @@ kernel void glass(uint2 pixel [[thread_position_in_grid]],
     // levels off: the slope of 1 - exp(-thickness).
     float2 slope = float2(exp(-left) - exp(-right), exp(-up) - exp(-down)) * 0.5;
     int2 bent = clamp(int2(pixel) - int2(round(slope * f.glassRefraction * 4.0)), int2(0), int2(f.size) - 1);
+    // The bent view must still be a view through the glass: bent past its
+    // edge it would show the frame or the wall beside it, as if that were
+    // behind the pane. (On a coarse art grid a pane is only a few pixels.)
+    if (glass.read(min(uint2(bent) * f.glassStep, last)).a <= 0.0) bent = int2(pixel);
     float4 behind = color.read(uint2(bent));
     // Coloured glass absorbs more of what is not its colour the thicker it is.
     float3 seen = behind.rgb * mix(float3(1), here.rgb, 1.0 - exp(-1.5 * here.a));

@@ -65,7 +65,7 @@ struct Show {
         Show("lake", "Water: refraction, absorption with depth, caustics, reflections, foam at the shore",
              "--demo castle --lit --shadows --sky --clouds 0.3 --horizon-bands 3 --water 0.08 --pitch 0.22 --time 1"),
         Show("mist", "Pixel-art fog in flat bands, a banded sky and horizon bands, the sky smooth behind the art grid",
-             "--demo castle --pixel-art --sky --sky-bands 6 --horizon-bands 3 --smooth-sky --fog 0.8 --fog-falloff 2 --fog-bands 4 --pitch 0.1"),
+             "--demo castle --pixel-art --sky --sky-bands 6 --horizon-bands 3 --smooth-sky --fog 0.45 --fog-falloff 2 --fog-bands 4 --pitch 0.1"),
         Show("chapel", "Stained glass: panes tint what is seen through them and stain the sunlight they pass, in a haze of sunbeams, by a brazier's lamp",
              "--demo chapel --lit --shadows --ambient 0.3 --sun-position 172,34 --sky --glass-below 0.6 --sunbeams 0.5 --lamp 0.35,-0.3,0.35,1,0.55,0.2,0.9 --bloom 0.4 --bloom-threshold 0.7 --yaw 0.35 --pitch 0.2 --zoom 0.8"),
 

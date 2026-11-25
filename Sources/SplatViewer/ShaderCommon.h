@@ -179,8 +179,11 @@ static inline float3 skyColor(float3 d, constant Sky &sky) {
     // nearer bands slide past the farther ones as the camera moves.
     for (int band = int(sky.horizonBands) - 1; band >= 0; band--) {
         float k = float(band) / 3.0;                         // 0 nearest ... 1 farthest
-        float radius = sky.scene.w * (2.5 + 6.0 * k * k + 1.5 * k);
         float2 from = sky.eye.xz - sky.scene.xz;
+        // The rings stand round the scene, and always beyond the camera,
+        // however far out it is: seen from outside, a ring's far wall
+        // would hang in the sky upside down.
+        float radius = max(sky.scene.w * (2.5 + 6.0 * k * k + 1.5 * k), length(from) * 1.15 + sky.scene.w * (0.5 + 1.5 * k));
         float2 along = d.xz;
         float a = dot(along, along), b = dot(from, along), c = dot(from, from) - radius * radius;
         float root = b * b - a * c;

@@ -62,6 +62,7 @@ struct Uniforms {
     var glassDepthScale: Float = 0
     var stableOrder: Float = 0
     var pad10: Float = 0, pad11: Float = 0, pad12: Float = 0
+    var sunColor = SIMD4<Float>(1, 1, 1, 1)
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -1001,7 +1002,8 @@ final class Renderer {
                         rimColor: SIMD4(options.material.rimColor, 1),
                         viewToWorld: view.inverse,
                         glassBelow: options.effects.glassBelow,
-                        stableOrder: options.stableOrder * depthRange)
+                        stableOrder: options.stableOrder * depthRange,
+                        sunColor: SIMD4(options.sunColor, 1))
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -1267,7 +1269,7 @@ final class Renderer {
                 // The glass was gathered at the fine resolution; the pass reads every other texel.
                 finish.glassStep = 2
             }
-            finish.glassRefraction = max(2, Float(drawHeight) / 120)
+            finish.glassRefraction = Float(drawHeight) / 180        // in art pixels, so the bend is the same share of the picture at any pixel size
             encoder.setTexture(glass, index: 4)
             runEffect(kernel)
         }
@@ -1311,7 +1313,9 @@ final class Renderer {
             finish.fogColor = SIMD4(effects.fogColor ?? (effects.sky.on ? effects.sky.horizon : SIMD3(options.background.x, options.background.y, options.background.z)), 1)
             finish.fogDensity = effects.fog / radius
             finish.fogFalloff = effects.fogFalloff * radius
-            finish.fogBase = center.y - radius
+            finish.fogBase = effects.fogBase ?? center.y - radius
+            // The fog lies over the scene's water, if it has any.
+            finish.waterLevel = effects.hasWater ? effects.water.map { center.y - radius + $0 * radius } ?? effects.waterLevel ?? 0 : -.infinity
             finish.fogBands = effects.fogBands
             finish.scatter = effects.scatter
             finish.sceneRadius = radius

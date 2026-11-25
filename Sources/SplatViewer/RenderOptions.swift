@@ -31,6 +31,11 @@ struct RenderOptions: Equatable {
     /// With lighting, the share of light that reaches a surface facing away
     /// from the light: 0 leaves shadows black, 1 is no shading at all.
     var ambient: Float = 0.35
+    /// Whether the ambient level was asked for (on the command line, or by
+    /// a scene): then the pixel-art preset leaves it alone.
+    var ambientGiven = false
+    /// The colour of the sun's light.
+    var sunColor = SIMD3<Float>(1, 1, 1)
     /// A lighter backdrop behind the scene, so that a model's dark parts
     /// stand out from it.
     var lightBackdrop = false
@@ -184,7 +189,10 @@ struct RenderOptions: Equatable {
     /// Handles a command-line flag. Returns false if it is not a render option.
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         // The preset is lit, softly; --no-lit or --ambient after it changes that.
-        if flag == "--pixel-art" { (lit, ambient) = (true, RenderOptions.presetAmbient) }
+        if flag == "--pixel-art" {
+            lit = true
+            if !ambientGiven { ambient = RenderOptions.presetAmbient }
+        }
         if try pixel.parse(flag, value: value) { return true }
         if try effects.parse(flag, value: value) { return true }
         switch flag {
@@ -195,7 +203,11 @@ struct RenderOptions: Equatable {
         case "--no-lit": lit = false
         case "--ambient":
             guard let v = Float(value() ?? ""), (0...1).contains(v) else { throw LoadError("--ambient expects a level from 0 to 1") }
-            ambient = v
+            (ambient, ambientGiven) = (v, true)
+        case "--sun-color":
+            let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
+            guard numbers.count == 3 else { throw LoadError("--sun-color expects R,G,B") }
+            sunColor = SIMD3(numbers[0], numbers[1], numbers[2])
         case "--light-backdrop": lightBackdrop = true
         case "--no-sky": showSky = false
         case "--view":
@@ -277,14 +289,14 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--stable-order SHARE] [--ray-space] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--sun-position AZIMUTH,ELEVATION] [--day-length SECONDS] [--shadows] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--stable-order SHARE] [--ray-space] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--sun-color R,G,B] [--sun-position AZIMUTH,ELEVATION] [--day-length SECONDS] [--shadows] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
         if pixel.handleKey(key) {
             if key == "0" {         // the preset's lighting goes on and off with it
                 lit = pixel != PixelArtOptions()
-                ambient = lit ? RenderOptions.presetAmbient : RenderOptions().ambient
+                if !ambientGiven { ambient = lit ? RenderOptions.presetAmbient : RenderOptions().ambient }
             }
             return true
         }
