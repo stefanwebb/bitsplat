@@ -1195,7 +1195,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         }
         if (u.flags & FLAG_IDS) {
             // Which splat of which instance the pixel shows; instance 0 is none.
-            idTarget.write(solid ? uint4(surfaces[blend.front].splat, surfaces[blend.front].instance + 1, 0, 0) : uint4(0), pixel);
+            idTarget.write(solid ? uint4(surfaces[blend.front].splat, surfaces[blend.front].instance + 1, as_type<uint>(depth), 0) : uint4(0), pixel);
         }
         if (u.flags & FLAG_GBUFFER) {
             // Measuring sort error borrows the depth texture for the raw figure.
@@ -1258,7 +1258,10 @@ struct Stylise {
     float4x4 viewToWorld;
     float4x4 viewToSnapped;  // view space to the plane the view-space pattern is laid on
     uint match;          // MATCH_: how closeness to a palette colour is measured
-    uint pad0, pad1, pad2;
+    float previousFocal; // how the last frame was drawn, for surface history
+    float2 previousSize;
+    float2 previousShift;
+    float2 pad;
 };
 
 #define MATCH_PERCEPTUAL 0u
@@ -1337,10 +1340,12 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
                        texture2d<uint, access::read> chosenBefore [[texture(4)]],
                        texture2d<uint, access::write> chosen [[texture(5)]],
                        texture2d<uint, access::read> ids [[texture(6)]],
+                       texture2d<uint, access::read> idsBefore [[texture(7)]],
                        const device PaletteEntry *palette [[buffer(0)]],
                        constant Stylise &s [[buffer(1)]],
                        const device DitherInstance *ditherInstances [[buffer(2)]],
-                       const device ushort *blueNoise [[buffer(3)]]) {
+                       const device ushort *blueNoise [[buffer(3)]],
+                       const device float4x4 *historyInstances [[buffer(4)]]) {
     if (pixel.x >= s.size.x || pixel.y >= s.size.y) return;
     float3 color = saturate(raw.read(pixel).rgb);
     if (s.outlines != 0) {
@@ -1394,7 +1399,32 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
         // is rarely exactly an entry, so whatever the model left behind as
         // it moved away would count as nearly as close, and stay for good.
         bool empty = all(abs(color - s.background.rgb) < 1.0 / 255.0);
-        if ((s.outlines & 4u) && !empty) {
+        uint4 id = ids.read(pixel);
+        if ((s.outlines & 8u) && !empty && id.g > 0) {
+            // Surface history: where this bit of surface was in the last
+            // frame, carried back through its instance's and the camera's
+            // movement. Its colour there counts only if the same instance
+            // was there, at the same depth: otherwise it has just come into view.
+            float depth = as_type<float>(id.b);
+            float2 point = float2(float(pixel.x) + 0.5 - 0.5 * float(s.size.x), 0.5 * float(s.size.y) - float(pixel.y) - 0.5) - s.shift;
+            float3 then = (historyInstances[id.g - 1] * float4(point * depth / s.focal, -depth, 1)).xyz;
+            if (-then.z > 0.0) {
+                float2 was = s.previousFocal * then.xy / -then.z + s.previousShift;
+                int2 from = int2(floor(float2(was.x + 0.5 * s.previousSize.x, 0.5 * s.previousSize.y - was.y)));
+                if (all(from >= 0) && all(from < int2(s.previousSize))) {
+                    uint4 old = idsBefore.read(uint2(from));
+                    uint before = chosenBefore.read(uint2(from)).r;
+                    if (old.g == id.g && abs(as_type<float>(old.b) / -then.z - 1.0) < 0.04 && before < s.paletteCount && before != best) {
+                        float3 d = at - matchPoint(palette[before].lab.xyz, palette[before].day.rgb, s.match, s.chromaWeight);
+                        float distance = dot(d, d);
+                        if (distance <= nearest * HYSTERESIS + 2e-5) {
+                            second = best; next = nearest;
+                            best = before; nearest = distance;
+                        }
+                    }
+                }
+            }
+        } else if ((s.outlines & 4u) && !empty) {
             int2 from = int2(pixel) - s.history;
             if (all(from >= 0) && all(from < int2(s.size))) {
                 uint before = chosenBefore.read(uint2(from)).r;

@@ -248,8 +248,13 @@ final class Renderer {
         let styled: MTLTexture                  // after the pass that works on finished art pixels
         let surface: GBuffer                    // depth and normal on the art grid, for outlines
         let chosen: [MTLTexture]                // each pixel's palette entry, this frame and last, taking turns
-        let ids: MTLTexture                     // which splat of which instance each pixel shows
+        let ids: [MTLTexture]                   // which splat of which instance each pixel shows, and how deep: this frame and last, taking turns
     }
+
+    // Surface history: which of the two id textures the last frame wrote, and
+    // how that frame was drawn, so that each pixel can be found in it again.
+    private var idTurn = 0
+    private var historyFrame: (size: SIMD2<Float>, focal: Float, shift: SIMD2<Float>, modelViews: [simd_float4x4], palette: PixelArtOptions.Palette, colors: Int)?
 
     /// Ranks of a 64 x 64 blue-noise tile, made on the GPU at start-up.
     static let blueNoiseSide = 64               // must match BLUE_SIDE
@@ -491,7 +496,7 @@ final class Renderer {
             throw LoadError("Could not create the G-buffer textures.")
         }
         noGBuffer = none
-        let idDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg32Uint, width: 1, height: 1, mipmapped: false)
+        let idDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Uint, width: 1, height: 1, mipmapped: false)
         idDescriptor.usage = [.shaderWrite, .shaderRead]
         guard let noIDs = device.makeTexture(descriptor: idDescriptor),
               let blueNoise = device.makeBuffer(length: Renderer.blueNoiseSide * Renderer.blueNoiseSide * 2, options: .storageModeShared) else {
@@ -541,8 +546,9 @@ final class Renderer {
         }
         guard let color = texture(.rgba16Float), let styled = texture(Renderer.colorFormat),
               let surface = Renderer.makeGBuffer(device: device, width: width, height: height),
-              let first = texture(.r8Uint), let second = texture(.r8Uint), let ids = texture(.rg32Uint) else { return nil }
-        art = ArtTargets(color: color, styled: styled, surface: surface, chosen: [first, second], ids: ids)
+              let first = texture(.r8Uint), let second = texture(.r8Uint), let ids = texture(.rgba32Uint), let idsBefore = texture(.rgba32Uint) else { return nil }
+        art = ArtTargets(color: color, styled: styled, surface: surface, chosen: [first, second], ids: [ids, idsBefore])
+        historyFrame = nil
         paletteHistory = nil
         return art
     }
@@ -987,8 +993,9 @@ final class Renderer {
         let artSurface = onArtGrid && (pixel.outlines || pixel.creases || ditherFixed) ? art?.surface : nil
         if gBuffer != nil || artSurface != nil { uniforms.flags |= 16 }      // FLAG_GBUFFER
         // Which splat each art pixel shows, for what needs to know which object it belongs to.
-        let wantsIDs = onArtGrid && ditherFixed && pixel.ditherSpace == .object
+        let wantsIDs = onArtGrid && (ditherFixed && pixel.ditherSpace == .object || pixel.surfaceHistory && pixel.palette != .none)
         if wantsIDs { uniforms.flags |= 2048 }                               // FLAG_IDS
+        if wantsIDs { idTurn = 1 - idTurn }
         let recordOcclusion = options.occlusionCulling && count > 0 && occlusionBuffer != nil
         var features: RasterFeatures = []
         if options.sortWindow { features.insert([.window, .trackDepth]) }
@@ -1007,7 +1014,7 @@ final class Renderer {
         encoder.setTexture(target, index: 0)
         encoder.setTexture((gBuffer ?? artSurface ?? noGBuffer).depth, index: 1)
         encoder.setTexture((gBuffer ?? artSurface ?? noGBuffer).normal, index: 2)
-        encoder.setTexture(wantsIDs ? art?.ids : noIDs, index: 3)
+        encoder.setTexture(wantsIDs ? art?.ids[idTurn] : noIDs, index: 3)
         encoder.setBuffer(surfaceBuffer ?? rangeBuffer, offset: 0, index: 5)
         encoder.setBuffer(projectedBuffer ?? rangeBuffer, offset: 0, index: 0)   // placeholders when nothing is loaded
         encoder.setBuffer(count > 0 ? entryBuffers[0] : rangeBuffer, offset: 0, index: 1)
@@ -1047,7 +1054,25 @@ final class Renderer {
                 DitherInstance(viewToObject: (view * instance.transform).inverse,
                                cell: stylise.cell / max(instance.transform.linear.largestStretch, 1e-6))
             }
-            encoder.setTexture(art.ids, index: 6)
+            encoder.setTexture(art.ids[idTurn], index: 6)
+            encoder.setTexture(art.ids[1 - idTurn], index: 7)
+            // Surface history: each pixel's point in the scene is carried back
+            // to where its instance was in the last frame, and from there to
+            // the last frame's art pixel.
+            let modelViews = instances.map { view * $0.transform }
+            var historyInstances = [matrix_identity_float4x4]
+            if pixel.surfaceHistory, let frame = historyFrame, frame.modelViews.count == modelViews.count,
+               (frame.palette, frame.colors) == (pixel.palette, sceneColorsVersion) {
+                stylise.outlines |= 8
+                stylise.previousSize = frame.size
+                stylise.previousFocal = frame.focal
+                stylise.previousShift = frame.shift
+                historyInstances = zip(frame.modelViews, modelViews).map { $0 * $1.inverse }
+            }
+            historyFrame = pixel.surfaceHistory ? (size, uniforms.focal, uniforms.shift, modelViews, pixel.palette, sceneColorsVersion) : nil
+            if let buffer = historyInstances.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {
+                encoder.setBuffer(buffer, offset: 0, index: 4)
+            }
             if let buffer = ditherInstances.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 16), options: .storageModeShared) }) {
                 encoder.setBuffer(buffer, offset: 0, index: 2)
             }
@@ -1055,11 +1080,13 @@ final class Renderer {
             // Last frame's palette choices can be used if there was a last
             // frame on this grid with this palette.
             var turn = 0
-            if let history = paletteHistory, pixel.hysteresis,
+            if let history = paletteHistory, pixel.hysteresis || pixel.surfaceHistory,
                (history.palette, history.size, history.colors) == (pixel.palette, pixel.paletteSize, sceneColorsVersion) {
-                stylise.outlines |= 4
+                if pixel.hysteresis { stylise.outlines |= 4 }
                 stylise.history = anchor &- history.anchor
                 turn = 1 - history.turn
+            } else {
+                stylise.outlines &= ~8
             }
             encoder.setTexture(art.chosen[1 - turn], index: 4)
             encoder.setTexture(art.chosen[turn], index: 5)

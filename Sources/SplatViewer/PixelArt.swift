@@ -70,6 +70,14 @@ struct PixelArtOptions: Equatable {
     /// as close as the nearest, so pixels on the boundary between two
     /// colours do not flicker as the picture moves.
     var hysteresis = false
+    /// Surface history: each pixel looks for its own bit of surface in the
+    /// last frame, by carrying its point in the scene back through the
+    /// camera's and its object's movement, and keeps the palette colour it
+    /// had there, while that is still nearly as close as the nearest. Only
+    /// if the same object is there at the same depth: what the camera's
+    /// movement uncovers starts afresh. It follows turns and moving objects,
+    /// where `hysteresis` follows only pans.
+    var surfaceHistory = false
     /// Ordered dithering, 0 to 1: a colour between two palette entries
     /// becomes a 4 x 4 pattern of both. At 1 every in-between colour is
     /// mixed in proportion; lower values mix only those near the midpoint,
@@ -259,7 +267,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--dither-pattern bayer|blue] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--surface-history] [--dither-pattern bayer|blue] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
@@ -314,6 +322,7 @@ struct PixelArtOptions: Equatable {
             }
             mood = choice
         case "--hysteresis": hysteresis = true
+        case "--surface-history": surfaceHistory = true
         case "--dither-pattern":
             guard let choice = DitherPattern(rawValue: value() ?? "") else { throw LoadError("--dither-pattern expects bayer or blue") }
             ditherPattern = choice
@@ -389,7 +398,10 @@ struct StyliseUniforms {
     var viewToWorld = matrix_identity_float4x4
     var viewToSnapped = matrix_identity_float4x4
     var match: UInt32 = 0
-    var pad: (UInt32, UInt32, UInt32) = (0, 0, 0)
+    var previousFocal: Float = 0            // how the last frame was drawn, for surface history
+    var previousSize: SIMD2<Float> = .zero
+    var previousShift: SIMD2<Float> = .zero
+    var pad: (Float, Float) = (0, 0)
 }
 
 /// Colour in OKLab, where distances match how different colours look.
