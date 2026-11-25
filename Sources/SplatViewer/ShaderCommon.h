@@ -146,13 +146,15 @@ struct Sky {
     float4 sunColor;
     float4 cloudColor;
     float4 eye;            // the camera in world space; w: the height of the cloud plane
+    float4 scene;          // the scene's centre in world space, and its radius
     float cloudScale;      // features per world unit on the cloud plane
     float cloudCoverage;   // 0 to 1
     float cloudShadow;     // how much clouds darken the sunlight on the scene below
     float bands;           // flat bands in the gradient, 0 for a smooth one
     float time;
     float on;              // non-zero when the sky is drawn
-    float pad0, pad1;
+    float horizonBands;    // painted bands of land round the horizon, 0 to 4
+    float pad1;
 };
 
 // How much cloud there is at a point of the cloud plane, 0 to 1.
@@ -171,6 +173,31 @@ static inline float3 skyColor(float3 d, constant Sky &sky) {
     float facing = dot(d, sky.sun.xyz);
     color += sky.sunColor.rgb * 0.35 * pow(saturate(facing), 48.0);
     if (sky.sun.w > 0.0) color = mix(color, sky.sunColor.rgb, smoothstep(sky.sun.w - 0.00015, sky.sun.w + 0.00015, facing));
+    // Horizon bands: rings of land round the scene, each a silhouette on a
+    // cylinder (mountains far off, then hills, then a line of trees), drawn
+    // farthest first. Each ray meets each cylinder at its own place, so the
+    // nearer bands slide past the farther ones as the camera moves.
+    for (int band = int(sky.horizonBands) - 1; band >= 0; band--) {
+        float k = float(band) / 3.0;                         // 0 nearest ... 1 farthest
+        float radius = sky.scene.w * (2.5 + 6.0 * k * k + 1.5 * k);
+        float2 from = sky.eye.xz - sky.scene.xz;
+        float2 along = d.xz;
+        float a = dot(along, along), b = dot(from, along), c = dot(from, from) - radius * radius;
+        float root = b * b - a * c;
+        if (a < 1e-8 || root < 0.0) continue;
+        float t = (-b + sqrt(root)) / a;                     // the far crossing: the camera is inside
+        if (t <= 0.0) continue;
+        float3 hit = sky.eye.xyz + d * t;
+        float2 round = normalize(hit.xz - sky.scene.xz);
+        float frequency = 2.0 + 10.0 * (1.0 - k);
+        float rough = band == 0 ? fbm(round * frequency * 3.0 + 3.1, 3) : fbm(round * frequency + float(band) * 7.3, 4);
+        float top = sky.scene.y - sky.scene.w + sky.scene.w * (0.3 + (0.4 + 2.2 * k) * rough);
+        if (hit.y < top) {
+            float haze = 0.15 + 0.6 * k;
+            float3 land = sky.ground.rgb * (0.55 + 0.25 * k) * float3(0.85, 1.0, 0.8);
+            color = mix(land, sky.horizon.rgb, haze);
+        }
+    }
     if (sky.cloudCoverage > 0.0 && h > 0.01) {
         float3 onPlane = sky.eye.xyz + d * (sky.eye.w - sky.eye.y) / h;
         float cover = cloudCover(onPlane.xz, sky) * saturate(h * 10.0);

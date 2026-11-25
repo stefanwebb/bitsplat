@@ -102,8 +102,9 @@ struct SkyOptions: Equatable {
     var clouds: Float = 0                   // cover, 0 to 1
     var cloudScale: Float = 1               // larger for smaller clouds
     var cloudShadows: Float = 0.6           // how much they darken the sunlight below
+    var horizonBands: Float = 0             // rings of land round the horizon, 0 to 4
 
-    static let usage = "[--sky] [--sky-colors ZR,ZG,ZB,HR,HG,HB] [--sky-bands N] [--sun-disc DEGREES] [--clouds COVER] [--cloud-scale S] [--cloud-shadows S]"
+    static let usage = "[--sky] [--sky-colors ZR,ZG,ZB,HR,HG,HB] [--sky-bands N] [--sun-disc DEGREES] [--clouds COVER] [--cloud-scale S] [--cloud-shadows S] [--horizon-bands N]"
 
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         func number(_ range: ClosedRange<Float>) throws -> Float {
@@ -120,6 +121,7 @@ struct SkyOptions: Equatable {
         case "--sun-disc": (sunDisc, on) = (try number(0...20), true)
         case "--clouds": (clouds, on) = (try number(0...1), true)
         case "--cloud-scale": cloudScale = try number(0.05...50)
+        case "--horizon-bands": (horizonBands, on) = (Float(Int(try number(0...4))), true)
         case "--cloud-shadows": cloudShadows = try number(0...1)
         default: return false
         }
@@ -131,9 +133,9 @@ struct SkyOptions: Equatable {
         SkyUniforms(zenith: SIMD4(zenith, 1), horizon: SIMD4(horizon, 1), ground: SIMD4(ground, 1),
                     sun: SIMD4(sun, sunDisc > 0 ? cos(sunDisc * .pi / 180) : 0),
                     sunColor: SIMD4(1, 0.96, 0.82, 1), cloudColor: SIMD4(0.97, 0.97, 1, 1),
-                    eye: SIMD4(eye, center.y + 3 * radius),
+                    eye: SIMD4(eye, center.y + 3 * radius), scene: SIMD4(center, radius),
                     cloudScale: cloudScale * 1.5 / radius, cloudCoverage: clouds, cloudShadow: cloudShadows,
-                    bands: bands, time: time, on: on ? 1 : 0)
+                    bands: bands, time: time, on: on ? 1 : 0, horizonBands: horizonBands)
     }
 }
 
@@ -146,11 +148,13 @@ struct SkyUniforms {
     var sunColor = SIMD4<Float>.zero
     var cloudColor = SIMD4<Float>.zero
     var eye = SIMD4<Float>.zero
+    var scene = SIMD4<Float>.zero
     var cloudScale: Float = 1
     var cloudCoverage: Float = 0
     var cloudShadow: Float = 0
     var bands: Float = 0
     var time: Float = 0
     var on: Float = 0
-    var pad0: Float = 0, pad1: Float = 0
+    var horizonBands: Float = 0
+    var pad1: Float = 0
 }
