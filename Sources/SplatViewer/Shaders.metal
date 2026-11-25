@@ -1901,6 +1901,11 @@ struct Stylise {
 
 #define DITHER_BAYER 0u
 #define DITHER_BLUE 1u
+#define DITHER_CHECKER 2u
+#define DITHER_DIAGONAL 3u
+#define DITHER_HALFTONE 4u
+#define DITHER_ENGRAVING 5u
+#define DITHER_STIPPLE 6u
 
 #define SPACE_SCREEN 0u
 #define SPACE_WORLD 1u
@@ -1914,13 +1919,38 @@ struct DitherInstance {
     float pad0, pad1, pad2;
 };
 
-// The threshold a pattern gives at a cell, 0 to 1.
-static inline float patternThreshold(int2 c, uint pattern, const device ushort *blue) {
-    if (pattern == DITHER_BLUE) {
+// The threshold a pattern gives at a cell, 0 to 1. `along` is the direction
+// engraving lines run in at the pixel.
+static inline float patternThreshold(int2 c, uint pattern, const device ushort *blue, float2 along) {
+    switch (pattern) {
+    case DITHER_BLUE: {
         uint2 at = uint2(c & int(BLUE_SIDE - 1));
         return (float(blue[at.y * BLUE_SIDE + at.x]) + 0.5) / float(BLUE_SIDE * BLUE_SIDE);
     }
-    return bayer(uint2(c & 3));
+    // Stipple: blue noise in clusters of two by two, so the dots read as
+    // dots of ink rather than a fine grain.
+    case DITHER_STIPPLE: {
+        uint2 at = uint2((c >> 1) & int(BLUE_SIDE - 1));
+        return (float(blue[at.y * BLUE_SIDE + at.x]) + 0.5) / float(BLUE_SIDE * BLUE_SIDE);
+    }
+    case DITHER_CHECKER: return ((c.x + c.y) & 1) ? 0.75 : 0.25;
+    // Lines on the diagonal that thicken as the tone moves towards the second colour.
+    case DITHER_DIAGONAL: return (float((c.x + c.y) & 3) + 0.5) / 4.0;
+    // A halftone screen at 45 degrees: dots that grow from the centre of
+    // each cell, as in print.
+    case DITHER_HALFTONE: {
+        float2 p = float2(c) + 0.5;
+        float2 q = float2(p.x + p.y, p.x - p.y) / (4.0 * 1.41421356);
+        return saturate(length(fract(q) - 0.5) / 0.70710678);
+    }
+    // Engraving: parallel lines whose width follows the tone, turned to run
+    // across the form (along the surface's tilt), as an engraver cuts.
+    case DITHER_ENGRAVING: {
+        float2 p = float2(c) + 0.5;
+        return abs(fract(dot(p, along) / 3.0) - 0.5) * 2.0;
+    }
+    default: return bayer(uint2(c & 3));
+    }
 }
 
 // A cell of a 3D lattice, folded onto the 2D pattern so that the six
@@ -2112,7 +2142,9 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
                 float across = depth / (s.focal * facing) / s.cell;
                 strength = saturate(2.0 - across);
             }
-            if (share > 0.5 + (patternThreshold(cell, s.ditherPattern, blueNoise) - 0.5) * strength) best = second;
+            float3 surfaceNormal = normals.read(pixel).xyz;
+            float2 lines = length(surfaceNormal.xy) > 0.05 ? normalize(float2(-surfaceNormal.y, -surfaceNormal.x)) : float2(0.70710678);
+            if (share > 0.5 + (patternThreshold(cell, s.ditherPattern, blueNoise, lines) - 0.5) * strength) best = second;
         }
         // Palette cycling: the entries of a range show each other's colours
         // in turn, so that water flows and fire flickers with no pixel
