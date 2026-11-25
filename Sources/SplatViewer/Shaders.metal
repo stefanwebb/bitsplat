@@ -107,7 +107,31 @@ struct Uniforms {
     float rim;                // facing colour: how much of rimColor shows at grazing angles
     float pad6, pad7;
     float4 rimColor;
+    float4x4 viewToLight;     // view space to the sun's shadow map: x, y in texels, z depth from the sun
+    uint shadowSize;          // the shadow map's side in texels, 0 for no shadows
+    float shadowBias;         // depth a surface may lie behind the map and still be lit
+    float subsurface;         // light passing through thin parts from behind, 0 to 1
+    float subsurfaceDepth;    // how deep it gets before fading to a third
 };
+
+// How much of the sun reaches a view-space point, 0 to 1, from the shadow
+// map, over a 3 x 3 neighbourhood of texels to soften the edge; and how far
+// the sunlight has travelled through whatever lies in front of it.
+static inline float sunVisibility(float3 v, constant Uniforms &u, const device uint *shadow, thread float &thickness) {
+    float3 at = (u.viewToLight * float4(v, 1)).xyz;
+    int2 texel = int2(floor(at.xy));
+    float lit = 0.0, nearest = INFINITY;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            int2 t = clamp(texel + int2(x, y), int2(0), int2(u.shadowSize) - 1);
+            float occluder = as_type<float>(shadow[uint(t.y) * u.shadowSize + uint(t.x)]);
+            nearest = min(nearest, occluder);
+            lit += at.z <= occluder + u.shadowBias ? 1.0 : 0.0;
+        }
+    }
+    thickness = max(at.z - nearest, 0.0);
+    return lit / 9.0;
+}
 
 // GGX microfacet highlights (Trowbridge-Reitz distribution, Smith-Schlick
 // shadowing, Schlick Fresnel), for light of radiance `light` arriving from
@@ -608,7 +632,8 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
                                 const device uint *occlusion, const device float4 *ramps,
                                 thread Projected &out, thread ushort4 &box, thread Surface &surface,
                                 thread float &viewDepth, thread RayGaussian &ray,
-                                const device Harmonics *harmonics, uint splatIndex, const device Lamp *lamps) {
+                                const device Harmonics *harmonics, uint splatIndex, const device Lamp *lamps,
+                                const device uint *shadow) {
     float3 position = float3(s.position);
     float3x3 R = unpackRotation(s.rotation);
     float motionFade = 1.0, motionGlow = 1.0;
@@ -761,6 +786,11 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // The lamps' light at the splat. With ramps it steps the shade up the
     // ramp instead, never tinting it, as lamps light a palette picture.
     float3 lamped = float3(0);
+    // The sun, as much of it as reaches the splat past what stands between.
+    float sunLight = u.sun, thickness = 0.0;
+    // (Looked up a little way out along the normal, so that a surface does
+    // not shadow itself where it slopes away from the sun.)
+    if (u.shadowSize > 0) sunLight *= sunVisibility(v + normal * min(u.shadowBias, 1e30) * (1.0 + 2.0 * (1.0 - abs(dot(normal, u.light.xyz)))), u, shadow, thickness);
     // Highlights: the sun's and each lamp's, by the microfacet model, and
     // what the surface mirrors of the backdrop by Fresnel's law.
     float3 shine = float3(0);
@@ -770,8 +800,8 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     tangent = normalize(tangent - normal * dot(tangent, normal) + 1e-6);
     float3 f0 = mix(float3(0.04), authored.rgb, u.metallic);
     if (u.specular > 0.0) {
-        shine += microfacet(normal, toEyeView, u.light.xyz, tangent, f0, u.roughness, u.anisotropy, float3(u.sun * 2.5));
-        if (u.clearcoat > 0.0) shine += u.clearcoat * microfacet(normal, toEyeView, u.light.xyz, tangent, float3(0.04), 0.08, 0.0, float3(u.sun * 2.5));
+        shine += microfacet(normal, toEyeView, u.light.xyz, tangent, f0, u.roughness, u.anisotropy, float3(sunLight * 2.5));
+        if (u.clearcoat > 0.0) shine += u.clearcoat * microfacet(normal, toEyeView, u.light.xyz, tangent, float3(0.04), 0.08, 0.0, float3(sunLight * 2.5));
         float3 mirrored = u.background.rgb * (f0 + (1.0 - f0) * pow(1.0 - saturate(dot(normal, toEyeView)), 5.0));
         shine += mirrored * (1.0 - u.roughness) * (1.0 - u.roughness);
     }
@@ -794,7 +824,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
         if (u.flags & FLAG_LIT) {
             // Squared, so that the bands are spread evenly over a rounded
             // form instead of crowding its shadow side.
-            float facing = (0.5 + 0.5 * dot(normal, u.light.xyz)) * u.sun;
+            float facing = (0.5 + 0.5 * dot(normal, u.light.xyz)) * sunLight;
             shade = min(uint(facing * facing * float(u.rampSteps) + 0.0), u.rampSteps - 1);
         } else {
             float nearest = INFINITY;
@@ -814,7 +844,12 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
         if (u.flags & FLAG_LIT) {
             // A splat that glows shows that share of its colour whatever the light does.
             float glow = float(extras >> 4) / 15.0;
-            rgb *= mix(u.light.w + (1.0 - u.light.w) * 1.4 * u.sun * max(dot(normal, u.light.xyz), 0.0), 1.0, glow);
+            // Subsurface scattering: sunlight that has come through a thin
+            // part from behind (the map says how much lies in front of the
+            // splat) lights it, wrapped around its shadow side, as it lights
+            // leaves, ears and wax.
+            float through = u.subsurface * u.sun * exp(-thickness / max(u.subsurfaceDepth, 1e-6) * 1.1) * saturate(0.5 - 0.5 * dot(normal, u.light.xyz));
+            rgb *= mix(u.light.w + (1.0 - u.light.w) * (1.4 * sunLight * max(dot(normal, u.light.xyz), 0.0) + through), 1.0, glow);
         }
         rgb = min(rgb * (1.0 - u.metallic * (u.specular > 0.0 ? 1.0 : 0.0)) + authored.rgb * lamped + shine, 1.0);
         if ((u.flags & FLAG_SHEEN) && (extras & 15u)) {
@@ -903,6 +938,57 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     return true;
 }
 
+// MARK: The sun's shadow map
+//
+// A depth map seen from the sun, orthographic and covering the scene's
+// bounding sphere, made by stamping every splat into it: each texel keeps the
+// depth of the nearest splat that covers it (an atomic minimum on the float's
+// bits, whose order matches for positive floats). Only splats that are
+// mostly opaque cast shadows.
+
+kernel void shadowClear(uint id [[thread_position_in_grid]],
+                        device uint *shadow [[buffer(0)]],
+                        constant uint &count [[buffer(1)]]) {
+    if (id < count) shadow[id] = as_type<uint>(INFINITY);
+}
+
+kernel void shadowSplats(uint id [[thread_position_in_grid]],
+                         const device Splat *splats [[buffer(0)]],
+                         device atomic_uint *shadow [[buffer(1)]],
+                         constant Uniforms &u [[buffer(2)]],
+                         const device Instance *instances [[buffer(3)]],
+                         constant uint &instanceCount [[buffer(4)]],
+                         constant uint &total [[buffer(5)]]) {
+    if (id >= total) return;
+    uint low = 0, high = instanceCount;
+    while (high - low > 1) {
+        uint middle = (low + high) / 2;
+        if (instances[middle].first <= id) low = middle; else high = middle;
+    }
+    const device Instance &instance = instances[low];
+    uint splatIndex = instance.splat + (id - instance.first);
+    Splat s = splats[splatIndex];
+    if (unpack_unorm4x8_to_float(s.color).a < 0.4) return;
+    float3 position = float3(s.position);
+    float3x3 R = unpackRotation(s.rotation);
+    float fade = 1.0, glow = 1.0;
+    if (u.motion != 0) applyMotion(position, R, fade, glow, splatIndex, instance, u);
+    // Here modelView takes the model to the shadow map's space directly.
+    float3 at = (instance.modelView * float4(position, 1)).xyz;
+    float3 extent = float3(half4(s.scale).xyz);
+    float scale = length(instance.modelView[0].xyz);
+    int reach = clamp(int(ceil(1.5 * max(extent.x, max(extent.y, extent.z)) * scale)), 1, 2);
+    int2 texel = int2(floor(at.xy));
+    uint depth = as_type<uint>(max(at.z, 0.0));
+    for (int y = -reach; y <= reach; y++) {
+        for (int x = -reach; x <= reach; x++) {
+            int2 t = texel + int2(x, y);
+            if (any(t < 0) || any(t >= int2(u.shadowSize))) continue;
+            atomic_fetch_min_explicit(&shadow[uint(t.y) * u.shadowSize + uint(t.x)], depth, memory_order_relaxed);
+        }
+    }
+}
+
 // MARK: Tile size
 //
 // The screen is divided into square tiles, at most TILE_SIDE across and down.
@@ -964,7 +1050,8 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
                        const device float4 *ramps [[buffer(10)]],
                        device RayGaussian *rays [[buffer(11)]],
                        const device Harmonics *harmonics [[buffer(12)]],
-                       const device Lamp *lamps [[buffer(13)]]) {
+                       const device Lamp *lamps [[buffer(13)]],
+                       const device uint *shadow [[buffer(14)]]) {
     threadgroup atomic_uint sums[TILE_LEVELS];
     if (local < TILE_LEVELS) atomic_store_explicit(&sums[local], 0, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -985,7 +1072,7 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
         const device Instance &instance = instances[low];
         uint splatIndex = instance.splat + (id - instance.first);
         Splat s = splats[splatIndex];
-        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray, harmonics, splatIndex, lamps)) {
+        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray, harmonics, splatIndex, lamps, shadow)) {
             surface.splat = instance.splat + (id - instance.first);
             surface.instance = instance.index;
             // The tile follows the splat's colour, so a material keeps one texture.

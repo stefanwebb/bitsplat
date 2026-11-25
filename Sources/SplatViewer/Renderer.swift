@@ -49,6 +49,11 @@ struct Uniforms {
     var rim: Float = 0
     var pad6: Float = 0, pad7: Float = 0
     var rimColor = SIMD4<Float>(1, 1, 1, 1)
+    var viewToLight = matrix_identity_float4x4
+    var shadowSize: UInt32 = 0
+    var shadowBias: Float = 0
+    var subsurface: Float = 0
+    var subsurfaceDepth: Float = 0
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -1340,6 +1345,9 @@ final class Renderer {
                 threadsPerThreadgroup: MTLSize(width: CountState.chunkWidth, height: 1, depth: 1))
         }
 
+        // 0. The sun's shadow map, from every instance whether in view or not.
+        if options.shadows || options.subsurface > 0 { encodeShadowMap(encoder, uniforms: &uniforms, view: view) }
+
         // 1. Project and cull into a compact list of footprints, totalling
         //    the tile entries they would need at each tile size.
         sorter.encodeReset(encoder, state: visibleState)
@@ -1359,6 +1367,7 @@ final class Renderer {
         encoder.setBuffer(rampBuffer ?? rangeBuffer, offset: 0, index: 10)
         encoder.setBuffer(rayBuffer ?? rangeBuffer, offset: 0, index: 11)
         encoder.setBuffer(harmonicsBuffer ?? rangeBuffer, offset: 0, index: 12)
+        encoder.setBuffer(uniforms.shadowSize > 0 ? shadowBuffer : rangeBuffer, offset: 0, index: 14)
         let framing = sceneBounds()
         let lamps = options.lamps.map { $0.gpu(view: view, center: framing.center, radius: framing.radius) }
         if !lamps.isEmpty, let buffer = lamps.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {
@@ -1443,6 +1452,66 @@ final class Renderer {
             runChunks(splitWriteKernel, of: state, perChild: true)
         }
         return true
+    }
+
+    // The sun's shadow map: one depth per texel, as the bits of a float.
+    private static let shadowSize = 1024
+    private var shadowBuffer: MTLBuffer?
+    private lazy var shadowClearKernel = try? makeKernel("shadowClear")
+    private lazy var shadowSplatsKernel = try? makeKernel("shadowSplats")
+
+    private func makeKernel(_ name: String) throws -> MTLComputePipelineState {
+        guard let function = library.makeFunction(name: name) else { throw LoadError("Shader function \(name) is missing.") }
+        return try device.makeComputePipelineState(function: function)
+    }
+
+    /// Encodes the passes that fill the shadow map, and sets the uniforms
+    /// that let the cull pass look splats up in it.
+    private func encodeShadowMap(_ encoder: MTLComputeCommandEncoder, uniforms: inout Uniforms, view: simd_float4x4) {
+        guard let clear = shadowClearKernel, let stamp = shadowSplatsKernel, let splatBuffer, !instances.isEmpty else { return }
+        let side = Renderer.shadowSize
+        if shadowBuffer == nil { shadowBuffer = device.makeBuffer(length: side * side * 4, options: .storageModePrivate) }
+        guard let shadowBuffer else { return }
+        // Looking along the sunlight at the scene's bounding sphere: x and y
+        // in texels across the map, z the distance from the sphere's sunward side.
+        let (center, radius) = sceneBounds(tight: true)
+        let towards = Renderer.lightDirection
+        let side3 = simd_normalize(simd_cross(abs(towards.y) > 0.95 ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 1, 0), towards))
+        let up = simd_cross(towards, side3)
+        let texels = Float(side) / (2 * radius)
+        let rotation = simd_float4x4(rows: [SIMD4(side3 * texels, -simd_dot(side3, center) * texels + Float(side) / 2),
+                                            SIMD4(up * texels, -simd_dot(up, center) * texels + Float(side) / 2),
+                                            SIMD4(-towards, simd_dot(towards, center) + radius),
+                                            SIMD4(0, 0, 0, 1)])
+        var placed: [GPUInstance] = []
+        var first = 0
+        for (index, instance) in instances.enumerated() {
+            let model = models[instance.model], level = model.levels[0]
+            placed.append(GPUInstance(modelView: rotation * instance.transform, normal0: .zero, normal1: .zero, normal2: .zero, eye: .zero,
+                                      first: UInt32(first), splat: UInt32(level.first), count: UInt32(level.count),
+                                      index: UInt32(index), bounds: SIMD4(model.center, model.radius)))
+            first += level.count
+        }
+        guard let instanceBuffer = placed.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
+        uniforms.viewToLight = rotation * view.inverse
+        uniforms.shadowSize = UInt32(side)
+        uniforms.shadowBias = 3 / texels
+        var count = UInt32(side * side), instanceCount = UInt32(placed.count), total = UInt32(first)
+        encoder.setComputePipelineState(clear)
+        encoder.setBuffer(shadowBuffer, offset: 0, index: 0)
+        encoder.setBytes(&count, length: 4, index: 1)
+        encoder.dispatchThreads(MTLSize(width: side * side, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        encoder.setComputePipelineState(stamp)
+        encoder.setBuffer(splatBuffer, offset: 0, index: 0)
+        encoder.setBuffer(shadowBuffer, offset: 0, index: 1)
+        encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 2)
+        encoder.setBuffer(instanceBuffer, offset: 0, index: 3)
+        encoder.setBytes(&instanceCount, length: 4, index: 4)
+        encoder.setBytes(&total, length: 4, index: 5)
+        encoder.dispatchThreads(MTLSize(width: first, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        if !options.shadows { uniforms.shadowBias = .infinity }     // the map is only wanted for how thick things are
+        uniforms.subsurface = options.subsurface
+        uniforms.subsurfaceDepth = options.subsurfaceDepth * radius
     }
 
     /// Renders one frame offscreen and returns the texture and the GPU time taken.

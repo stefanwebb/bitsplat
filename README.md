@@ -68,9 +68,9 @@ Features can be switched on and off. On the command line they work with `--snaps
 
 Each splat stands for a small piece of surface: its normal is its thinnest axis, and a plane through its centre gives its exact depth at every pixel it covers. The surface a pixel shows is the splat that carries it past half opacity. `Renderer.draw` can fill a `GBuffer` (view-space depth and normal textures) alongside the image, for an engine to light, shadow or composite with; `--verify-gbuffer` checks that output.
 
-## Lamps
+## Lighting
 
-Lamps besides the sun light each splat in the cull pass. Positions and sizes are in units of the scene's radius from its centre, so the same lamp suits any model; any number can be given.
+Lamps besides the sun, shadows and materials light each splat in the cull pass. Positions and sizes are in units of the scene's radius from its centre, so the same lamp suits any model; any number can be given.
 
 | Option | Effect |
 | --- | --- |
@@ -78,6 +78,8 @@ Lamps besides the sun light each splat in the cull pass. Positions and sizes are
 | `--spot X,Y,Z,TX,TY,TZ,ANGLE[,COOKIE]` | A spot lamp aimed at a point, with a half-angle in degrees and a soft edge. A cookie (`bars`, `leaves`, `dots` or `window`) is a pattern it throws, as if shone through a cut-out. |
 | `--area X,Y,Z,W,H[,R,G,B]` | A rectangular area lamp W by H, facing the scene's centre: it lights each point from the nearest point of its rectangle, which softens its fall-off as a real panel's, and only from its front. |
 | `--sun S` | The sun's strength with lighting on: 1 by day, 0 for a night lit only by the ambient level and the lamps. |
+| `--shadows` | Shadows from the sun. Every splat that is mostly opaque is stamped into a 1024 x 1024 depth map seen from the sun (orthographic, covering the scene, each texel keeping the nearest depth by an atomic minimum), and each splat looks itself up in it over 3 x 3 texels for a soft edge, a little way out along its normal so that slopes do not shadow themselves. Casters out of view still cast. |
+| `--subsurface S[,DEPTH]` | Subsurface scattering: sunlight that has come through a thin part from behind lights it, wrapped round its shadow side, as it lights leaves, ears and wax. How much lies in front comes from the same depth map; the light fades to a third through DEPTH of the scene's radius (default 0.1). |
 | `--specular S`, `--roughness R`, `--metallic M`, `--clearcoat C`, `--anisotropy A` | Physically based highlights from the sun and every lamp, by GGX microfacets (Trowbridge-Reitz distribution, Smith-Schlick shadowing, Schlick Fresnel), with what the surface mirrors of the backdrop added by Fresnel's law. Metals take their highlights' colour from the surface and lose their diffuse light; a clear coat adds a second, sharp lobe; anisotropy stretches highlights across or along each splat's longer axis, as on brushed metal or hair. Defaults: off, 0.5, 0, 0, 0. |
 | `--rim S[,R,G,B]` | Facing colour: towards the rim, where a surface turns away from the camera, it takes on another colour (white unless given), by up to S, as velvet or a backlit edge does. |
 
