@@ -134,14 +134,17 @@ enum SceneContent {
         case .cloud(let cloud, _):
             try renderer.setScene(models: [cloud], instances: instances)
             renderer.options.sky = nil
+            renderer.options.horizon = nil
         case .demo(let demo):
             try renderer.setScene(models: [], bound: [demo.model], instances: instances)
             renderer.options.sky = demo.sky
+            renderer.options.horizon = demo.horizon
         }
     }
 
     /// Poses an animated model for a moment in time; nil is its rest pose.
     func pose(in renderer: Renderer, time: Float?) {
         if case .demo(let demo) = self { renderer.setPose(demo.pose(time), ofBound: 0) }
+        renderer.time = time ?? 0
     }
 }

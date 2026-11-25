@@ -340,6 +340,7 @@ struct StyliseUniforms {
     var anchor: SIMD2<Int32> = .zero    // the art pixel a fixed point of the scene is pinned to
     var history: SIMD2<Int32> = .zero   // how far that pixel has moved since last frame
     var background: SIMD4<Float> = .zero    // what shows where nothing is drawn
+    var horizon: Float = .infinity          // nothing farther off than this is outlined
 }
 
 /// Colour in OKLab, where distances match how different colours look.

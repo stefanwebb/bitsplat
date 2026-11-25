@@ -37,6 +37,10 @@ struct RenderOptions: Equatable {
     /// The colour of the scene's own sky, if it has one (the viewer sets
     /// this from the demo), and whether to show it in place of the backdrop.
     var sky: SIMD3<Float>?
+    /// How far off the scene's horizon begins, if it has one (the viewer
+    /// sets this): pixel-art outlines are not drawn on anything farther,
+    /// so a sea meets the sky without a line between them.
+    var horizon: Float?
     var showSky = true
     var background: SIMD4<Float> {
         if let sky, showSky { return SIMD4(sky, 1) }

@@ -39,7 +39,7 @@ extension LowPoly {
                     SIMD4(share, share, share, 1 - 3 * share))
         }
         let sky = SIMD3<Float>(0.47, 0.70, 0.92)
-        let deep = SIMD3<Float>(0.09, 0.33, 0.55), shallow = SIMD3<Float>(0.20, 0.50, 0.66), below = SIMD3<Float>(0, -100, 0)
+        let deep = SIMD3<Float>(0.05, 0.34, 0.66), shallow = SIMD3<Float>(0.20, 0.50, 0.66), below = SIMD3<Float>(0, -100, 0)
         // One colour, so that the light on the waves is all there is to see;
         // far water pales towards the sky, so the sea has no hard edge. The
         // colour goes by where a corner is, not by which face it belongs
@@ -128,6 +128,78 @@ extension LowPoly {
             let bank: Float = words[2] == "thranite" ? 0 : words[2] == "zygite" ? 0.45 : 0.9
             let tip = SIMD3(tips[index].x, lift, tips[index].z)
             oars.append((index, words[1] == "port" ? 1 : -1, bank + 0.07 * place, tips[index], foam(at: tip, radius: 0.1, patches: 2)))
+        }
+
+        // Foam that stays where the ship is: sheets of it, each corner on a
+        // bone of its own, so the pose can lay them on the waves and work
+        // their edges. A sheet's corners can differ in colour, which is how
+        // foam thins out into the water.
+        func sheet(_ corners: [(at: SIMD3<Float>, color: SIMD3<Float>, bone: Int)]) {
+            let up = simd_cross(corners[1].at - corners[0].at, corners[2].at - corners[0].at).y > 0
+            let indices = (up ? corners : corners.reversed()).map { mesh.addVertex($0.at, color: $0.color, bones: SIMD4(UInt32($0.bone), 0, 0, 0)) }
+            for triangle in [SIMD3(indices[0], indices[1], indices[2]), SIMD3(indices[0], indices[2], indices[3])] {
+                mesh.triangles.append(triangle)
+                for (list, value, missing) in [(\SkinnedMesh.grains, mesh.grain, Float(1)), (\.glows, mesh.glow, 0), (\.sheens, mesh.sheen, 0)] {
+                    mesh[keyPath: list].append(contentsOf: repeatElement(missing, count: max(mesh.triangles.count - 1 - mesh[keyPath: list].count, 0)))
+                    mesh[keyPath: list].append(value)
+                }
+            }
+        }
+        let white = SIMD3<Float>(0.95, 0.97, 1.0), stations = 0.25 as Float
+        // The wake: a band of churned water widening astern and thinning
+        // out as it goes. Three bones to each station along it: its two
+        // edges and its middle.
+        var wakeBand: [(bone: Int, rest: SIMD3<Float>, astern: Float, side: Float)] = []
+        var before: [(at: SIMD3<Float>, color: SIMD3<Float>, bone: Int)] = []
+        (mesh.sheen, mesh.glow) = (1, 0)        // it is water still, so its far end can melt into the sea
+        for station in 0...16 {
+            let astern = Float(station) * stations, spent = Float(station) / 16
+            let wide = (0.12 + 0.5 * (1 - exp(-astern / 1.6))) * (1 + 0.15 * dice.roll()) * min(1, 3.5 * (1 - spent))
+            let across = (-1...1).map { side -> (at: SIMD3<Float>, color: SIMD3<Float>, bone: Int) in
+                let at = SIMD3(Float(side) * wide, lift - 0.008, stern + 0.25 - astern)
+                // The middle goes back to water sooner than the edges, which leaves the two arms of a V.
+                let left = pow(1 - spent, side == 0 ? 2.2 : 1.1)
+                wakeBand.append((firstFoam + foamBones, at, astern, Float(side)))
+                foamBones += 1
+                return (at, simd_mix(water(at: at), white, SIMD3(repeating: left)), firstFoam + foamBones - 1)
+            }
+            if !before.isEmpty {
+                sheet([before[0], before[1], across[1], across[0]])
+                sheet([before[1], before[2], across[2], across[1]])
+            }
+            before = across
+        }
+        (mesh.sheen, mesh.glow) = (0, 0.85)
+        // Round the hull, a fringe of foam where it parts the water, widest
+        // at the bow. Where the hull's side is at the waterline is read off
+        // the ship itself: wherever one of its faces crosses that level.
+        let hullParts = Set(ship.nodes.indices.filter { !ship.nodes[$0].name.hasPrefix("oars") && !ship.nodes[$0].name.hasPrefix("steer") })
+        let first = Int((stern / stations).rounded(.down)) - 1, last = Int((bow / stations).rounded(.up)) + 1
+        var beam = [Float](repeating: 0, count: last - first + 1)
+        for triangle in ship.mesh.triangles where hullParts.contains(Int(ship.mesh.bones[Int(triangle.x)].x)) {
+            let corners = [triangle.x, triangle.y, triangle.z].map { ship.mesh.positions[Int($0)] }
+            for edge in 0..<3 {
+                let a = corners[edge], b = corners[(edge + 1) % 3]
+                guard (a.y - level) * (b.y - level) < 0 else { continue }
+                let crossing = a + (b - a) * ((level - a.y) / (b.y - a.y))
+                let station = Int((crossing.z / stations).rounded()) - first
+                if beam.indices.contains(station) { beam[station] = max(beam[station], abs(crossing.x)) }
+            }
+        }
+        var fringe: [(bone: Int, at: SIMD3<Float>, side: Float)] = []
+        for side in [Float(-1), 1] {
+            before = []
+            for station in beam.indices where beam[station] > 0 {
+                let z = Float(station + first) * stations, out = beam[station]
+                let wide = 0.03 + 0.07 * exp(-max(bow - z, 0) / 0.8) + 0.03 * exp(-max(z - stern, 0) / 0.5) + 0.012 * dice.roll()
+                let bone = firstFoam + foamBones
+                foamBones += 1
+                fringe.append((bone, SIMD3(side * out, lift, z), side))
+                let across = [(at: SIMD3(side * out * 0.5, lift, z), color: white, bone: bone),
+                              (at: SIMD3(side * (out + wide), lift, z), color: simd_mix(white, shallow, SIMD3(repeating: 0.25)), bone: bone)]
+                if !before.isEmpty { sheet([before[0], before[1], across[1], across[0]]) }
+                before = across
+            }
         }
         mesh.glow = 0
         let firstCloud = firstFoam + foamBones
@@ -238,6 +310,17 @@ extension LowPoly {
                     bones[patch.bone] = ride(patch.rest, to: place, size: simd_smoothstep(Float(0), Float(0.1), age) * (0.7 + grows * age) * pow(1 - age, 1.3))
                 }
             }
+            // The wake's band lies on the water, and its edges weave as if carried astern.
+            for corner in wakeBand {
+                let weave = corner.side * 0.07 * min(corner.astern, 1) * sin(2.6 * corner.astern - 3.1 * time + corner.side)
+                let place = corner.rest + x * weave
+                bones[corner.bone] = .translation(SIMD3(weave, surface(place), 0))
+            }
+            // The fringe rides the water at the hull's side and pulses outwards, the pulses running aft.
+            for station in fringe {
+                let pulse = 1 + 0.45 * sin(5 * station.at.z + 6.5 * time + station.side)
+                bones[station.bone] = .translation(y * surface(station.at)) * .translation(station.at) * .scale(SIMD3(pulse, 1, 1)) * .translation(-station.at)
+            }
             for oar in oars {       // the splash is there while the blade is in the water
                 let tip = bones[oar.node] * SIMD4(oar.tip, 1), place = SIMD3(tip.x, 0, tip.z)
                 let dipped = simd_smoothstep(Float(0.03), Float(-0.03), tip.y - level - surface(place))
@@ -246,6 +329,7 @@ extension LowPoly {
             return bones
         }
         demo.sky = sky
+        demo.horizon = 22
         return demo
     }
 }

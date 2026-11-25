@@ -11,6 +11,9 @@ struct DemoModel {
     let pose: (Float?) -> [simd_float4x4]
     /// The colour of the sky behind it, if it is a scene with one.
     var sky: SIMD3<Float>? = nil
+    /// How far from the camera its horizon begins, if it has one: nothing
+    /// beyond is given a pixel-art outline.
+    var horizon: Float? = nil
 
     static let names = ["anemone", "tree", "crystals", "fish", "fox", "meadow", "castle", "trireme"]
 

@@ -91,7 +91,7 @@ struct Uniforms {
     uint rampSteps;           // the shades in each, dark to light
     float2 previousShift;     // the shift in the frame the occlusion buffer was filled from
     uint topK;                // with TOP_K: how many surfaces each pixel blends
-    uint pad3;
+    float time;               // seconds, as the scene's animation counts them: for ripples
 };
 
 // One placement of a model. Must match `GPUInstance` in Scene.swift.
@@ -459,7 +459,8 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
                        q1.y * q1.y + q2.y * q2.y);
     // The surface. Its normal for shading is the splat's own, turned to face
     // the camera.
-    if (dot(normal, v) > 0.0) normal = -normal;
+    bool turned = dot(normal, v) > 0.0;
+    if (turned) normal = -normal;
     surface.normal = packNormal(normal);
     float3 rgb = authored.rgb;
     if (u.flags & FLAG_RAMPS) {
@@ -503,6 +504,22 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
             // at the camera, it glints.
             float sheen = float(extras & 15u) / 15.0;
             float3 toEye = -normalize(v);
+            // Ripples, too fine for the mesh to carry: a few trains of
+            // small waves crossing in the model's horizontal plane, each
+            // bent a little so their crests are not ruled lines. Only the
+            // normal feels them. They flatten with distance, where a splat
+            // is wider than they are.
+            const float4 trains[5] = { float4(0.20, 0.98, 9.0, 0.10), float4(-0.50, 0.87, 14.0, 0.10), float4(0.71, 0.71, 21.0, 0.09),
+                                       float4(-0.90, 0.44, 6.0, 0.09), float4(0.95, -0.31, 31.0, 0.06) };   // direction, radians per unit, slope
+            float2 slope = float2(0);
+            for (uint i = 0; i < 5; i++) {
+                float2 heading = trains[i].xy, at = position.xz;
+                float bend = 1.3 * sin(0.31 * trains[i].z * dot(at, float2(-heading.y, heading.x)) + float(i) * 2.1 + 0.4 * u.time);
+                slope += trains[i].w * heading * cos(trains[i].z * dot(at, heading) + 1.2 * sqrt(trains[i].z) * u.time + bend);
+            }
+            slope *= sheen / (1.0 + 0.03 * depth);
+            float3 push = N * float3(slope.x, 0, slope.y) * (turned ? 1.0 : -1.0);
+            normal = normalize(normal + push - normal * dot(push, normal));
             float lean = clamp((dot(normal, u.light.xyz) - 0.8) / 0.14, -1.0, 1.0);
             rgb = max(rgb + sheen * lean * (lean > 0.0 ? float3(0.07, 0.25, 0.22) : float3(0.05, 0.11, 0.05)), 0.0);
             float mirror = 0.02 + 0.98 * pow(1.0 - saturate(dot(normal, toEye)), 5.0);
@@ -1250,6 +1267,7 @@ struct Stylise {
     int2 anchor;         // the art pixel a fixed point of the scene is pinned to; patterns are laid out from it
     int2 history;        // how far that pixel has moved since last frame
     float4 background;   // what shows where nothing is drawn
+    float horizon;       // nothing farther off than this is outlined
 };
 
 // A neighbour is behind a pixel if it is this much farther, as a share of the
@@ -1299,7 +1317,7 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
                 if (any(at < 0) || any(at >= int2(s.size))) continue;
                 float4 other = normals.read(uint2(at));
                 float beyond = depths.read(uint2(at)).r;
-                if (other.w == 0.0 || beyond > depth * (1.0 + OUTLINE_DEPTH_STEP)) edge = true;
+                if ((other.w == 0.0 || beyond > depth * (1.0 + OUTLINE_DEPTH_STEP)) && depth < s.horizon) edge = true;
                 else if (beyond > depth * (1.0 - OUTLINE_DEPTH_STEP) && dot(other.xyz, normal.xyz) < OUTLINE_CREASE_COSINE) crease = true;
             }
             if (edge && (s.outlines & 1u)) color *= 0.4;

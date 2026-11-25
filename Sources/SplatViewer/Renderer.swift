@@ -32,7 +32,7 @@ struct Uniforms {
     var rampSteps: UInt32 = 1
     var previousShift: SIMD2<Float> = .zero
     var topK: UInt32 = 0
-    var pad3: UInt32 = 0
+    var time: Float = 0
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -424,6 +424,8 @@ final class Renderer {
     private let noGBuffer: GBuffer              // bound when no G-buffer is asked for
 
     /// Direction towards the light, in the model's space.
+    /// The moment the scene is posed for, in seconds: water ripples by it.
+    var time: Float = 0
     static let lightDirection = simd_normalize(SIMD3<Float>(0.45, 0.8, 0.4))
 
     private var preparedFor: (view: simd_float4x4, size: SIMD2<Float>, options: RenderOptions, scene: Int)?
@@ -838,7 +840,8 @@ final class Renderer {
                             + 2 * depthRange / Float((1 << options.depthBits) - 1),
                         rampCount: UInt32(rampCount),
                         rampSteps: UInt32(options.pixel.rampSteps),
-                        topK: UInt32(options.pixel.topK))
+                        topK: UInt32(options.pixel.topK),
+                        time: time)
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -985,7 +988,7 @@ final class Renderer {
                                           chromaWeight: paletteMatch.chromaWeight, lightnessScale: paletteMatch.lightnessScale,
                                           lightnessOffset: paletteMatch.lightnessOffset,
                                           outlines: (pixel.outlines ? 1 : 0) | (pixel.creases ? 2 : 0),
-                                          anchor: anchor, background: options.background)
+                                          anchor: anchor, background: options.background, horizon: options.horizon ?? .infinity)
             // Last frame's palette choices can be used if there was a last
             // frame on this grid with this palette.
             var turn = 0
