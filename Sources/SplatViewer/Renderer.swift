@@ -512,7 +512,28 @@ final class Renderer {
     }
     private var clock: Float = 0
     /// Direction towards the light, in the model's space.
-    static let lightDirection = simd_normalize(SIMD3<Float>(0.45, 0.8, 0.4))
+    static let defaultLightDirection = simd_normalize(SIMD3<Float>(0.45, 0.8, 0.4))
+
+    /// Towards the sun, in world space: fixed, or set by azimuth and
+    /// elevation, or travelling its daily track across the sky by the clock.
+    var lightDirection: SIMD3<Float> {
+        let sun = options.sunPosition
+        if sun.dayLength > 0 {
+            // Up in the east, high at noon (as high as `elevation` allows),
+            // down in the west, then below the horizon for the night.
+            let hour = 2 * Float.pi * (time / sun.dayLength).truncatingRemainder(dividingBy: 1)
+            let tilt = (90 - sun.elevation) * .pi / 180
+            let local = SIMD3(cos(hour), sin(hour) * cos(tilt), sin(hour) * sin(tilt))
+            let turn = sun.azimuth * .pi / 180
+            return simd_normalize(SIMD3(local.x * cos(turn) - local.z * sin(turn), local.y, local.x * sin(turn) + local.z * cos(turn)))
+        }
+        guard sun.set else { return Renderer.defaultLightDirection }
+        let a = sun.azimuth * .pi / 180, e = sun.elevation * .pi / 180
+        return SIMD3(cos(e) * sin(a), sin(e), cos(e) * cos(a))
+    }
+
+    /// How much of the sun is up: it fades out as it sinks below the horizon.
+    private var sunUp: Float { min(max(lightDirection.y * 8 + 0.4, 0), 1) }
 
     private var preparedFor: (view: simd_float4x4, size: SIMD2<Float>, options: RenderOptions, scene: Int)?
     private var preparedClock: Float = 0
@@ -943,7 +964,7 @@ final class Renderer {
         let centreDepth = -(view * SIMD4(center, 1)).z
         let nearest = max(centreDepth - radius, near)
         let depthRange = max(centreDepth + radius - nearest, radius * 1e-6)
-        let light = view * SIMD4(Renderer.lightDirection, 0)
+        let light = view * SIMD4(lightDirection, 0)
         return Uniforms(viewport: size,
                         focal: focal ?? size.y / (2 * tan(camera.fovY / 2)),
                         near: near,
@@ -973,7 +994,7 @@ final class Renderer {
                         motion: options.motion.code, motionSpeed: options.motionSpeed, motionAmount: options.motionAmount,
                         detailStrength: options.detailTiles,
                         lampCount: UInt32(options.lamps.count),
-                        sun: options.sun,
+                        sun: options.sun * sunUp,
                         specular: options.material.specular, roughness: options.material.roughness,
                         metallic: options.material.metallic, clearcoat: options.material.clearcoat,
                         anisotropy: options.material.anisotropy, rim: options.material.rim,
@@ -1094,7 +1115,7 @@ final class Renderer {
         }
 
         // Procedural motion moves splats with every tick of the clock.
-        let clock = options.motion != .none ? time : 0
+        let clock = options.motion != .none || options.sunPosition.dayLength > 0 ? time : 0
         if count > 0, preparedFor?.view != view || preparedFor?.size != rasterSize || preparedFor?.options != options
             || preparedFor?.scene != sceneVersion || preparedClock != clock {
             preparedClock = clock
@@ -1734,7 +1755,7 @@ final class Renderer {
         // Looking along the sunlight at the scene's bounding sphere: x and y
         // in texels across the map, z the distance from the sphere's sunward side.
         let (center, radius) = sceneBounds(tight: true)
-        let towards = Renderer.lightDirection
+        let towards = lightDirection
         let side3 = simd_normalize(simd_cross(abs(towards.y) > 0.95 ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 1, 0), towards))
         let up = simd_cross(towards, side3)
         let texels = Float(side) / (2 * radius)
@@ -1786,7 +1807,7 @@ final class Renderer {
     private func skyUniforms(view: simd_float4x4) -> SkyUniforms {
         let (center, radius) = sceneBounds()
         let eye = view.inverse.columns.3
-        return options.effects.sky.uniforms(eye: SIMD3(eye.x, eye.y, eye.z), sun: Renderer.lightDirection, center: center, radius: radius, time: time)
+        return options.effects.sky.uniforms(eye: SIMD3(eye.x, eye.y, eye.z), sun: lightDirection, center: center, radius: radius, time: time)
     }
 
     // Bounce light: a grid of probes, nine rgb coefficients each.
@@ -1817,7 +1838,7 @@ final class Renderer {
         guard let instanceBuffer = placed.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
         var instanceCount = UInt32(placed.count)
         var sampling = SIMD2(UInt32(first), UInt32(max(1, first / 65_536)))
-        var sun = Renderer.lightDirection
+        var sun = lightDirection
         encoder.setComputePipelineState(kernel)
         encoder.setBuffer(splatBuffer, offset: 0, index: 0)
         encoder.setBuffer(probeBuffer, offset: 0, index: 1)

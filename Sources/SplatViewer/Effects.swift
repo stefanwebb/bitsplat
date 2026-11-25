@@ -225,9 +225,16 @@ struct SkyOptions: Equatable {
 
     /// The sky as the shaders read it.
     func uniforms(eye: SIMD3<Float>, sun: SIMD3<Float>, center: SIMD3<Float>, radius: Float, time: Float) -> SkyUniforms {
-        SkyUniforms(zenith: SIMD4(zenith, 1), horizon: SIMD4(horizon, 1), ground: SIMD4(ground, 1),
+        // A low sun is orange and reddens the horizon; below it, the sky darkens to night.
+        let height = sun.y
+        let day = min(max(height * 4 + 0.3, 0), 1), low = 1 - min(max(height * 3, 0), 1)
+        let sunColor = simd_mix(SIMD3<Float>(1, 0.96, 0.82), SIMD3<Float>(1, 0.55, 0.25), SIMD3(repeating: low))
+        let night = SIMD3<Float>(0.02, 0.03, 0.08)
+        return SkyUniforms(zenith: SIMD4(simd_mix(night, zenith, SIMD3(repeating: day)), 1),
+                    horizon: SIMD4(simd_mix(night * 1.5, simd_mix(horizon, SIMD3(0.95, 0.6, 0.4), SIMD3(repeating: low * 0.6)), SIMD3(repeating: day)), 1),
+                    ground: SIMD4(ground * (0.2 + 0.8 * day), 1),
                     sun: SIMD4(sun, sunDisc > 0 ? cos(sunDisc * .pi / 180) : 0),
-                    sunColor: SIMD4(1, 0.96, 0.82, 1), cloudColor: SIMD4(0.97, 0.97, 1, 1),
+                    sunColor: SIMD4(sunColor, 1), cloudColor: SIMD4(simd_mix(SIMD3<Float>(0.15, 0.15, 0.2), SIMD3<Float>(0.97, 0.97, 1) * (1 - 0.3 * low) + SIMD3(0.1, 0, -0.05) * low, SIMD3(repeating: day)), 1),
                     eye: SIMD4(eye, center.y + 3 * radius), scene: SIMD4(center, radius),
                     cloudScale: cloudScale * 1.5 / radius, cloudCoverage: clouds, cloudShadow: cloudShadows,
                     bands: bands, time: time, on: on ? 1 : 0, horizonBands: horizonBands)

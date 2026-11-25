@@ -115,6 +115,17 @@ struct RenderOptions: Equatable {
     /// The sun's strength with lighting on: 1 by day, 0 for a night lit
     /// only by the ambient level and the lamps.
     var sun: Float = 1
+    /// Where the sun is: azimuth (degrees round from +z towards +x) and
+    /// elevation; with a day length, the sun travels its track by the clock,
+    /// rising, crossing the sky as high as the elevation, and setting.
+    var sunPosition = SunPosition()
+
+    struct SunPosition: Equatable {
+        var set = false
+        var azimuth: Float = 48
+        var elevation: Float = 53
+        var dayLength: Float = 0
+    }
     /// How every surface reflects light; see Material.
     var material = Material()
     /// Shadows from the sun, through a shadow map the splats are stamped into.
@@ -220,6 +231,14 @@ struct RenderOptions: Equatable {
             guard numbers.count == 1 || numbers.count == 2, (0...1).contains(numbers[0]) else { throw LoadError("--subsurface expects S[,DEPTH]") }
             subsurface = numbers[0]
             if numbers.count == 2 { subsurfaceDepth = max(numbers[1], 1e-4) }
+        case "--sun-position":
+            let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
+            guard numbers.count == 2, (-90...90).contains(numbers[1]) else { throw LoadError("--sun-position expects AZIMUTH,ELEVATION in degrees") }
+            sunPosition.set = true
+            (sunPosition.azimuth, sunPosition.elevation) = (numbers[0], numbers[1])
+        case "--day-length":
+            guard let v = Float(value() ?? ""), v >= 0 else { throw LoadError("--day-length expects seconds") }
+            sunPosition.dayLength = v
         case "--sun":
             guard let v = Float(value() ?? ""), (0...2).contains(v) else { throw LoadError("--sun expects a strength from 0 to 2") }
             sun = v
@@ -254,7 +273,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--stable-order SHARE] [--ray-space] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--shadows] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--stable-order SHARE] [--ray-space] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--sun-position AZIMUTH,ELEVATION] [--day-length SECONDS] [--shadows] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
