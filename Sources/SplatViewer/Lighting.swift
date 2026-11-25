@@ -16,7 +16,7 @@ struct Lamp: Equatable {
     var angle: Float = 0.5                      // a spot's half-angle, radians
     var cookie = Cookie.none
     var size = SIMD2<Float>(0.5, 0.5)           // an area lamp's width and height
-    /// A scene's own lamp: its position, range and size are in the world's
+    /// A scene's own lamp: its position, range and size are in the model's
     /// units and places, not in scene radii from the centre.
     var absolute = false
 

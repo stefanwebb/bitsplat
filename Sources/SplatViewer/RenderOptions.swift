@@ -113,9 +113,9 @@ struct RenderOptions: Equatable {
     /// the scene's radius from its centre.
     var lamps: [Lamp] = []
     /// The scene's own lamps, set by the scene on show and moved by it as it
-    /// is posed: a hearth, a lantern in a hand.
+    /// is posed: a hearth, a lantern in a hand. They are in the model's
+    /// space, and every instance of the model has them.
     var sceneLamps: [Lamp] = []
-    var allLamps: [Lamp] { lamps + sceneLamps }
     /// The sun's strength with lighting on: 1 by day, 0 for a night lit
     /// only by the ambient level and the lamps.
     var sun: Float = 1

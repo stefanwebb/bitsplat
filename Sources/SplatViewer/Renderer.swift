@@ -993,7 +993,7 @@ final class Renderer {
                         shape: options.pixel.splatShape.code,
                         motion: options.motion.code, motionSpeed: options.motionSpeed, motionAmount: options.motionAmount,
                         detailStrength: options.detailTiles,
-                        lampCount: UInt32(options.allLamps.count),
+                        lampCount: UInt32(lampCount),
                         sun: options.sun * sunUp,
                         specular: options.material.specular, roughness: options.material.roughness,
                         metallic: options.material.metallic, clearcoat: options.material.clearcoat,
@@ -1326,7 +1326,7 @@ final class Renderer {
                 encoder.setBuffer(rangeBuffer, offset: 0, index: 1)
                 encoder.setBuffer(rangeBuffer, offset: 0, index: 2)
             }
-            let lamps = options.allLamps.map { $0.gpu(view: view, center: center, radius: radius) }
+            let lamps = gpuLamps(view: view, center: center, radius: radius)
             finish.lampCount = UInt32(lamps.count)
             if !lamps.isEmpty, let buffer = lamps.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {
                 encoder.setBuffer(buffer, offset: 0, index: 3)
@@ -1591,7 +1591,7 @@ final class Renderer {
         encoder.setBytes(&sky, length: MemoryLayout<SkyUniforms>.stride, index: 16)
         encoder.setBuffer(uniforms.shadowSize > 0 ? glassMap : rangeBuffer, offset: 0, index: 17)
         let framing = sceneBounds()
-        let lamps = options.allLamps.map { $0.gpu(view: view, center: framing.center, radius: framing.radius) }
+        let lamps = gpuLamps(view: view, center: framing.center, radius: framing.radius)
         if !lamps.isEmpty, let buffer = lamps.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {
             encoder.setBuffer(buffer, offset: 0, index: 13)
         } else {
@@ -1824,6 +1824,26 @@ final class Renderer {
         if !options.shadows && options.effects.needsShadowMap && options.subsurface == 0 { uniforms.shadowSize = 0 }     // the map is only wanted for how thick things are
         uniforms.subsurface = options.subsurface
         uniforms.subsurfaceDepth = options.subsurfaceDepth * radius
+    }
+
+    /// Every lamp as the shaders read it. The command line's lamps are placed
+    /// about the scene's centre. The scene's own belong to its model, so
+    /// each instance of the model has them, carried wherever the instance
+    /// has been moved or turned to, and scaled with it.
+    private static let mostSceneLamps = 64
+    private var lampCount: Int { options.lamps.count + min(options.sceneLamps.count * instances.count, Renderer.mostSceneLamps) }
+
+    private func gpuLamps(view: simd_float4x4, center: SIMD3<Float>, radius: Float) -> [GPULamp] {
+        var lamps = options.lamps.map { $0.gpu(view: view, center: center, radius: radius) }
+        for instance in instances {
+            let stretch = instance.transform.linear.largestStretch
+            for var lamp in options.sceneLamps where lamps.count - options.lamps.count < Renderer.mostSceneLamps {
+                lamp.range *= stretch
+                lamp.size *= stretch
+                lamps.append(lamp.gpu(view: view * instance.transform, center: center, radius: radius))
+            }
+        }
+        return lamps
     }
 
     /// The sky as the shaders read it, for the scene as it is.
