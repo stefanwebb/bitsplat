@@ -240,6 +240,23 @@ final class Renderer {
     private let rangeBuffer: MTLBuffer          // per tile: a TileRange
     private let presentKernel: MTLComputePipelineState
     private let fillHolesKernel: MTLComputePipelineState
+    private let resolveFineKernel: MTLComputePipelineState
+    /// With supersampling: the scene at twice the art grid's resolution.
+    private var fine: (color: MTLTexture, surface: GBuffer, ids: MTLTexture)?
+
+    private func fineTargets(width: Int, height: Int) -> (color: MTLTexture, surface: GBuffer, ids: MTLTexture)? {
+        if let fine, fine.color.width >= width, fine.color.height >= height, fine.color.width * fine.color.height <= 4 * width * height { return fine }
+        func texture(_ format: MTLPixelFormat) -> MTLTexture? {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
+            descriptor.usage = [.shaderWrite, .shaderRead]
+            descriptor.storageMode = .private
+            return device.makeTexture(descriptor: descriptor)
+        }
+        guard let color = texture(.rgba16Float), let ids = texture(.rgba32Uint),
+              let surface = Renderer.makeGBuffer(device: device, width: width, height: height) else { return nil }
+        fine = (color, surface, ids)
+        return fine
+    }
     private let cleanPixelsKernel: MTLComputePipelineState
     private var art: ArtTargets?                // the art grid's textures, for the size last drawn
 
@@ -473,6 +490,7 @@ final class Renderer {
         sorter = try RadixSorter(device: device, library: library)
         presentKernel = try kernel("presentArt")
         fillHolesKernel = try kernel("fillHoles")
+        resolveFineKernel = try kernel("resolveFine")
         cleanPixelsKernel = try kernel("cleanPixels")
         styliseKernel = try kernel("styliseArt")
         skinKernel = try kernel("skinVertices")
@@ -961,6 +979,21 @@ final class Renderer {
                 }
             }
         }
+        // Supersampling: the scene is drawn at twice the art grid's
+        // resolution and resolved to it afterwards (see resolveFine).
+        // Everything after that works at the art grid's own resolution.
+        let nativeFocal = uniforms.focal, nativeShift = uniforms.shift
+        let supersampling = onArtGrid && pixel.supersample
+        let rasterWidth = supersampling ? 2 * drawWidth : drawWidth, rasterHeight = supersampling ? 2 * drawHeight : drawHeight
+        if supersampling {
+            uniforms.viewport *= 2
+            uniforms.focal *= 2
+            uniforms.shift *= 2
+            uniforms.minTileSize = UInt32(Renderer.minTileSize(for: uniforms.viewport))
+        }
+        let rasterSize = uniforms.viewport
+        let fine = supersampling ? fineTargets(width: rasterWidth, height: rasterHeight) : nil
+        if supersampling && fine == nil { encoder.endEncoding(); return nil }
         // The tile lists only change with the camera, the target size, the
         // options or the scene. Command buffers run in the order they are
         // committed, so reusing the buffers from frame to frame is safe.
@@ -969,14 +1002,14 @@ final class Renderer {
 
         // The occlusion buffer, sized for this target. If it is fresh, or the
         // scene has gained or lost instances, there is nothing to test against.
-        let blocks = SIMD2(UInt32((drawWidth + Renderer.occlusionBlock - 1) / Renderer.occlusionBlock),
-                           UInt32((drawHeight + Renderer.occlusionBlock - 1) / Renderer.occlusionBlock))
+        let blocks = SIMD2(UInt32((rasterWidth + Renderer.occlusionBlock - 1) / Renderer.occlusionBlock),
+                           UInt32((rasterHeight + Renderer.occlusionBlock - 1) / Renderer.occlusionBlock))
         if occlusionBuffer == nil || blocks != occlusionBlocks {
             occlusionBuffer = device.makeBuffer(length: Int(blocks.x * blocks.y) * MemoryLayout<UInt32>.stride, options: .storageModeShared)
             occlusionBlocks = blocks
             occlusionFrame = nil
         }
-        if !options.occlusionCulling || occlusionFrame?.size != size || occlusionFrame?.transforms.count != instances.count {
+        if !options.occlusionCulling || occlusionFrame?.size != rasterSize || occlusionFrame?.transforms.count != instances.count {
             occlusionFrame = nil
         }
         uniforms.blocks = blocks
@@ -988,20 +1021,20 @@ final class Renderer {
             uniforms.previousShift = occlusionFrame.shift
         }
 
-        if count > 0, preparedFor?.view != view || preparedFor?.size != size || preparedFor?.options != options
+        if count > 0, preparedFor?.view != view || preparedFor?.size != rasterSize || preparedFor?.options != options
             || preparedFor?.scene != sceneVersion {
             guard encodePrepare(encoder, uniforms: &uniforms, view: view) else {
                 encoder.endEncoding()
                 return nil
             }
-            preparedFor = (view, size, options, sceneVersion)
+            preparedFor = (view, rasterSize, options, sceneVersion)
         }
 
         // Outlines are found from the depth and normal of each art pixel, and
         // dither patterns fixed to the scene from where each pixel's surface is.
         let ditherFixed = pixel.palette != .none && pixel.dither > 0 && pixel.ditherSpace != .screen
         let artSurface = onArtGrid && (pixel.outlines || pixel.creases || ditherFixed || pixel.fillHoles) ? art?.surface : nil
-        if gBuffer != nil || artSurface != nil { uniforms.flags |= 16 }      // FLAG_GBUFFER
+        if gBuffer != nil || artSurface != nil || supersampling { uniforms.flags |= 16 }      // FLAG_GBUFFER
         // Which splat each art pixel shows, for what needs to know which object it belongs to.
         let wantsIDs = onArtGrid && (ditherFixed && pixel.ditherSpace == .object || pixel.surfaceHistory && pixel.palette != .none)
         if wantsIDs { uniforms.flags |= 2048 }                               // FLAG_IDS
@@ -1021,10 +1054,10 @@ final class Renderer {
             return nil
         }
         encoder.setComputePipelineState(rasterKernel)
-        encoder.setTexture(target, index: 0)
-        encoder.setTexture((gBuffer ?? artSurface ?? noGBuffer).depth, index: 1)
-        encoder.setTexture((gBuffer ?? artSurface ?? noGBuffer).normal, index: 2)
-        encoder.setTexture(wantsIDs ? art?.ids[idTurn] : noIDs, index: 3)
+        encoder.setTexture(fine?.color ?? target, index: 0)
+        encoder.setTexture((fine?.surface ?? gBuffer ?? artSurface ?? noGBuffer).depth, index: 1)
+        encoder.setTexture((fine?.surface ?? gBuffer ?? artSurface ?? noGBuffer).normal, index: 2)
+        encoder.setTexture(wantsIDs ? (fine?.ids ?? art?.ids[idTurn]) : noIDs, index: 3)
         encoder.setBuffer(surfaceBuffer ?? rangeBuffer, offset: 0, index: 5)
         encoder.setBuffer(projectedBuffer ?? rangeBuffer, offset: 0, index: 0)   // placeholders when nothing is loaded
         encoder.setBuffer(count > 0 ? entryBuffers[0] : rangeBuffer, offset: 0, index: 1)
@@ -1034,8 +1067,30 @@ final class Renderer {
         encoder.setBuffer(occlusionBuffer ?? rangeBuffer, offset: 0, index: 6)
         // One thread group per occlusion block.
         encoder.dispatchThreads(
-            MTLSize(width: drawWidth, height: drawHeight, depth: 1),
+            MTLSize(width: rasterWidth, height: rasterHeight, depth: 1),
             threadsPerThreadgroup: MTLSize(width: Renderer.occlusionBlock, height: Renderer.occlusionBlock, depth: 1))
+        if let fine, let art {
+            updatePalette()
+            updateMood()
+            var resolve = ResolveUniforms(size: SIMD2(UInt32(drawWidth), UInt32(drawHeight)),
+                                          paletteCount: UInt32(paletteBuffer == nil ? 0 : paletteCount), match: pixel.paletteMatch.code,
+                                          chromaWeight: paletteMatch.chromaWeight, lightnessScale: paletteMatch.lightnessScale,
+                                          lightnessOffset: paletteMatch.lightnessOffset, background: options.background)
+            encoder.setTexture(fine.color, index: 0)
+            encoder.setTexture(fine.surface.depth, index: 1)
+            encoder.setTexture(fine.surface.normal, index: 2)
+            encoder.setTexture(fine.ids, index: 3)
+            encoder.setTexture(art.color, index: 4)
+            encoder.setTexture(art.surface.depth, index: 5)
+            encoder.setTexture(art.surface.normal, index: 6)
+            encoder.setTexture(art.ids[idTurn], index: 7)
+            encoder.setBuffer(paletteBuffer ?? rangeBuffer, offset: 0, index: 0)
+            encoder.setBytes(&resolve, length: MemoryLayout<ResolveUniforms>.stride, index: 1)
+            encoder.setComputePipelineState(resolveFineKernel)
+            let width = resolveFineKernel.threadExecutionWidth
+            encoder.dispatchThreads(MTLSize(width: drawWidth, height: drawHeight, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: width, height: resolveFineKernel.maxTotalThreadsPerThreadgroup / width, depth: 1))
+        }
 
         // Passes over whole art pixels. Those before the palette work on the
         // scene's colour, depth and normal, those after it on the finished
@@ -1080,13 +1135,13 @@ final class Renderer {
                                           outlines: (pixel.outlines ? 1 : 0) | (pixel.creases ? 2 : 0),
                                           anchor: anchor, background: options.background, horizon: options.horizon ?? .infinity,
                                           ditherPattern: pixel.ditherPattern.code, ditherSpace: pixel.ditherSpace.code,
-                                          focal: uniforms.focal, shift: uniforms.shift, viewToWorld: view.inverse,
+                                          focal: nativeFocal, shift: nativeShift, viewToWorld: view.inverse,
                                           match: pixel.paletteMatch.code)
             // A pattern fixed to the scene has cells about an art pixel across
             // where the scene is, in steps of a power of two so that they keep
             // their size while the camera moves a little.
             let sceneDepth = max(-(view * SIMD4(sceneBounds().center, 1)).z, uniforms.near)
-            stylise.cell = exp2((log2(sceneDepth / uniforms.focal)).rounded())
+            stylise.cell = exp2((log2(sceneDepth / nativeFocal)).rounded())
             var snappedCamera = camera
             snappedCamera.yaw = (camera.yaw / (.pi / 4)).rounded() * (.pi / 4)
             snappedCamera.pitch = (camera.pitch / (.pi / 4)).rounded() * (.pi / 4)
@@ -1112,7 +1167,7 @@ final class Renderer {
                 stylise.previousShift = frame.shift
                 historyInstances = zip(frame.modelViews, modelViews).map { $0 * $1.inverse }
             }
-            historyFrame = pixel.surfaceHistory ? (size, uniforms.focal, uniforms.shift, modelViews, pixel.palette, sceneColorsVersion) : nil
+            historyFrame = pixel.surfaceHistory ? (size, nativeFocal, nativeShift, modelViews, pixel.palette, sceneColorsVersion) : nil
             if let buffer = historyInstances.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {
                 encoder.setBuffer(buffer, offset: 0, index: 4)
             }
@@ -1161,7 +1216,7 @@ final class Renderer {
         }
         encoder.endEncoding()
         occlusionFrame = recordOcclusion
-            ? OcclusionFrame(view: view, size: size, focal: uniforms.focal, shift: uniforms.shift, transforms: instances.map(\.transform),
+            ? OcclusionFrame(view: view, size: rasterSize, focal: uniforms.focal, shift: uniforms.shift, transforms: instances.map(\.transform),
                              poses: instances.map { models[$0.model].poseVersion })
             : nil
         return commands

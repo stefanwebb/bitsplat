@@ -138,3 +138,92 @@ kernel void cleanPixels(uint2 pixel [[thread_position_in_grid]],
     }
     cleaned.write(c, pixel);
 }
+
+// MARK: Supersampled edges
+//
+// With supersampling the scene is drawn at twice the art grid's resolution
+// and each art pixel is resolved from its 2 x 2 samples. Inside a surface
+// (all four covered) its colour is their average, which the palette and
+// dithering then work on as usual. At an edge, with a palette, the covered
+// samples vote: each is given its nearest palette entry and the most common
+// one wins, so an edge pixel takes a colour the surface really has instead
+// of a blend that matches some unrelated entry. Three covered samples give
+// the winner; two give an ink tone, the winner darkened and drawn a little
+// towards the background, as a pixel artist anti-aliases an edge by hand;
+// one leaves the pixel to the background.
+
+// Must match `ResolveUniforms` in PixelArt.swift.
+struct Resolve {
+    uint2 size;              // the art grid
+    uint paletteCount;       // 0 for no palette: edges are plain averages
+    uint match;
+    float chromaWeight;
+    float lightnessScale;
+    float lightnessOffset;
+    float pad;
+    float4 background;
+};
+
+kernel void resolveFine(uint2 pixel [[thread_position_in_grid]],
+                        texture2d<float, access::read> fineColor [[texture(0)]],
+                        texture2d<float, access::read> fineDepth [[texture(1)]],
+                        texture2d<float, access::read> fineNormal [[texture(2)]],
+                        texture2d<uint, access::read> fineIds [[texture(3)]],
+                        texture2d<float, access::write> outColor [[texture(4)]],
+                        texture2d<float, access::write> outDepth [[texture(5)]],
+                        texture2d<float, access::write> outNormal [[texture(6)]],
+                        texture2d<uint, access::write> outIds [[texture(7)]],
+                        const device PaletteEntry *palette [[buffer(0)]],
+                        constant Resolve &r [[buffer(1)]]) {
+    if (pixel.x >= r.size.x || pixel.y >= r.size.y) return;
+    float3 colors[4];
+    float depths[4];
+    float4 normals[4];
+    uint covered = 0, nearest = 0;
+    float3 sum = float3(0), coveredSum = float3(0);
+    for (uint i = 0; i < 4; i++) {
+        uint2 at = pixel * 2 + uint2(i & 1, i >> 1);
+        colors[i] = fineColor.read(at).rgb;
+        depths[i] = fineDepth.read(at).r;
+        normals[i] = fineNormal.read(at);
+        sum += colors[i];
+        if (normals[i].w > 0.0) {
+            coveredSum += colors[i];
+            if (covered == 0 || depths[i] < depths[nearest]) nearest = i;
+            covered++;
+        }
+    }
+    uint2 front = pixel * 2 + uint2(nearest & 1, nearest >> 1);
+    float3 color = sum * 0.25;
+    bool surface = covered > 0;
+    if (covered == 4) {
+        color = coveredSum * 0.25;
+    } else if (covered > 0 && r.paletteCount > 0) {
+        uint labels[4];
+        uint winner = 0, most = 0;
+        for (uint i = 0; i < 4; i++) {
+            labels[i] = normals[i].w > 0.0 ? nearestEntry(colors[i], palette, r.paletteCount, r.match, r.chromaWeight, r.lightnessScale, r.lightnessOffset) : 0xffffffffu;
+        }
+        for (uint i = 0; i < 4; i++) {
+            if (labels[i] == 0xffffffffu) continue;
+            uint votes = 0;
+            for (uint j = 0; j < 4; j++) votes += labels[j] == labels[i] ? 1 : 0;
+            // Ties go to the nearer sample's entry.
+            if (votes > most || (votes == most && i == nearest)) { most = votes; winner = labels[i]; }
+        }
+        float3 body = palette[winner].day.rgb;
+        if (covered >= 3) {
+            color = body;
+        } else if (covered == 2) {
+            float3 ink = mix(r.background.rgb, body * 0.64, 0.65);
+            color = palette[nearestEntry(ink, palette, r.paletteCount, r.match, r.chromaWeight, r.lightnessScale, r.lightnessOffset)].day.rgb;
+        } else {
+            color = r.background.rgb;
+            surface = false;
+        }
+    }
+    outColor.write(float4(color, 1), pixel);
+    outDepth.write(float4(surface ? depths[nearest] : INFINITY), pixel);
+    outNormal.write(surface ? normals[nearest] : float4(0), pixel);
+    outIds.write(surface ? fineIds.read(front) : uint4(0), pixel);
+}

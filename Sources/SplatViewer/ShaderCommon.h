@@ -64,6 +64,31 @@ static inline float bayer(uint2 p) {
     return (float(pattern[(p.x & 3) + ((p.y & 3) << 2)]) + 0.5) / 16.0;
 }
 
+#define MATCH_PERCEPTUAL 0u
+#define MATCH_RGB 1u
+#define MATCH_BRIGHTNESS 2u
+#define MATCH_CHROMA 3u
+#define MATCH_HUE 4u
+
+// Where a colour lies in the space a palette is matched in: the distance
+// between two colours is the distance between their points, so the nearest
+// entry, and how far a colour lies between two entries, are both measured
+// there. `lab` is in OKLab, `rgb` the same colour in display space.
+static inline float3 matchPoint(float3 lab, float3 rgb, uint match, float chromaWeight) {
+    switch (match) {
+    // Weighted rgb: green counts most and blue least, as the eye weighs them.
+    case MATCH_RGB: return rgb * float3(sqrt(0.30), sqrt(0.55), sqrt(0.15));
+    // Lightness alone: hue and colourfulness are ignored.
+    case MATCH_BRIGHTNESS: return float3(lab.x, 0, 0);
+    // Lightness and colourfulness, whatever the hue.
+    case MATCH_CHROMA: return float3(lab.x, 2.0 * length(lab.yz), 0);
+    // Hue first: the direction of a colour in the colour plane counts for
+    // more than its lightness.
+    case MATCH_HUE: return float3(0.6 * lab.x, 2.0 * lab.yz);
+    default: return lab * float3(1, sqrt(chromaWeight), sqrt(chromaWeight));
+    }
+}
+
 #define BLUE_SIDE 64u          // the blue-noise tile is BLUE_SIDE x BLUE_SIDE; must match Renderer.blueNoiseSide
 
 // A cheap integer hash, for patterns that must look random but stay put.
@@ -89,4 +114,19 @@ static inline float fbm(float2 p, uint octaves) {
         amplitude *= 0.5;
     }
     return sum / (1.0 - amplitude * 2.0);
+}
+
+// The palette entry nearest a colour, as matched under `match`.
+static inline uint nearestEntry(float3 rgb, const device PaletteEntry *palette, uint count, uint match, float chromaWeight,
+                                float lightnessScale, float lightnessOffset) {
+    float3 lab = oklab(saturate(rgb));
+    lab.x = lab.x * lightnessScale + lightnessOffset;
+    float3 at = matchPoint(lab, saturate(rgb), match, chromaWeight);
+    uint best = 0;
+    float nearest = INFINITY;
+    for (uint i = 0; i < count; i++) {
+        float3 d = at - matchPoint(palette[i].lab.xyz, palette[i].day.rgb, match, chromaWeight);
+        if (dot(d, d) < nearest) { nearest = dot(d, d); best = i; }
+    }
+    return best;
 }

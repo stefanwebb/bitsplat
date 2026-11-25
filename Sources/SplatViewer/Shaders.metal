@@ -1264,30 +1264,6 @@ struct Stylise {
     float2 pad;
 };
 
-#define MATCH_PERCEPTUAL 0u
-#define MATCH_RGB 1u
-#define MATCH_BRIGHTNESS 2u
-#define MATCH_CHROMA 3u
-#define MATCH_HUE 4u
-
-// Where a colour lies in the space a palette is matched in: the distance
-// between two colours is the distance between their points, so the nearest
-// entry, and how far a colour lies between two entries, are both measured
-// there. `lab` is in OKLab, `rgb` the same colour in display space.
-static inline float3 matchPoint(float3 lab, float3 rgb, uint match, float chromaWeight) {
-    switch (match) {
-    // Weighted rgb: green counts most and blue least, as the eye weighs them.
-    case MATCH_RGB: return rgb * float3(sqrt(0.30), sqrt(0.55), sqrt(0.15));
-    // Lightness alone: hue and colourfulness are ignored.
-    case MATCH_BRIGHTNESS: return float3(lab.x, 0, 0);
-    // Lightness and colourfulness, whatever the hue.
-    case MATCH_CHROMA: return float3(lab.x, 2.0 * length(lab.yz), 0);
-    // Hue first: the direction of a colour in the colour plane counts for
-    // more than its lightness.
-    case MATCH_HUE: return float3(0.6 * lab.x, 2.0 * lab.yz);
-    default: return lab * float3(1, sqrt(chromaWeight), sqrt(chromaWeight));
-    }
-}
 
 #define DITHER_BAYER 0u
 #define DITHER_BLUE 1u
