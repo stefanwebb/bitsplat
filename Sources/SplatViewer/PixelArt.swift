@@ -268,7 +268,8 @@ struct PixelArtOptions: Equatable {
 
     /// A set of options that go well together: a 4-pixel grid, hard-edged
     /// splats, each pixel a blend of its three nearest surfaces along its
-    /// own ray, the VGA palette, outlines, and both kinds of steadying.
+    /// own ray, the VGA palette, and both kinds of steadying. (Outlines are left
+    /// off: `--outlines` or `O` adds them.)
     /// Winner takes all and the depth test are on underneath top-k, so
     /// turning top-k off (`I`) leaves a single depth-tested winner.
     static var preset: PixelArtOptions {
@@ -279,7 +280,6 @@ struct PixelArtOptions: Equatable {
         options.depthTest = true
         options.topK = 3
         options.palette = .vga
-        options.outlines = true
         options.snap = true
         options.hysteresis = true
         return options
