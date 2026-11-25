@@ -52,17 +52,20 @@ struct EffectOptions: Equatable {
     var glitch: Float = 0
     var pixelSort: Float?
 
+    /// Colour grading; see GradeOptions.
+    var grade = GradeOptions()
+
     /// Whether any effect runs on the finished pixels.
     var finishing: Bool { chromatic > 0 || glitch > 0 || pixelSort != nil }
 
     /// Whether any effect is on, which puts the image through the art grid.
-    var active: Bool { needsSurface || sky.on || water != nil || glassBelow > 0 || bloom > 0 || halation > 0 || finishing }
+    var active: Bool { needsSurface || sky.on || water != nil || glassBelow > 0 || bloom > 0 || halation > 0 || finishing || grade.active }
     /// Whether the sun's shadow map is wanted.
     var needsShadowMap: Bool { scatter > 0 }
     /// Whether the effects need each pixel's depth and normal.
     var needsSurface: Bool { ambientOcclusion > 0 || contactShadows > 0 || fog > 0 || scatter > 0 || water != nil }
 
-    static let usage = SkyOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE] [--fog DENSITY] [--fog-falloff RADII] [--fog-bands N] [--fog-color R,G,B] [--sunbeams S] [--water HEIGHT] [--water-clarity RADII] [--water-foam RADII] [--glass-below OPACITY] [--bloom S] [--bloom-threshold T] [--bloom-radius PIXELS] [--halation S] [--chromatic S] [--glitch S] [--pixel-sort THRESHOLD]"
+    static let usage = SkyOptions.usage + " " + GradeOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE] [--fog DENSITY] [--fog-falloff RADII] [--fog-bands N] [--fog-color R,G,B] [--sunbeams S] [--water HEIGHT] [--water-clarity RADII] [--water-foam RADII] [--glass-below OPACITY] [--bloom S] [--bloom-threshold T] [--bloom-radius PIXELS] [--halation S] [--chromatic S] [--glitch S] [--pixel-sort THRESHOLD]"
 
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         func number(_ range: ClosedRange<Float>, _ what: String) throws -> Float {
@@ -70,6 +73,7 @@ struct EffectOptions: Equatable {
             return v
         }
         if try sky.parse(flag, value: value) { return true }
+        if try grade.parse(flag, value: value) { return true }
         switch flag {
         case "--ao": ambientOcclusion = try number(0...1, "a strength from 0 to 1")
         case "--ao-radius": aoRadius = try number(1...32, "a radius from 1 to 32 art pixels")
@@ -208,4 +212,129 @@ struct SkyUniforms {
     var on: Float = 0
     var horizonBands: Float = 0
     var pad1: Float = 0
+}
+
+/// Colour grading before the palette: exposure, white balance, contrast,
+/// saturation, lift, gamma and gain, curves, and a 3D look-up table read
+/// from a .cube file. A named stack sets several at once.
+struct GradeOptions: Equatable {
+    var exposure: Float = 0
+    var temperature: Float = 0
+    var tint: Float = 0
+    var contrast: Float = 1
+    var saturation: Float = 1
+    var lift = SIMD3<Float>(repeating: 0)
+    var gamma = SIMD3<Float>(repeating: 1)
+    var gain = SIMD3<Float>(repeating: 1)
+    var curves: [[SIMD2<Float>]] = [[], [], [], []]      // master, red, green, blue
+    var lutPath: String?
+    var lutMix: Float = 1
+
+    var active: Bool { self != GradeOptions() }
+
+    /// Named stacks of settings.
+    static let stacks: [String: (inout GradeOptions) -> Void] = [
+        "warm": { $0.temperature = 0.5; $0.saturation = 1.1 },
+        "cool": { $0.temperature = -0.5; $0.lift = SIMD3(0, 0.01, 0.04) },
+        "faded": { $0.contrast = 0.85; $0.saturation = 0.75; $0.lift = SIMD3(repeating: 0.08) },
+        "noir": { $0.saturation = 0; $0.contrast = 1.35; $0.gamma = SIMD3(repeating: 0.9) },
+        "vivid": { $0.saturation = 1.4; $0.contrast = 1.15 },
+        "sepia": { $0.saturation = 0.2; $0.temperature = 0.8; $0.gain = SIMD3(1, 0.95, 0.82) },
+        "dusk": { $0.temperature = 0.35; $0.tint = 0.3; $0.exposure = -0.4; $0.lift = SIMD3(0.03, 0, 0.06) },
+    ]
+
+    static let usage = "[--grade \(stacks.keys.sorted().joined(separator: "|"))] [--exposure STOPS] [--temperature T] [--tint T] [--contrast C] [--saturation S] [--lift R,G,B] [--gamma R,G,B] [--gain R,G,B] [--curve [r|g|b:]X,Y,X,Y...] [--lut FILE.cube] [--lut-mix M]"
+
+    mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
+        func number(_ range: ClosedRange<Float>) throws -> Float {
+            guard let v = Float(value() ?? ""), range.contains(v) else { throw LoadError("\(flag) expects a number from \(range.lowerBound) to \(range.upperBound)") }
+            return v
+        }
+        func triple() throws -> SIMD3<Float> {
+            let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
+            guard numbers.count == 3 || numbers.count == 1 else { throw LoadError("\(flag) expects R,G,B or one number") }
+            return numbers.count == 1 ? SIMD3(repeating: numbers[0]) : SIMD3(numbers[0], numbers[1], numbers[2])
+        }
+        switch flag {
+        case "--grade":
+            guard let name = value(), let stack = GradeOptions.stacks[name] else {
+                throw LoadError("--grade expects one of: \(GradeOptions.stacks.keys.sorted().joined(separator: ", "))")
+            }
+            stack(&self)
+        case "--exposure": exposure = try number(-8...8)
+        case "--temperature": temperature = try number(-1...1)
+        case "--tint": tint = try number(-1...1)
+        case "--contrast": contrast = try number(0...4)
+        case "--saturation": saturation = try number(0...4)
+        case "--lift": lift = try triple()
+        case "--gamma": gamma = try triple()
+        case "--gain": gain = try triple()
+        case "--curve":
+            var text = value() ?? ""
+            var channel = 0
+            if let colon = text.firstIndex(of: ":") {
+                channel = ["r": 1, "g": 2, "b": 3][String(text[..<colon])] ?? -1
+                text = String(text[text.index(after: colon)...])
+            }
+            let numbers = text.split(separator: ",").compactMap { Float($0) }
+            guard channel >= 0, numbers.count >= 4, numbers.count % 2 == 0, numbers.count <= 16 else { throw LoadError("--curve expects [r|g|b:]X,Y,X,Y... with 2 to 8 points") }
+            curves[channel] = stride(from: 0, to: numbers.count, by: 2).map { SIMD2(numbers[$0], numbers[$0 + 1]) }.sorted { $0.x < $1.x }
+        case "--lut": lutPath = value()
+        case "--lut-mix": lutMix = try number(0...1)
+        default: return false
+        }
+        return true
+    }
+
+    /// Reads a .cube file (Adobe/Resolve 3D LUT): its size and entries, red changing fastest.
+    static func readCube(_ path: String) throws -> (size: Int, entries: [SIMD4<Float>]) {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { throw LoadError("Cannot read the LUT \(path).") }
+        var size = 0
+        var entries: [SIMD4<Float>] = []
+        var low = SIMD3<Float>(repeating: 0), high = SIMD3<Float>(repeating: 1)
+        for line in text.split(whereSeparator: \.isNewline) {
+            let words = line.split(whereSeparator: \.isWhitespace)
+            guard let first = words.first, !first.hasPrefix("#") else { continue }
+            if first == "LUT_3D_SIZE", words.count > 1 { size = Int(words[1]) ?? 0; continue }
+            if first == "DOMAIN_MIN", words.count > 3 { low = SIMD3(Float(words[1]) ?? 0, Float(words[2]) ?? 0, Float(words[3]) ?? 0); continue }
+            if first == "DOMAIN_MAX", words.count > 3 { high = SIMD3(Float(words[1]) ?? 1, Float(words[2]) ?? 1, Float(words[3]) ?? 1); continue }
+            let numbers = words.compactMap { Float($0) }
+            if numbers.count == 3 { entries.append(SIMD4((SIMD3(numbers[0], numbers[1], numbers[2]) - low) / (high - low), 1)) }
+        }
+        guard (2...256).contains(size), entries.count == size * size * size else { throw LoadError("\(path) is not a 3D .cube LUT this can read.") }
+        return (size, entries)
+    }
+
+    func uniforms() -> GradeUniforms {
+        var g = GradeUniforms()
+        g.lift = SIMD4(lift, 0); g.gamma = SIMD4(gamma, 1); g.gain = SIMD4(gain, 1)
+        g.exposure = exposure; g.temperature = temperature; g.tint = tint
+        g.contrast = contrast; g.saturation = saturation
+        g.lutMix = lutPath == nil ? 0 : lutMix
+        withUnsafeMutableBytes(of: &g.curves) { raw in
+            let points = raw.bindMemory(to: SIMD4<Float>.self)
+            for (channel, curve) in curves.enumerated() {
+                for (index, point) in curve.prefix(8).enumerated() { points[channel * 8 + index] = SIMD4(point.x, point.y, 0, 0) }
+            }
+        }
+        g.curvePoints = (UInt32(curves[0].count), UInt32(curves[1].count), UInt32(curves[2].count), UInt32(curves[3].count))
+        return g
+    }
+}
+
+/// Must match `Grade` in Effects.metal.
+struct GradeUniforms {
+    var lift = SIMD4<Float>.zero
+    var gamma = SIMD4<Float>(repeating: 1)
+    var gain = SIMD4<Float>(repeating: 1)
+    var curves: (SIMD16<Float>, SIMD16<Float>, SIMD16<Float>, SIMD16<Float>, SIMD16<Float>, SIMD16<Float>, SIMD16<Float>, SIMD16<Float>) =
+        (.zero, .zero, .zero, .zero, .zero, .zero, .zero, .zero)    // 4 curves x 8 points x float4
+    var curvePoints: (UInt32, UInt32, UInt32, UInt32) = (0, 0, 0, 0)
+    var exposure: Float = 0
+    var temperature: Float = 0
+    var tint: Float = 0
+    var contrast: Float = 1
+    var saturation: Float = 1
+    var lutMix: Float = 0
+    var pad0: Float = 0, pad1: Float = 0
 }

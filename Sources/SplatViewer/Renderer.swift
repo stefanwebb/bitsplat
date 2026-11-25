@@ -1242,6 +1242,13 @@ final class Renderer {
             runEffect(kernel)
         }
         if onArtGrid, effects.ambientOcclusion > 0 { runEffect(ambientOcclusionKernel) }
+        if onArtGrid, effects.grade.active, let kernel = gradeKernel {
+            var grade = effects.grade.uniforms()
+            if effects.grade.lutPath != nil, lookupTable(for: effects.grade.lutPath) == nil { grade.lutMix = 0 }
+            encoder.setBytes(&grade, length: MemoryLayout<GradeUniforms>.stride, index: 1)
+            encoder.setTexture(lut ?? noLUT, index: 4)
+            runEffect(kernel)
+        }
         if onArtGrid, effects.bloom > 0 || effects.halation > 0, let bright = bloomBrightKernel, let blur = bloomBlurKernel, let add = bloomAddKernel,
            let scratch = scratchTextures(width: drawWidth, height: drawHeight), let current = sceneColor {
             finish.bloom = effects.bloom
@@ -1596,6 +1603,41 @@ final class Renderer {
     private lazy var bloomBlurKernel = try? makeKernel("bloomBlur")
     private lazy var bloomAddKernel = try? makeKernel("bloomAdd")
     private lazy var chromaticKernel = try? makeKernel("chromatic")
+    private lazy var gradeKernel = try? makeKernel("grade")
+    private var lut: MTLTexture?
+    private var lutPath: String?
+    private lazy var noLUT: MTLTexture? = {
+        let descriptor = MTLTextureDescriptor()
+        descriptor.textureType = .type3D
+        descriptor.pixelFormat = .rgba32Float
+        descriptor.width = 2; descriptor.height = 2; descriptor.depth = 2
+        return device.makeTexture(descriptor: descriptor)
+    }()
+
+    /// The 3D look-up table in a .cube file, read once and kept on the GPU.
+    private func lookupTable(for path: String?) -> MTLTexture? {
+        guard let path else { return nil }
+        if path == lutPath { return lut }
+        lutPath = path
+        lut = nil
+        do {
+            let (size, entries) = try GradeOptions.readCube(path)
+            let descriptor = MTLTextureDescriptor()
+            descriptor.textureType = .type3D
+            descriptor.pixelFormat = .rgba32Float
+            descriptor.width = size; descriptor.height = size; descriptor.depth = size
+            descriptor.usage = .shaderRead
+            guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+            entries.withUnsafeBytes {
+                texture.replace(region: MTLRegionMake3D(0, 0, 0, size, size, size), mipmapLevel: 0, slice: 0, withBytes: $0.baseAddress!,
+                                bytesPerRow: size * 16, bytesPerImage: size * size * 16)
+            }
+            lut = texture
+        } catch {
+            FileHandle.standardError.write(Data("warning: \(error.localizedDescription)\n".utf8))
+        }
+        return lut
+    }
     private lazy var glitchKernel = try? makeKernel("glitch")
     private lazy var pixelSortKernel = try? makeKernel("pixelSort")
     private var scratch: (MTLTexture, MTLTexture)?

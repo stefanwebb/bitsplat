@@ -705,3 +705,73 @@ kernel void pixelSort(uint2 group [[threadgroup_position_in_grid]],
     if (live) out.write(colors[x], uint2(x, row));
     else if (x < f.size.x && row < f.size.y) out.write(image.read(uint2(x, row)), uint2(x, row));
 }
+
+// MARK: Colour grading
+//
+// Before the palette: exposure, white balance, contrast, saturation, lift,
+// gamma and gain, then curves, then a 3D look-up table, in that order.
+// Must match `GradeUniforms` in Effects.swift.
+struct Grade {
+    float4 lift;           // rgb, added to the shadows
+    float4 gamma;          // rgb, bends the mid-tones
+    float4 gain;           // rgb, scales the highlights
+    float4 curves[4][8];   // master, red, green, blue: up to eight points each, x and y in .xy
+    uint curvePoints[4];   // points in each curve, 0 for none
+    float exposure;        // stops
+    float temperature;     // -1 cool to 1 warm
+    float tint;            // -1 green to 1 magenta
+    float contrast;        // 1 for none
+    float saturation;      // 1 for none
+    float lutMix;          // how much of the look-up table, 0 for none
+    float pad0, pad1;
+};
+
+// A curve through its points, smooth and without overshoot (monotone cubic
+// interpolation, Fritsch-Carlson), flat beyond its ends.
+static inline float curveAt(float x, constant float4 *points, uint count) {
+    if (count == 0) return x;
+    if (x <= points[0].x) return points[0].y;
+    if (x >= points[count - 1].x) return points[count - 1].y;
+    uint i = 0;
+    while (i + 2 < count && x > points[i + 1].x) i++;
+    float2 a = points[i].xy, b = points[i + 1].xy;
+    float h = max(b.x - a.x, 1e-5), delta = (b.y - a.y) / h;
+    float m0 = delta, m1 = delta;
+    if (i > 0) { float2 p = points[i - 1].xy; float d = (a.y - p.y) / max(a.x - p.x, 1e-5); m0 = d * delta > 0.0 ? 2.0 / (1.0 / d + 1.0 / delta) : 0.0; }
+    if (i + 2 < count) { float2 n = points[i + 2].xy; float d = (n.y - b.y) / max(n.x - b.x, 1e-5); m1 = d * delta > 0.0 ? 2.0 / (1.0 / d + 1.0 / delta) : 0.0; }
+    float t = (x - a.x) / h, t2 = t * t, t3 = t2 * t;
+    return (2.0 * t3 - 3.0 * t2 + 1.0) * a.y + (t3 - 2.0 * t2 + t) * h * m0 + (-2.0 * t3 + 3.0 * t2) * b.y + (t3 - t2) * h * m1;
+}
+
+kernel void grade(uint2 pixel [[thread_position_in_grid]],
+                  texture2d<float, access::read> color [[texture(0)]],
+                  texture2d<float, access::read> depth [[texture(1)]],
+                  texture2d<float, access::read> normal [[texture(2)]],
+                  texture2d<float, access::write> out [[texture(3)]],
+                  texture3d<float, access::sample> lut [[texture(4)]],
+                  constant Finish &f [[buffer(0)]],
+                  constant Grade &g [[buffer(1)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    float4 c = color.read(pixel);
+    // Exposure and white balance act on light, so in linear terms.
+    float3 light = linearFromDisplay(saturate(c.rgb)) * exp2(g.exposure);
+    light *= float3(1.0 + 0.12 * g.temperature, 1.0 - 0.08 * g.tint, 1.0 - 0.12 * g.temperature) * float3(1.0 + 0.04 * g.tint, 1.0, 1.0 + 0.04 * g.tint);
+    float3 rgb = displayFromLinear(light);
+    rgb = (rgb - 0.5) * g.contrast + 0.5;
+    float grey = luminance(rgb);
+    rgb = mix(float3(grey), rgb, g.saturation);
+    rgb = saturate(rgb);
+    rgb = g.gain.rgb * pow(saturate(rgb + g.lift.rgb * (1.0 - rgb)), 1.0 / max(g.gamma.rgb, 0.01));
+    rgb = saturate(rgb);
+    for (uint channel = 0; channel < 3; channel++) {
+        float v = curveAt(rgb[channel], g.curves[0], g.curvePoints[0]);
+        rgb[channel] = curveAt(v, g.curves[channel + 1], g.curvePoints[channel + 1]);
+    }
+    if (g.lutMix > 0.0) {
+        constexpr sampler linear(filter::linear, address::clamp_to_edge);
+        float size = float(lut.get_width());
+        float3 at = (saturate(rgb) * (size - 1.0) + 0.5) / size;     // texel centres
+        rgb = mix(rgb, lut.sample(linear, at).rgb, g.lutMix);
+    }
+    out.write(float4(saturate(rgb), c.a), pixel);
+}
