@@ -993,7 +993,7 @@ final class Renderer {
                         shape: options.pixel.splatShape.code,
                         motion: options.motion.code, motionSpeed: options.motionSpeed, motionAmount: options.motionAmount,
                         detailStrength: options.detailTiles,
-                        lampCount: UInt32(options.lamps.count),
+                        lampCount: UInt32(options.allLamps.count),
                         sun: options.sun * sunUp,
                         specular: options.material.specular, roughness: options.material.roughness,
                         metallic: options.material.metallic, clearcoat: options.material.clearcoat,
@@ -1249,10 +1249,10 @@ final class Renderer {
             encoder.setBytes(&sky, length: MemoryLayout<SkyUniforms>.stride, index: 1)
             runEffect(kernel)
         }
-        if onArtGrid, let level = effects.water, let kernel = waterKernel {
+        if onArtGrid, effects.hasWater, let kernel = waterKernel {
             let (center, radius) = sceneBounds()
             finish.sceneRadius = radius
-            finish.waterLevel = center.y - radius + level * radius
+            finish.waterLevel = effects.water.map { center.y - radius + $0 * radius } ?? effects.waterLevel ?? 0
             // Red is lost first, then green: clarity is how far blue carries.
             finish.waterAbsorb = SIMD4(SIMD3<Float>(4.5, 1.6, 1.0) / (effects.waterClarity * radius), 0)
             finish.waterTint = SIMD4(0.04, 0.16, 0.22, 1)
@@ -1326,7 +1326,7 @@ final class Renderer {
                 encoder.setBuffer(rangeBuffer, offset: 0, index: 1)
                 encoder.setBuffer(rangeBuffer, offset: 0, index: 2)
             }
-            let lamps = options.lamps.map { $0.gpu(view: view, center: center, radius: radius) }
+            let lamps = options.allLamps.map { $0.gpu(view: view, center: center, radius: radius) }
             finish.lampCount = UInt32(lamps.count)
             if !lamps.isEmpty, let buffer = lamps.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {
                 encoder.setBuffer(buffer, offset: 0, index: 3)
@@ -1591,7 +1591,7 @@ final class Renderer {
         encoder.setBytes(&sky, length: MemoryLayout<SkyUniforms>.stride, index: 16)
         encoder.setBuffer(uniforms.shadowSize > 0 ? glassMap : rangeBuffer, offset: 0, index: 17)
         let framing = sceneBounds()
-        let lamps = options.lamps.map { $0.gpu(view: view, center: framing.center, radius: framing.radius) }
+        let lamps = options.allLamps.map { $0.gpu(view: view, center: framing.center, radius: framing.radius) }
         if !lamps.isEmpty, let buffer = lamps.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {
             encoder.setBuffer(buffer, offset: 0, index: 13)
         } else {

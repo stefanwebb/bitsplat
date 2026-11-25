@@ -33,6 +33,10 @@ struct EffectOptions: Equatable {
     /// for none), with `waterClarity` radii of clear sight down through it
     /// and foam where it is shallower than `waterFoam` radii.
     var water: Float?
+    /// The height of the scene's own water in the world, set by the scene on
+    /// show; `water` overrides it.
+    var waterLevel: Float?
+    var hasWater: Bool { water != nil || waterLevel != nil }
     var waterClarity: Float = 0.5
     var waterFoam: Float = 0.04
     /// Glass: splats less opaque than this refract and tint what lies behind
@@ -83,11 +87,11 @@ struct EffectOptions: Equatable {
     var finishing: Bool { chromatic > 0 || glitch > 0 || pixelSort != nil || letterbox > 0 || fade > 0 || visionSimulate != .none }
 
     /// Whether any effect is on, which puts the image through the art grid.
-    var active: Bool { needsSurface || sky.on || water != nil || glassBelow > 0 || bloom > 0 || halation > 0 || finishing || grade.active || ascii > 0 || visionRepair != .none }
+    var active: Bool { needsSurface || sky.on || hasWater || glassBelow > 0 || bloom > 0 || halation > 0 || finishing || grade.active || ascii > 0 || visionRepair != .none }
     /// Whether the sun's shadow map is wanted.
     var needsShadowMap: Bool { scatter > 0 }
     /// Whether the effects need each pixel's depth and normal.
-    var needsSurface: Bool { ambientOcclusion > 0 || contactShadows > 0 || fog > 0 || scatter > 0 || water != nil }
+    var needsSurface: Bool { ambientOcclusion > 0 || contactShadows > 0 || fog > 0 || scatter > 0 || hasWater }
 
     static let usage = SkyOptions.usage + " " + GradeOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE] [--fog DENSITY] [--fog-falloff RADII] [--fog-bands N] [--fog-color R,G,B] [--sunbeams S] [--water HEIGHT] [--water-clarity RADII] [--water-foam RADII] [--glass-below OPACITY] [--bloom S] [--bloom-threshold T] [--bloom-radius PIXELS] [--halation S] [--chromatic S] [--glitch S] [--pixel-sort THRESHOLD] [--letterbox ASPECT] [--fade A[,R,G,B]] [--ascii CELL] [--step-fps N] [--repair-vision protan|deutan|tritan] [--simulate-vision protan|deutan|tritan]"
 

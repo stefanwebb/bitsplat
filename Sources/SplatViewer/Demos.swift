@@ -14,8 +14,23 @@ struct DemoModel {
     /// How far from the camera its horizon begins, if it has one: nothing
     /// beyond is given a pixel-art outline.
     var horizon: Float? = nil
+    /// Its own lamps at a moment in time (nil for the rest pose), in the
+    /// world's units: they can move with its bones and flicker.
+    var lamps: ((Float?) -> [Lamp])? = nil
+    /// The height of its water, if it has any.
+    var water: Float? = nil
 
-    static let names = ["anemone", "tree", "crystals", "fish", "fox", "meadow", "castle", "trireme", "chapel"]
+    /// Options a scene asks for when it is chosen, as on the command line:
+    /// its sky, its fog, shadows and the like. They come before whatever
+    /// else is given, so anything can be overridden.
+    static let defaults: [String: String] = [
+        "tavern": "--lit --shadows --ambient 0.26 --sun-position 196,33 --glass-below 0.6 --sunbeams 0.35 --bounce 0.8 --contact-shadows 0.5 --ao 0.5 --bloom 0.45 --bloom-threshold 0.7",
+        "temple": "--lit --shadows --sky --clouds 0.3 --horizon-bands 3 --ambient 0.32 --ao 0.4 --water-clarity 0.4 --water-foam 0.03",
+        "adventurer": "--lit --shadows --sun 0.2 --ambient 0.2 --contact-shadows 0.4 --bloom 0.6 --bloom-threshold 0.5 --fog 0.25 --fog-falloff 3 --fog-color 0.02,0.03,0.06",
+    ]
+    static func defaultArguments(for name: String) -> [String] { (defaults[name] ?? "").split(separator: " ").map(String.init) }
+
+    static let names = ["anemone", "tree", "crystals", "fish", "fox", "meadow", "castle", "trireme", "chapel", "tavern", "temple", "adventurer"]
 
     static func named(_ name: String) -> DemoModel? {
         switch name {
@@ -30,6 +45,9 @@ struct DemoModel {
         case "castle": return LowPoly.castle()
         case "trireme": return LowPoly.trireme()
         case "chapel": return LowPoly.chapel()
+        case "tavern": return LowPoly.tavern()
+        case "temple": return LowPoly.temple()
+        case "adventurer": return LowPoly.adventurer()
         default: return nil
         }
     }

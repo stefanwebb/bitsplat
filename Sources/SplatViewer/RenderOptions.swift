@@ -112,6 +112,10 @@ struct RenderOptions: Equatable {
     /// Lamps besides the sun: point, spot and area lamps, placed in units of
     /// the scene's radius from its centre.
     var lamps: [Lamp] = []
+    /// The scene's own lamps, set by the scene on show and moved by it as it
+    /// is posed: a hearth, a lantern in a hand.
+    var sceneLamps: [Lamp] = []
+    var allLamps: [Lamp] { lamps + sceneLamps }
     /// The sun's strength with lighting on: 1 by day, 0 for a night lit
     /// only by the ambient level and the lamps.
     var sun: Float = 1

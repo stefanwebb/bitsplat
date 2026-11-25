@@ -119,7 +119,9 @@ final class ViewerView: MTKView, MTKViewDelegate {
         do {
             while let argument = arguments.popFirst() {
                 switch argument {
-                case "--demo": name = arguments.popFirst()
+                case "--demo":
+                    name = arguments.popFirst()
+                    arguments = (DemoModel.defaultArguments(for: name ?? "") + arguments)[...]
                 case "--yaw": view.yaw = Float(arguments.popFirst() ?? "")
                 case "--pitch": view.pitch = Float(arguments.popFirst() ?? "")
                 case "--zoom": view.zoom = Float(arguments.popFirst() ?? "") ?? 1

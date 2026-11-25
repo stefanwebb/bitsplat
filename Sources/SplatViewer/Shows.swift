@@ -69,6 +69,18 @@ struct Show {
         Show("chapel", "Stained glass: panes tint what is seen through them and stain the sunlight they pass, in a haze of sunbeams, by a brazier's lamp",
              "--demo chapel --lit --shadows --ambient 0.3 --sun-position 172,34 --sky --glass-below 0.6 --sunbeams 0.5 --lamp 0.35,-0.3,0.35,1,0.55,0.2,0.9 --bloom 0.4 --bloom-threshold 0.7 --yaw 0.35 --pitch 0.2 --zoom 0.8"),
 
+        // Scenes for a game, which carry their own lamps, water and settings
+        Show("tavern", "A tavern by firelight: the hearth, candles and lantern are the scene's own lamps, the window and bottles glass",
+             "--demo tavern --time 1 --zoom 0.8"),
+        Show("temple", "A flooded temple: steps, a tiled court and a fallen column seen through the scene's own water",
+             "--demo temple --time 1 --pitch 0.4"),
+        Show("adventurer", "An adventurer walking at night: the lantern's light is carried by the hand that holds it",
+             "--demo adventurer --time 0.4 --yaw 1.1 --pitch 0.2"),
+        Show("adventurer-pixels", "The same walk as pixel art, on colour ramps that the lantern steps up, at twelve frames a second",
+             "--demo adventurer --pixel-art --ramps --pixels-across 110 --palette model --palette-size 24 --part-lines --step-fps 12 --fog 0 --bloom 0 --sun 0.7 --time 0.4 --yaw 1.1 --pitch 0.2"),
+        Show("tavern-pixels", "The tavern as pixel art, in 32 colours fitted to its firelight",
+             "--demo tavern --pixel-art --palette model --palette-size 32 --time 1 --zoom 0.8"),
+
         // The finished picture
         Show("film", "A film look: the dusk grade, halation, letterbox bars and a little chromatic aberration",
              "--demo trireme --lit --grade dusk --contrast 1.1 --halation 0.5 --bloom 0.3 --bloom-threshold 0.6 --letterbox 2.35 --chromatic 0.6 --time 2"),

@@ -16,6 +16,9 @@ struct Lamp: Equatable {
     var angle: Float = 0.5                      // a spot's half-angle, radians
     var cookie = Cookie.none
     var size = SIMD2<Float>(0.5, 0.5)           // an area lamp's width and height
+    /// A scene's own lamp: its position, range and size are in the world's
+    /// units and places, not in scene radii from the centre.
+    var absolute = false
 
     /// Parses the numbers after --lamp, --spot or --area.
     static func parse(kind: Kind, _ text: String) throws -> Lamp {
@@ -51,6 +54,7 @@ struct Lamp: Equatable {
 
     /// The lamp as the cull pass reads it, in view space.
     func gpu(view: simd_float4x4, center: SIMD3<Float>, radius: Float) -> GPULamp {
+        let (center, radius) = absolute ? (SIMD3<Float>.zero, Float(1)) : (center, radius)
         func point(_ p: SIMD3<Float>) -> SIMD3<Float> { (view * SIMD4(center + p * radius, 1)).xyz }
         func direction(_ d: SIMD3<Float>) -> SIMD3<Float> { simd_normalize((view * SIMD4(d, 0)).xyz) }
         let at = point(position)

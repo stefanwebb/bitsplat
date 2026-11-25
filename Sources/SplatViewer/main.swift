@@ -91,6 +91,7 @@ while let argument = arguments.popFirst() {
             fail("--demo expects one of: \(SceneContent.demos.joined(separator: ", "))")
         }
         demo = name
+        arguments = (DemoModel.defaultArguments(for: name) + arguments)[...]      // what the scene asks for, then whatever follows
     case "--yaw":
         guard let angle = Float(arguments.popFirst() ?? "") else { fail("--yaw expects radians") }
         snapshotYaw = angle
