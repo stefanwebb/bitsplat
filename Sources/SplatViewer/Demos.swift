@@ -588,8 +588,8 @@ enum LowPoly {
             }
             for gust in 0..<gusts {
                 let phase = Float(gust) / Float(gusts) * 2 * .pi
-                let push = 0.035 + 0.075 * sin(time * 2.0 - phase) + 0.025 * sin(time * 4.3 - 2 * phase + 1)
-                bones[windBone + gust] = .translation(wind * push + acrossWind * 0.02 * sin(time * 3.1 + phase))
+                let push = 0.02 + 0.03 * sin(time * 2.0 - phase) + 0.01 * sin(time * 4.3 - 2 * phase + 1)
+                bones[windBone + gust] = .translation(wind * push + acrossWind * 0.008 * sin(time * 3.1 + phase))
             }
             return bones
         }
