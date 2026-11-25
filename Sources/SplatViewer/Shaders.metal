@@ -246,7 +246,7 @@ struct BoundSplat {
     float u, v;            // position in the triangle: v1 + u (v2 - v1) + v (v3 - v1)
     float cuu, cuv, cvv;   // covariance in (u, v) coordinates
     uint color;            // rgba, 8 bits each, r lowest
-    uint ramp;             // the number of its colour ramp
+    uint ramp;             // low 24 bits: the number of its colour ramp; high 8: how much it glows
 };
 
 // Per vertex: the weighted sum of where each of its bones would carry it.
@@ -319,7 +319,8 @@ kernel void rebuildSplats(uint id [[thread_position_in_grid]],
     s.position = origin + b.u * e1 + b.v * e2;
     s.color = b.color;
     s.rotation = packRotation(float3x3(a1, a2, normal));     // the third axis, of no extent, is the normal
-    s.scale = half4(float4(min(sqrt(lambda), 65000.0), 0, float(b.ramp)));
+    // The glow rides in the fraction of the ramp number.
+    s.scale = half4(float4(min(sqrt(lambda), 65000.0), 0, float(b.ramp & 0xFFFFFFu) + float(b.ramp >> 24) * (0.9 / 255.0)));
     splats[id] = s;
 }
 
@@ -484,7 +485,9 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
         }
         rgb = ramp[shade].rgb;
     } else if (u.flags & FLAG_LIT) {
-        rgb *= u.light.w + (1.0 - u.light.w) * 1.4 * max(dot(normal, u.light.xyz), 0.0);
+        // A splat that glows shows that share of its colour whatever the light does.
+        float glow = saturate(fract(float(half4(s.scale).w)) / 0.9);
+        rgb *= mix(u.light.w + (1.0 - u.light.w) * 1.4 * max(dot(normal, u.light.xyz), 0.0), 1.0, glow);
     }
 
     // Its plane for depth holds the points where rays near the centre's meet

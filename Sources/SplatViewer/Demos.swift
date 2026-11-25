@@ -87,6 +87,10 @@ extension SkinnedMesh {
             let a = corners[0], b = corners[index], c = corners[index + 1]
             guard simd_length(simd_cross(b - a, c - a)) > 1e-9 else { continue }
             triangles.append(SIMD3(indices[0], indices[index], indices[index + 1]))
+            grains.append(contentsOf: repeatElement(1, count: max(triangles.count - 1 - grains.count, 0)))
+            grains.append(grain)
+            glows.append(contentsOf: repeatElement(0, count: max(triangles.count - 1 - glows.count, 0)))
+            glows.append(glow)
         }
     }
 

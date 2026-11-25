@@ -17,6 +17,17 @@ struct SkinnedMesh {
     /// edges stay sharp. 0 leaves every face flat.
     var smoothing: Float = 0
     var creases: [Float] = []                   // per vertex, as `smoothing` was when it was added
+    /// How coarsely faces added from now on are covered: the model's splat
+    /// spacing is multiplied by this on them. For things only ever seen from
+    /// far off, which would otherwise get far more splats than pixels.
+    var grain: Float = 1
+    var grains: [Float] = []                    // per triangle, as `grain` was when it was added; 1 where missing
+    /// How much faces added from now on shine by themselves, 0 to 1: with
+    /// lighting on, that share of their colour is shown whatever the light
+    /// does, so at 1 they have no dark side. For things that glow or let
+    /// light through: a lamp, a cloud.
+    var glow: Float = 0
+    var glows: [Float] = []                     // per triangle, as `glow` was when it was added; 0 where missing
 
     /// The surface normal at each vertex: the normals of the triangles that
     /// meet there, averaged with each triangle's area as its weight. Vertices
@@ -72,7 +83,7 @@ struct BoundSplat {
     var cuv: Float
     var cvv: Float
     var color: UInt32       // rgba, 8 bits each, r lowest
-    var ramp: UInt32 = 0    // the number of its colour ramp; the renderer fills this in
+    var ramp: UInt32 = 0    // low 24 bits: the number of its colour ramp, which the renderer fills in; high 8: how much it glows
 }
 
 /// Must match `SkinVertex` in Shaders.metal.
@@ -97,6 +108,9 @@ struct BoundModel {
     /// How far beyond its rest pose the model can reach when posed, as a
     /// multiple of the rest pose's radius. Used for framing and sort range.
     var reach: Float = 1
+    /// What the camera should take in to begin with, if not the whole
+    /// model: for a scene whose surroundings run far beyond its subject.
+    var framing: (center: SIMD3<Float>, radius: Float)?
     /// Whether the mesh can be seen from behind (an open sheet, a leaf). If
     /// not, its triangles all face outwards and splats that face away from
     /// the camera can be skipped.
@@ -134,15 +148,17 @@ struct BoundModel {
             let a = mesh.positions[Int(triangle.x)], b = mesh.positions[Int(triangle.y)], c = mesh.positions[Int(triangle.z)]
             let longest = max(simd_distance(a, b), simd_distance(b, c), simd_distance(c, a))
             guard longest > 0, simd_length(simd_cross(b - a, c - a)) > 1e-12 else { continue }
-            let n = min(max(1, Int((longest / spacing).rounded(.up))), 64)
+            let grain = face < mesh.grains.count ? mesh.grains[face] : 1
+            let n = min(max(1, Int((longest / (spacing * grain)).rounded(.up))), 64)
             // A uniform triangle's covariance in (u, v) is [[2, -1], [-1, 2]] / 36.
             let scale = coverage * coverage / Float(n * n) / 36
+            let glow = UInt32(min(max(face < mesh.glows.count ? mesh.glows[face] : 0, 0), 1) * 255 + 0.5) << 24
             let colors = (mesh.colors[Int(triangle.x)], mesh.colors[Int(triangle.y)], mesh.colors[Int(triangle.z)])
             func add(_ u: Float, _ v: Float) {
                 let rgb = simd_clamp(colors.0 * (1 - u - v) + colors.1 * u + colors.2 * v, .zero, SIMD3(repeating: 1))
                 let bytes = SIMD4<UInt32>(SIMD4<Float>(rgb, opacity) * 255 + 0.5)
                 splats.append(BoundSplat(face: UInt32(face), u: u, v: v, cuu: 2 * scale, cuv: -scale, cvv: 2 * scale,
-                                         color: bytes.x | bytes.y << 8 | bytes.z << 16 | bytes.w << 24))
+                                         color: bytes.x | bytes.y << 8 | bytes.z << 16 | bytes.w << 24, ramp: glow))
             }
             for i in 0..<n {
                 for j in 0..<(n - i) {

@@ -297,7 +297,7 @@ final class Renderer {
         for index in skinned.indices {
             let count = models[skinned[index].model].count
             let bound = skinned[index].bound.contents().bindMemory(to: BoundSplat.self, capacity: count)
-            for splat in 0..<count { bound[splat].ramp = ramp(for: bound[splat].color) }
+            for splat in 0..<count { bound[splat].ramp = ramp(for: bound[splat].color) | bound[splat].ramp & 0xFF00_0000 }
             skinned[index].stale = true
         }
         rampsFor = (pixel.rampColors, pixel.rampSteps, pixel.hueShift, sceneColorsVersion)
@@ -602,19 +602,24 @@ final class Renderer {
                                    pose: [simd_float4x4](repeating: matrix_identity_float4x4, count: mesh.boneCount)))
             let bounds = model.bounds
             // A bound splat's covariance is J C J^T; its trace follows from the triangle's edges.
-            let widest = model.splats.reduce(Float(0)) { widest, splat in
+            func trace(_ splat: BoundSplat) -> Float {
                 let triangle = mesh.triangles[Int(splat.face)]
                 let e1 = mesh.positions[Int(triangle.y)] - mesh.positions[Int(triangle.x)]
                 let e2 = mesh.positions[Int(triangle.z)] - mesh.positions[Int(triangle.x)]
-                return max(widest, splat.cuu * simd_length_squared(e1) + 2 * splat.cuv * simd_dot(e1, e2) + splat.cvv * simd_length_squared(e2))
+                return splat.cuu * simd_length_squared(e1) + 2 * splat.cuv * simd_dot(e1, e2) + splat.cvv * simd_length_squared(e2)
             }
+            let widest = model.splats.reduce(Float(0)) { max($0, trace($1)) }
+            // As for clouds: the few largest splats (a far backdrop's, say)
+            // must not make every pixel walk its whole list.
+            let sampled = stride(from: 0, to: model.splats.count, by: max(model.splats.count / 20_000, 1)).map { trace(model.splats[$0]) }.sorted()
+            let usual = sampled.isEmpty ? widest : sampled[min(sampled.count * 95 / 100, sampled.count - 1)]
             described.append(Model(first: all.count, count: model.splats.count, center: bounds.center, radius: bounds.radius,
                                    margin: Renderer.reach(covarianceTrace: widest) * model.reach,
                                    oriented: !model.doubleSided,
                                    surface: true,
-                                   stray: Renderer.reach(covarianceTrace: widest) * 0.5,
+                                   stray: Renderer.reach(covarianceTrace: usual) * 0.5,
                                    levels: model.levels.map { (all.count + $0.splats.lowerBound, $0.splats.count, $0.spacing) },
-                                   framing: bounds))
+                                   framing: model.framing ?? bounds))
             all.append(contentsOf: [GPUSplat](repeating: .empty,
                                               count: model.splats.count))
         }
