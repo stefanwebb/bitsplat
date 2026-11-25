@@ -239,6 +239,8 @@ final class Renderer {
     private let gridBuffer: MTLBuffer           // TileGrid: the tile size in use
     private let rangeBuffer: MTLBuffer          // per tile: a TileRange
     private let presentKernel: MTLComputePipelineState
+    private let fillHolesKernel: MTLComputePipelineState
+    private let cleanPixelsKernel: MTLComputePipelineState
     private var art: ArtTargets?                // the art grid's textures, for the size last drawn
 
     /// The textures the scene is drawn into on its way to the target when the
@@ -249,6 +251,9 @@ final class Renderer {
         let surface: GBuffer                    // depth and normal on the art grid, for outlines
         let chosen: [MTLTexture]                // each pixel's palette entry, this frame and last, taking turns
         let ids: [MTLTexture]                   // which splat of which instance each pixel shows, and how deep: this frame and last, taking turns
+        let spareColor: MTLTexture              // for passes that cannot work in place: a second of each
+        let spareSurface: GBuffer
+        let spareStyled: MTLTexture
     }
 
     // Surface history: which of the two id textures the last frame wrote, and
@@ -467,6 +472,8 @@ final class Renderer {
         }
         sorter = try RadixSorter(device: device, library: library)
         presentKernel = try kernel("presentArt")
+        fillHolesKernel = try kernel("fillHoles")
+        cleanPixelsKernel = try kernel("cleanPixels")
         styliseKernel = try kernel("styliseArt")
         skinKernel = try kernel("skinVertices")
         rebuildKernel = try kernel("rebuildSplats")
@@ -546,8 +553,11 @@ final class Renderer {
         }
         guard let color = texture(.rgba16Float), let styled = texture(Renderer.colorFormat),
               let surface = Renderer.makeGBuffer(device: device, width: width, height: height),
-              let first = texture(.r8Uint), let second = texture(.r8Uint), let ids = texture(.rgba32Uint), let idsBefore = texture(.rgba32Uint) else { return nil }
-        art = ArtTargets(color: color, styled: styled, surface: surface, chosen: [first, second], ids: [ids, idsBefore])
+              let first = texture(.r8Uint), let second = texture(.r8Uint), let ids = texture(.rgba32Uint), let idsBefore = texture(.rgba32Uint),
+              let spareColor = texture(.rgba16Float), let spareStyled = texture(Renderer.colorFormat),
+              let spareSurface = Renderer.makeGBuffer(device: device, width: width, height: height) else { return nil }
+        art = ArtTargets(color: color, styled: styled, surface: surface, chosen: [first, second], ids: [ids, idsBefore],
+                         spareColor: spareColor, spareSurface: spareSurface, spareStyled: spareStyled)
         historyFrame = nil
         paletteHistory = nil
         return art
@@ -990,7 +1000,7 @@ final class Renderer {
         // Outlines are found from the depth and normal of each art pixel, and
         // dither patterns fixed to the scene from where each pixel's surface is.
         let ditherFixed = pixel.palette != .none && pixel.dither > 0 && pixel.ditherSpace != .screen
-        let artSurface = onArtGrid && (pixel.outlines || pixel.creases || ditherFixed) ? art?.surface : nil
+        let artSurface = onArtGrid && (pixel.outlines || pixel.creases || ditherFixed || pixel.fillHoles) ? art?.surface : nil
         if gBuffer != nil || artSurface != nil { uniforms.flags |= 16 }      // FLAG_GBUFFER
         // Which splat each art pixel shows, for what needs to know which object it belongs to.
         let wantsIDs = onArtGrid && (ditherFixed && pixel.ditherSpace == .object || pixel.surfaceHistory && pixel.palette != .none)
@@ -1027,7 +1037,40 @@ final class Renderer {
             MTLSize(width: drawWidth, height: drawHeight, depth: 1),
             threadsPerThreadgroup: MTLSize(width: Renderer.occlusionBlock, height: Renderer.occlusionBlock, depth: 1))
 
-        if onArtGrid, pixel.stylises, let art {
+        // Passes over whole art pixels. Those before the palette work on the
+        // scene's colour, depth and normal, those after it on the finished
+        // pixels; each that cannot work in place writes to a spare texture,
+        // which then takes the original's place.
+        func runOnGrid(_ kernel: MTLComputePipelineState) {
+            encoder.setComputePipelineState(kernel)
+            let width = kernel.threadExecutionWidth
+            encoder.dispatchThreads(MTLSize(width: drawWidth, height: drawHeight, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: width, height: kernel.maxTotalThreadsPerThreadgroup / width, depth: 1))
+        }
+        var gridSize = SIMD2(UInt32(drawWidth), UInt32(drawHeight))
+        var sceneColor = art?.color, sceneSurface = art?.surface
+        var spareColor = art?.spareColor, spareSurface = art?.spareSurface
+        func swapScene() { swap(&sceneColor, &spareColor); swap(&sceneSurface, &spareSurface) }
+        if onArtGrid, pixel.fillHoles, let current = sceneColor, let surface = sceneSurface, let spare = spareColor, let spareSurface {
+            encoder.setTexture(current, index: 0)
+            encoder.setTexture(surface.depth, index: 1)
+            encoder.setTexture(surface.normal, index: 2)
+            encoder.setTexture(spare, index: 3)
+            encoder.setTexture(spareSurface.depth, index: 4)
+            encoder.setTexture(spareSurface.normal, index: 5)
+            encoder.setBytes(&gridSize, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 0)
+            runOnGrid(fillHolesKernel)
+            swapScene()
+        }
+        if onArtGrid, pixel.cleanPixels, let current = sceneColor, let spare = spareColor {
+            encoder.setTexture(current, index: 0)
+            encoder.setTexture(spare, index: 1)
+            encoder.setBytes(&gridSize, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 0)
+            runOnGrid(cleanPixelsKernel)
+            swap(&sceneColor, &spareColor)
+        }
+        if onArtGrid, !pixel.stylises, let sceneColor { target = sceneColor }
+        if onArtGrid, pixel.stylises, let art, let sceneColor, let sceneSurface {
             updatePalette()
             updateMood()
             var stylise = StyliseUniforms(size: SIMD2(UInt32(drawWidth), UInt32(drawHeight)),
@@ -1092,10 +1135,10 @@ final class Renderer {
             encoder.setTexture(art.chosen[turn], index: 5)
             paletteHistory = (turn, anchor, pixel.palette, pixel.paletteSize, sceneColorsVersion)
             encoder.setComputePipelineState(styliseKernel)
-            encoder.setTexture(art.color, index: 0)
+            encoder.setTexture(sceneColor, index: 0)
             encoder.setTexture(art.styled, index: 1)
-            encoder.setTexture(art.surface.depth, index: 2)
-            encoder.setTexture(art.surface.normal, index: 3)
+            encoder.setTexture(sceneSurface.depth, index: 2)
+            encoder.setTexture(sceneSurface.normal, index: 3)
             encoder.setBuffer(paletteBuffer ?? rangeBuffer, offset: 0, index: 0)
             encoder.setBytes(&stylise, length: MemoryLayout<StyliseUniforms>.stride, index: 1)
             let width = styliseKernel.threadExecutionWidth

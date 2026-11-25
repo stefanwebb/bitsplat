@@ -66,3 +66,75 @@ kernel void blueNoiseRanks(uint local [[thread_index_in_threadgroup]],
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 }
+
+// MARK: Holes and stray pixels
+
+// Per art pixel, before the palette: fills pinholes. A pixel that shows
+// nothing, or something well behind both of two opposite neighbours that lie
+// on one surface, is a gap between splats rather than something seen
+// through the model; it takes the colour, depth and normal of the nearer of
+// the two.
+kernel void fillHoles(uint2 pixel [[thread_position_in_grid]],
+                      texture2d<float, access::read> color [[texture(0)]],
+                      texture2d<float, access::read> depth [[texture(1)]],
+                      texture2d<float, access::read> normal [[texture(2)]],
+                      texture2d<float, access::write> outColor [[texture(3)]],
+                      texture2d<float, access::write> outDepth [[texture(4)]],
+                      texture2d<float, access::write> outNormal [[texture(5)]],
+                      constant uint2 &size [[buffer(0)]]) {
+    if (pixel.x >= size.x || pixel.y >= size.y) return;
+    float4 c = color.read(pixel), n = normal.read(pixel);
+    float d = depth.read(pixel).r;
+    const int2 pairs[4] = { int2(1, 0), int2(0, 1), int2(1, 1), int2(1, -1) };
+    float bestDepth = INFINITY;
+    uint2 from = pixel;
+    for (uint i = 0; i < 4; i++) {
+        int2 a = int2(pixel) + pairs[i], b = int2(pixel) - pairs[i];
+        if (any(a < 0) || any(b < 0) || any(a >= int2(size)) || any(b >= int2(size))) continue;
+        if (normal.read(uint2(a)).w == 0.0 || normal.read(uint2(b)).w == 0.0) continue;
+        float da = depth.read(uint2(a)).r, db = depth.read(uint2(b)).r;
+        if (abs(da - db) > 0.1 * min(da, db)) continue;
+        if (n.w > 0.0 && d < 1.1 * max(da, db)) continue;
+        float nearer = min(da, db);
+        if (nearer < bestDepth) { bestDepth = nearer; from = uint2(da <= db ? a : b); }
+    }
+    if (bestDepth < INFINITY) {
+        c = color.read(from); n = normal.read(from); d = depth.read(from).r;
+    }
+    outColor.write(c, pixel);
+    outDepth.write(float4(d), pixel);
+    outNormal.write(n, pixel);
+}
+
+// Per art pixel, before the palette: a lone pixel clearly unlike all four of
+// its neighbours, three or more of which look alike, takes their colour.
+// Before the palette, so that dither patterns, whose dots are lone by
+// design, are made afterwards and left alone.
+kernel void cleanPixels(uint2 pixel [[thread_position_in_grid]],
+                        texture2d<float, access::read> image [[texture(0)]],
+                        texture2d<float, access::write> cleaned [[texture(1)]],
+                        constant uint2 &size [[buffer(0)]]) {
+    if (pixel.x >= size.x || pixel.y >= size.y) return;
+    float4 c = image.read(pixel);
+    if (pixel.x == 0 || pixel.y == 0 || pixel.x + 1 >= size.x || pixel.y + 1 >= size.y) { cleaned.write(c, pixel); return; }
+    float3 around[4] = { image.read(pixel + uint2(1, 0)).rgb, image.read(pixel - uint2(1, 0)).rgb,
+                         image.read(pixel + uint2(0, 1)).rgb, image.read(pixel - uint2(0, 1)).rgb };
+    float3 lab = oklab(saturate(c.rgb));
+    float3 labs[4];
+    bool lone = true;
+    for (uint i = 0; i < 4; i++) {
+        labs[i] = oklab(saturate(around[i]));
+        lone = lone && distance(labs[i], lab) > 0.08;
+    }
+    if (lone) {
+        for (uint i = 0; i < 4; i++) {
+            uint agree = 0;
+            float3 sum = float3(0);
+            for (uint j = 0; j < 4; j++) {
+                if (distance(labs[j], labs[i]) <= 0.03) { agree++; sum += around[j]; }
+            }
+            if (agree >= 3) { c.rgb = sum / float(agree); break; }
+        }
+    }
+    cleaned.write(c, pixel);
+}

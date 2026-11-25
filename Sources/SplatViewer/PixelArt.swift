@@ -78,6 +78,13 @@ struct PixelArtOptions: Equatable {
     /// movement uncovers starts afresh. It follows turns and moving objects,
     /// where `hysteresis` follows only pans.
     var surfaceHistory = false
+    /// Fill pinholes: a pixel that shows nothing, or something far behind,
+    /// between two neighbours on one surface takes the nearer one's colour.
+    var fillHoles = false
+    /// Clean up stray pixels: before the palette (so that dithering is left
+    /// alone), a lone pixel clearly unlike all four neighbours, three of
+    /// which look alike, takes their colour.
+    var cleanPixels = false
     /// Ordered dithering, 0 to 1: a colour between two palette entries
     /// becomes a 4 x 4 pattern of both. At 1 every in-between colour is
     /// mixed in proportion; lower values mix only those near the midpoint,
@@ -245,7 +252,7 @@ struct PixelArtOptions: Equatable {
     var usesArtGrid: Bool { pixelSize > 1 || tiedToModel || stylises }
 
     /// Whether the image needs the pass that works on finished art pixels.
-    var stylises: Bool { palette != .none || outlines || creases }
+    var stylises: Bool { palette != .none || outlines || creases || fillHoles || cleanPixels }
 
     var summary: [String] {
         ["0  pixel-art preset",
@@ -267,7 +274,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--surface-history] [--dither-pattern bayer|blue] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--surface-history] [--fill-holes] [--clean-pixels] [--dither-pattern bayer|blue] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
@@ -323,6 +330,8 @@ struct PixelArtOptions: Equatable {
             mood = choice
         case "--hysteresis": hysteresis = true
         case "--surface-history": surfaceHistory = true
+        case "--fill-holes": fillHoles = true
+        case "--clean-pixels": cleanPixels = true
         case "--dither-pattern":
             guard let choice = DitherPattern(rawValue: value() ?? "") else { throw LoadError("--dither-pattern expects bayer or blue") }
             ditherPattern = choice
