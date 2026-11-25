@@ -75,6 +75,24 @@ struct PixelArtOptions: Equatable {
     /// mixed in proportion; lower values mix only those near the midpoint,
     /// for larger flat areas; 0 turns it off.
     var dither: Float = 0.5
+    /// The pattern dithering thresholds by: the 4 x 4 ordered pattern, or
+    /// blue noise, evenly spread dots with no grid to them.
+    var ditherPattern = DitherPattern.bayer
+    /// What the pattern is fixed to: the screen (laid out from the scene's
+    /// anchor), a lattice in the world, a lattice in each object, or a plane
+    /// facing the camera that turns only in steps of 45 degrees. Fixed to
+    /// the scene, the pattern stays on surfaces as the camera moves.
+    var ditherSpace = DitherSpace.screen
+
+    enum DitherPattern: String, CaseIterable {
+        case bayer, blue
+        var code: UInt32 { self == .bayer ? 0 : 1 }
+    }
+
+    enum DitherSpace: String, CaseIterable {
+        case screen, world, object, view
+        var code: UInt32 { UInt32(DitherSpace.allCases.firstIndex(of: self)!) }
+    }
 
     enum Palette: String, CaseIterable {
         case none
@@ -231,7 +249,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--dither-pattern bayer|blue] [--dither-space screen|world|object|view] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
@@ -286,6 +304,12 @@ struct PixelArtOptions: Equatable {
             }
             mood = choice
         case "--hysteresis": hysteresis = true
+        case "--dither-pattern":
+            guard let choice = DitherPattern(rawValue: value() ?? "") else { throw LoadError("--dither-pattern expects bayer or blue") }
+            ditherPattern = choice
+        case "--dither-space":
+            guard let choice = DitherSpace(rawValue: value() ?? "") else { throw LoadError("--dither-space expects screen, world, object or view") }
+            ditherSpace = choice
         case "--dither":
             guard let amount = Float(value() ?? ""), (0...1).contains(amount) else { throw LoadError("--dither expects an amount from 0 to 1") }
             dither = amount
@@ -342,6 +366,13 @@ struct StyliseUniforms {
     var history: SIMD2<Int32> = .zero   // how far that pixel has moved since last frame
     var background: SIMD4<Float> = .zero    // what shows where nothing is drawn
     var horizon: Float = .infinity          // nothing farther off than this is outlined
+    var ditherPattern: UInt32 = 0
+    var ditherSpace: UInt32 = 0
+    var cell: Float = 1                     // the pattern's cell in world, object and view space, in world units
+    var focal: Float = 1                    // the art grid's focal length, and the shift it was drawn with
+    var shift: SIMD2<Float> = .zero
+    var viewToWorld = matrix_identity_float4x4
+    var viewToSnapped = matrix_identity_float4x4
 }
 
 /// Colour in OKLab, where distances match how different colours look.

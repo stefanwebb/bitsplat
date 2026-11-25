@@ -39,6 +39,15 @@ struct Uniforms {
 struct SplatSurface {
     var plane: (Float, Float, Float)
     var normal: UInt32
+    var splat: UInt32
+    var instance: UInt32
+}
+
+/// Must match `DitherInstance` in Shaders.metal.
+struct DitherInstance {
+    var viewToObject: simd_float4x4
+    var cell: Float
+    var pad: (Float, Float, Float) = (0, 0, 0)
 }
 
 /// Textures the rasteriser can fill alongside the image, for an engine to
@@ -239,7 +248,13 @@ final class Renderer {
         let styled: MTLTexture                  // after the pass that works on finished art pixels
         let surface: GBuffer                    // depth and normal on the art grid, for outlines
         let chosen: [MTLTexture]                // each pixel's palette entry, this frame and last, taking turns
+        let ids: MTLTexture                     // which splat of which instance each pixel shows
     }
+
+    /// Ranks of a 64 x 64 blue-noise tile, made on the GPU at start-up.
+    static let blueNoiseSide = 64               // must match BLUE_SIDE
+    private let blueNoise: MTLBuffer
+    private let noIDs: MTLTexture               // bound when no ids are asked for
 
     // The palette in use, rebuilt when the choice or the scene's colours change.
     private let styliseKernel: MTLComputePipelineState
@@ -475,6 +490,23 @@ final class Renderer {
             throw LoadError("Could not create the G-buffer textures.")
         }
         noGBuffer = none
+        let idDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg32Uint, width: 1, height: 1, mipmapped: false)
+        idDescriptor.usage = [.shaderWrite, .shaderRead]
+        guard let noIDs = device.makeTexture(descriptor: idDescriptor),
+              let blueNoise = device.makeBuffer(length: Renderer.blueNoiseSide * Renderer.blueNoiseSide * 2, options: .storageModeShared) else {
+            throw LoadError("Could not create the renderer's textures.")
+        }
+        self.noIDs = noIDs
+        self.blueNoise = blueNoise
+        // The blue-noise tile, once: one thread group of 1024 does it all.
+        let blueKernel = try kernel("blueNoiseRanks")
+        if let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() {
+            encoder.setComputePipelineState(blueKernel)
+            encoder.setBuffer(blueNoise, offset: 0, index: 0)
+            encoder.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1024, height: 1, depth: 1))
+            encoder.endEncoding()
+            commands.commit()
+        }
         _ = try rasterKernel([])
     }
 
@@ -508,8 +540,8 @@ final class Renderer {
         }
         guard let color = texture(.rgba16Float), let styled = texture(Renderer.colorFormat),
               let surface = Renderer.makeGBuffer(device: device, width: width, height: height),
-              let first = texture(.r8Uint), let second = texture(.r8Uint) else { return nil }
-        art = ArtTargets(color: color, styled: styled, surface: surface, chosen: [first, second])
+              let first = texture(.r8Uint), let second = texture(.r8Uint), let ids = texture(.rg32Uint) else { return nil }
+        art = ArtTargets(color: color, styled: styled, surface: surface, chosen: [first, second], ids: ids)
         paletteHistory = nil
         return art
     }
@@ -792,7 +824,8 @@ final class Renderer {
                                       normal2: SIMD4(normal.columns.2, 0),
                                       eye: modelView.inverse.columns.3,
                                       first: UInt32(first), splat: UInt32(level.first), count: UInt32(level.count),
-                                      flags: (model.oriented && options.cullBackFaces ? 1 : 0) | (moved ? 2 : 0) | (model.surface ? 4 : 0)))
+                                      flags: (model.oriented && options.cullBackFaces ? 1 : 0) | (moved ? 2 : 0) | (model.surface ? 4 : 0),
+                                      index: UInt32(index)))
             first += level.count
         }
         return placed
@@ -947,9 +980,14 @@ final class Renderer {
             preparedFor = (view, size, options, sceneVersion)
         }
 
-        // Outlines are found from the depth and normal of each art pixel.
-        let artSurface = onArtGrid && (pixel.outlines || pixel.creases) ? art?.surface : nil
+        // Outlines are found from the depth and normal of each art pixel, and
+        // dither patterns fixed to the scene from where each pixel's surface is.
+        let ditherFixed = pixel.palette != .none && pixel.dither > 0 && pixel.ditherSpace != .screen
+        let artSurface = onArtGrid && (pixel.outlines || pixel.creases || ditherFixed) ? art?.surface : nil
         if gBuffer != nil || artSurface != nil { uniforms.flags |= 16 }      // FLAG_GBUFFER
+        // Which splat each art pixel shows, for what needs to know which object it belongs to.
+        let wantsIDs = onArtGrid && ditherFixed && pixel.ditherSpace == .object
+        if wantsIDs { uniforms.flags |= 2048 }                               // FLAG_IDS
         let recordOcclusion = options.occlusionCulling && count > 0 && occlusionBuffer != nil
         var features: RasterFeatures = []
         if options.sortWindow { features.insert([.window, .trackDepth]) }
@@ -968,6 +1006,7 @@ final class Renderer {
         encoder.setTexture(target, index: 0)
         encoder.setTexture((gBuffer ?? artSurface ?? noGBuffer).depth, index: 1)
         encoder.setTexture((gBuffer ?? artSurface ?? noGBuffer).normal, index: 2)
+        encoder.setTexture(wantsIDs ? art?.ids : noIDs, index: 3)
         encoder.setBuffer(surfaceBuffer ?? rangeBuffer, offset: 0, index: 5)
         encoder.setBuffer(projectedBuffer ?? rangeBuffer, offset: 0, index: 0)   // placeholders when nothing is loaded
         encoder.setBuffer(count > 0 ? entryBuffers[0] : rangeBuffer, offset: 0, index: 1)
@@ -988,7 +1027,29 @@ final class Renderer {
                                           chromaWeight: paletteMatch.chromaWeight, lightnessScale: paletteMatch.lightnessScale,
                                           lightnessOffset: paletteMatch.lightnessOffset,
                                           outlines: (pixel.outlines ? 1 : 0) | (pixel.creases ? 2 : 0),
-                                          anchor: anchor, background: options.background, horizon: options.horizon ?? .infinity)
+                                          anchor: anchor, background: options.background, horizon: options.horizon ?? .infinity,
+                                          ditherPattern: pixel.ditherPattern.code, ditherSpace: pixel.ditherSpace.code,
+                                          focal: uniforms.focal, shift: uniforms.shift, viewToWorld: view.inverse)
+            // A pattern fixed to the scene has cells about an art pixel across
+            // where the scene is, in steps of a power of two so that they keep
+            // their size while the camera moves a little.
+            let sceneDepth = max(-(view * SIMD4(sceneBounds().center, 1)).z, uniforms.near)
+            stylise.cell = exp2((log2(sceneDepth / uniforms.focal)).rounded())
+            var snappedCamera = camera
+            snappedCamera.yaw = (camera.yaw / (.pi / 4)).rounded() * (.pi / 4)
+            snappedCamera.pitch = (camera.pitch / (.pi / 4)).rounded() * (.pi / 4)
+            var snappedRotation = snappedCamera.viewMatrix
+            snappedRotation.columns.3 = SIMD4(0, 0, 0, 1)
+            stylise.viewToSnapped = snappedRotation * view.inverse
+            let ditherInstances = (instances.isEmpty ? [SplatInstance(model: 0, transform: matrix_identity_float4x4)] : instances).map { instance -> DitherInstance in
+                DitherInstance(viewToObject: (view * instance.transform).inverse,
+                               cell: stylise.cell / max(instance.transform.linear.largestStretch, 1e-6))
+            }
+            encoder.setTexture(art.ids, index: 6)
+            if let buffer = ditherInstances.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 16), options: .storageModeShared) }) {
+                encoder.setBuffer(buffer, offset: 0, index: 2)
+            }
+            encoder.setBuffer(blueNoise, offset: 0, index: 3)
             // Last frame's palette choices can be used if there was a last
             // frame on this grid with this palette.
             var turn = 0

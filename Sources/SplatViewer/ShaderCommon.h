@@ -1,0 +1,91 @@
+// Definitions shared by Shaders.metal (the renderer) and Effects.metal (the
+// passes that work on the finished image).
+#pragma once
+#include <metal_stdlib>
+using namespace metal;
+
+static inline uint packNormal(float3 n) {
+    uint3 q = uint3(round(saturate(n * 0.5 + 0.5) * 1023.0));
+    return q.x | q.y << 10 | q.z << 20;
+}
+
+static inline float3 unpackNormal(uint packed) {
+    float3 q = float3(packed & 1023u, (packed >> 10) & 1023u, (packed >> 20) & 1023u);
+    return normalize(q / 1023.0 * 2.0 - 1.0);
+}
+
+// Display-space (sRGB-encoded) rgb to OKLab, where distances match how
+// different colours look. Must match `OKLab` in PixelArt.swift.
+static inline float3 oklab(float3 srgb) {
+    float3 c = select(pow((srgb + 0.055) / 1.055, float3(2.4)), srgb / 12.92, srgb <= 0.04045);
+    float3 lms = pow(max(float3(0.4122214708 * c.x + 0.5363325363 * c.y + 0.0514459929 * c.z,
+                                0.2119034982 * c.x + 0.6806995451 * c.y + 0.1073969566 * c.z,
+                                0.0883024619 * c.x + 0.2817188376 * c.y + 0.6299787005 * c.z), 0.0), float3(1.0 / 3.0));
+    return float3(0.2104542553 * lms.x + 0.7936177850 * lms.y - 0.0040720468 * lms.z,
+                  1.9779984951 * lms.x - 2.4285922050 * lms.y + 0.4505937099 * lms.z,
+                  0.0259040371 * lms.x + 0.7827717662 * lms.y - 0.8086757660 * lms.z);
+}
+
+// OKLab back to display-space rgb, clipped to the gamut.
+static inline float3 fromOklab(float3 lab) {
+    float3 lms = float3(lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z,
+                        lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z,
+                        lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z);
+    lms = lms * lms * lms;
+    float3 c = saturate(float3(4.0767416621 * lms.x - 3.3077115913 * lms.y + 0.2309699292 * lms.z,
+                               -1.2684380046 * lms.x + 2.6097574011 * lms.y - 0.3413193965 * lms.z,
+                               -0.0041960863 * lms.x - 0.7034186147 * lms.y + 1.7076147010 * lms.z));
+    return select(1.055 * pow(c, float3(1.0 / 2.4)) - 0.055, c * 12.92, c <= 0.0031308);
+}
+
+static inline float3 linearFromDisplay(float3 srgb) {
+    return select(pow((srgb + 0.055) / 1.055, float3(2.4)), srgb / 12.92, srgb <= 0.04045);
+}
+
+static inline float3 displayFromLinear(float3 c) {
+    c = max(c, 0.0);
+    return select(1.055 * pow(c, float3(1.0 / 2.4)) - 0.055, c * 12.92, c <= 0.0031308);
+}
+
+static inline float luminance(float3 rgb) { return dot(rgb, float3(0.2126, 0.7152, 0.0722)); }
+
+// A palette colour, as it is shown and as it is matched.
+// Must match `PaletteEntry` in Renderer.swift.
+struct PaletteEntry {
+    float4 rgb;
+    float4 lab;
+};
+
+// The 4 x 4 ordered-dither pattern: every level from 0 to 15 once, arranged
+// so that neighbours differ as much as possible.
+static inline float bayer(uint2 p) {
+    const uint pattern[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+    return (float(pattern[(p.x & 3) + ((p.y & 3) << 2)]) + 0.5) / 16.0;
+}
+
+#define BLUE_SIDE 64u          // the blue-noise tile is BLUE_SIDE x BLUE_SIDE; must match Renderer.blueNoiseSide
+
+// A cheap integer hash, for patterns that must look random but stay put.
+static inline uint hashUint(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return x;
+}
+static inline float hash01(uint x) { return float(hashUint(x) & 0xffffffu) / 16777216.0; }
+static inline float hash2(int2 p) { return hash01(uint(p.x) * 73856093u ^ uint(p.y) * 19349663u); }
+static inline float hash3(int3 p) { return hash01(uint(p.x) * 73856093u ^ uint(p.y) * 19349663u ^ uint(p.z) * 83492791u); }
+
+// Smooth value noise and a few octaves of it, for clouds, ripples and the like.
+static inline float valueNoise(float2 p) {
+    int2 i = int2(floor(p));
+    float2 f = fract(p), w = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash2(i), hash2(i + int2(1, 0)), w.x), mix(hash2(i + int2(0, 1)), hash2(i + int2(1, 1)), w.x), w.y);
+}
+static inline float fbm(float2 p, uint octaves) {
+    float sum = 0.0, amplitude = 0.5;
+    for (uint i = 0; i < octaves; i++) {
+        sum += amplitude * valueNoise(p);
+        p = float2(1.6 * p.x - 1.2 * p.y, 1.2 * p.x + 1.6 * p.y) + 17.0;
+        amplitude *= 0.5;
+    }
+    return sum / (1.0 - amplitude * 2.0);
+}

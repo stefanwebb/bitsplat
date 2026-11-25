@@ -19,6 +19,8 @@ struct GPUInstance {
     var splat: UInt32               // index of the model's first splat in the splat buffer
     var count: UInt32
     var flags: UInt32 = 0           // bit 0: drop splats that face away (INSTANCE_CULL_BACK)
+    var index: UInt32 = 0           // its place among the scene's instances, culled or not
+    var pad0: UInt32 = 0, pad1: UInt32 = 0, pad2: UInt32 = 0
 }
 
 extension simd_float4x4 {

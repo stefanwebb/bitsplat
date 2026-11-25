@@ -1,5 +1,4 @@
-#include <metal_stdlib>
-using namespace metal;
+#include "ShaderCommon.h"
 
 // The renderer is a set of compute kernels; nothing goes through the
 // hardware rasteriser. A scene is a set of models, each a run of splats, and
@@ -105,6 +104,8 @@ struct Instance {
     uint splat;           // index of the model's first splat in the splat buffer
     uint count;
     uint flags;           // INSTANCE_ bits
+    uint index;           // its place among the scene's instances, culled or not: the same from frame to frame
+    uint pad0, pad1, pad2;
 };
 
 #define INSTANCE_CULL_BACK 1u  // its splats' normals point outwards, and those facing away are to be dropped
@@ -124,6 +125,7 @@ struct Instance {
 #define FLAG_SQUARE 256u       // splats are rectangles along their own axes, not ellipses
 #define FLAG_RAMPS 512u        // a splat's colour is a shade of its ramp, not its own
 #define FLAG_SHEEN 1024u       // surfaces with a sheen mirror the backdrop and glint
+#define FLAG_IDS 2048u         // write which splat each pixel shows
 
 #define OCCLUSION_BLOCK 16u    // pixels along a block's edge; must match Renderer.occlusionBlock
 
@@ -156,17 +158,9 @@ constant bool DEPTH_TEST [[function_constant(6)]];        // a pixel's owner is 
 struct Surface {
     packed_float3 plane;   // 1 / depth = plane.x * x + plane.y * y + plane.z, at a point (x, y) as in Projected.centre
     uint normal;           // view-space normal facing the camera, 10 bits per axis
+    uint splat;            // the splat's index in the splat buffer, and
+    uint instance;         // the index of its instance: which bit of the scene it is, frame after frame
 };
-
-static inline uint packNormal(float3 n) {
-    uint3 q = uint3(round(saturate(n * 0.5 + 0.5) * 1023.0));
-    return q.x | q.y << 10 | q.z << 20;
-}
-
-static inline float3 unpackNormal(uint packed) {
-    float3 q = float3(packed & 1023u, (packed >> 10) & 1023u, (packed >> 20) & 1023u);
-    return normalize(q / 1023.0 * 2.0 - 1.0);
-}
 
 // A visible splat's footprint on screen, computed once per camera move.
 // Must match `ProjectedSplat` in Renderer.swift.
@@ -637,6 +631,8 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
         const device Instance &instance = instances[low];
         Splat s = splats[instance.splat + (id - instance.first)];
         if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth)) {
+            surface.splat = instance.splat + (id - instance.first);
+            surface.instance = instance.index;
             uint slot = atomic_fetch_add_explicit(visible, 1, memory_order_relaxed);
             keys[slot] = uint(clamp((depth - u.depthNear) * u.keyScale, 0.0f, float(u.keyMax)));
             projected[slot] = p;
@@ -1012,6 +1008,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
                         texture2d<float, access::write> target [[texture(0)]],
                         texture2d<float, access::write> depthTarget [[texture(1)]],
                         texture2d<float, access::write> normalTarget [[texture(2)]],
+                        texture2d<uint, access::write> idTarget [[texture(3)]],
                         const device Surface *surfaces [[buffer(5)]],
                         const device Projected *projected [[buffer(0)]],
                         const device uint *entrySlots [[buffer(1)]],
@@ -1187,7 +1184,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
     float3 color = blend.color + blend.remaining * u.background.rgb;
     // The depth-order error, as a share of the scene's depth range.
     float error = blend.error / (u.depthFar - u.depthNear);
-    if (u.show != SHOW_COLOR || (u.flags & FLAG_GBUFFER)) {
+    if (u.show != SHOW_COLOR || (u.flags & (FLAG_GBUFFER | FLAG_IDS))) {
         bool solid = blend.remaining < 0.5;
         float depth = INFINITY;
         float3 normal = float3(0);
@@ -1195,6 +1192,10 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
             Surface surface = surfaces[blend.front];
             depth = 1.0 / max(dot(float3(surface.plane), float3(point, 1)), 1e-12);
             normal = unpackNormal(surface.normal);
+        }
+        if (u.flags & FLAG_IDS) {
+            // Which splat of which instance the pixel shows; instance 0 is none.
+            idTarget.write(solid ? uint4(surfaces[blend.front].splat, surfaces[blend.front].instance + 1, 0, 0) : uint4(0), pixel);
         }
         if (u.flags & FLAG_GBUFFER) {
             // Measuring sort error borrows the depth texture for the raw figure.
@@ -1234,26 +1235,7 @@ struct Present {
     float pad;
 };
 
-// Display-space (sRGB-encoded) rgb to OKLab, where distances match how
-// different colours look. Must match `OKLab` in PixelArt.swift.
-static inline float3 oklab(float3 srgb) {
-    float3 c = select(pow((srgb + 0.055) / 1.055, float3(2.4)), srgb / 12.92, srgb <= 0.04045);
-    float3 lms = pow(max(float3(0.4122214708 * c.x + 0.5363325363 * c.y + 0.0514459929 * c.z,
-                                0.2119034982 * c.x + 0.6806995451 * c.y + 0.1073969566 * c.z,
-                                0.0883024619 * c.x + 0.2817188376 * c.y + 0.6299787005 * c.z), 0.0), float3(1.0 / 3.0));
-    return float3(0.2104542553 * lms.x + 0.7936177850 * lms.y - 0.0040720468 * lms.z,
-                  1.9779984951 * lms.x - 2.4285922050 * lms.y + 0.4505937099 * lms.z,
-                  0.0259040371 * lms.x + 0.7827717662 * lms.y - 0.8086757660 * lms.z);
-}
-
 #define PALETTE_MAX 64u    // must match PixelArtOptions.mostColors
-
-// A palette colour, as it is shown and as it is matched.
-// Must match `PaletteEntry` in Renderer.swift.
-struct PaletteEntry {
-    float4 rgb;
-    float4 lab;
-};
 
 // Must match `StyliseUniforms` in PixelArt.swift.
 struct Stylise {
@@ -1268,7 +1250,45 @@ struct Stylise {
     int2 history;        // how far that pixel has moved since last frame
     float4 background;   // what shows where nothing is drawn
     float horizon;       // nothing farther off than this is outlined
+    uint ditherPattern;  // DITHER_: which threshold pattern
+    uint ditherSpace;    // SPACE_: what the pattern is fixed to
+    float cell;          // in world, object and view space: the pattern's cell, in world units
+    float focal;         // the art grid's focal length in pixels, and
+    float2 shift;        // the shift it was drawn with, to find each pixel's ray
+    float4x4 viewToWorld;
+    float4x4 viewToSnapped;  // view space to the plane the view-space pattern is laid on
 };
+
+#define DITHER_BAYER 0u
+#define DITHER_BLUE 1u
+
+#define SPACE_SCREEN 0u
+#define SPACE_WORLD 1u
+#define SPACE_OBJECT 2u
+#define SPACE_VIEW 3u
+
+// Per instance, for patterns fixed to an object. Must match `DitherInstance` in Renderer.swift.
+struct DitherInstance {
+    float4x4 viewToObject;
+    float cell;          // the pattern's cell in the object's own units
+    float pad0, pad1, pad2;
+};
+
+// The threshold a pattern gives at a cell, 0 to 1.
+static inline float patternThreshold(int2 c, uint pattern, const device ushort *blue) {
+    if (pattern == DITHER_BLUE) {
+        uint2 at = uint2(c & int(BLUE_SIDE - 1));
+        return (float(blue[at.y * BLUE_SIDE + at.x]) + 0.5) / float(BLUE_SIDE * BLUE_SIDE);
+    }
+    return bayer(uint2(c & 3));
+}
+
+// A cell of a 3D lattice, folded onto the 2D pattern so that the six
+// neighbours of a cell land on different pattern cells.
+static inline int2 latticeCell(float3 p, float cell) {
+    int3 i = int3(floor(p / cell));
+    return int2(i.x + 3 * i.y + 2 * i.z, 2 * i.x + i.y + 3 * i.z);
+}
 
 // A neighbour is behind a pixel if it is this much farther, as a share of the
 // pixel's depth, and a crease is where normals differ by more than this.
@@ -1277,13 +1297,6 @@ struct Stylise {
 // Last frame's palette entry is kept while its (squared) distance is within
 // this factor of the nearest entry's.
 #define HYSTERESIS 1.7
-
-// The 4 x 4 ordered-dither pattern: every level from 0 to 15 once, arranged
-// so that neighbours differ as much as possible.
-static inline float bayer(uint2 p) {
-    const uint pattern[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
-    return (float(pattern[(p.x & 3) + ((p.y & 3) << 2)]) + 0.5) / 16.0;
-}
 
 // Per art pixel: the finishing touches that work on whole pixels. With a
 // palette, the pixel becomes the palette colour nearest to it in OKLab, or
@@ -1296,8 +1309,11 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
                        texture2d<float, access::read> normals [[texture(3)]],
                        texture2d<uint, access::read> chosenBefore [[texture(4)]],
                        texture2d<uint, access::write> chosen [[texture(5)]],
+                       texture2d<uint, access::read> ids [[texture(6)]],
                        const device PaletteEntry *palette [[buffer(0)]],
-                       constant Stylise &s [[buffer(1)]]) {
+                       constant Stylise &s [[buffer(1)]],
+                       const device DitherInstance *ditherInstances [[buffer(2)]],
+                       const device ushort *blueNoise [[buffer(3)]]) {
     if (pixel.x >= s.size.x || pixel.y >= s.size.y) return;
     float3 color = saturate(raw.read(pixel).rgb);
     if (s.outlines != 0) {
@@ -1379,8 +1395,35 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
             float share = 0.5 + (along - 0.5) / s.dither;
             // The pattern is laid out from the scene's anchor, so that it
             // moves with the scene when the camera pans instead of the scene
-            // sliding underneath it.
-            if (share > bayer(uint2(int2(pixel) - s.anchor + 4096))) best = second;
+            // sliding underneath it. Or it is fixed to the scene itself: to
+            // a lattice in the world, or in each object (which then carries
+            // its pattern as it moves), or to a plane facing the camera that
+            // only turns in steps of 45 degrees. Then the pattern stays on
+            // the surfaces as the camera moves, instead of the surfaces
+            // sliding through it; but where the lattice is much finer than
+            // an art pixel (far off, or seen edge-on) it would only alias
+            // into noise, so there it fades away.
+            int2 cell = int2(pixel) - s.anchor + 4096;
+            float strength = 1.0;
+            float depth = depths.read(pixel).r;
+            if (s.ditherSpace != SPACE_SCREEN && depth < INFINITY) {
+                float2 point = float2(float(pixel.x) + 0.5 - 0.5 * float(s.size.x), 0.5 * float(s.size.y) - float(pixel.y) - 0.5) - s.shift;
+                float3 v = float3(point * depth / s.focal, -depth);
+                if (s.ditherSpace == SPACE_VIEW) {
+                    float3 q = (s.viewToSnapped * float4(v, 1)).xyz;
+                    cell = int2(floor(q.xy / s.cell));
+                } else {
+                    uint instance = s.ditherSpace == SPACE_OBJECT ? ids.read(pixel).g : 0u;
+                    cell = instance > 0 ? latticeCell((ditherInstances[instance - 1].viewToObject * float4(v, 1)).xyz, ditherInstances[instance - 1].cell)
+                                        : latticeCell((s.viewToWorld * float4(v, 1)).xyz, s.cell);
+                }
+                // The dither footprint: the long axis of an art pixel laid on
+                // the surface, against the lattice's cell.
+                float facing = max(abs(dot(normals.read(pixel).xyz, normalize(v))), 0.15);
+                float across = depth / (s.focal * facing) / s.cell;
+                strength = saturate(2.0 - across);
+            }
+            if (share > 0.5 + (patternThreshold(cell, s.ditherPattern, blueNoise) - 0.5) * strength) best = second;
         }
         color = palette[best].rgb.rgb;
     }
