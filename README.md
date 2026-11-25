@@ -55,6 +55,7 @@ Features can be switched on and off. On the command line they work with `--snaps
 | `--depth-bits 16\|24` | `B` | 16 | Width of the depth sort's key. 24 takes a third sorting pass (about 1 ms on 3 million splats) and removes the frame-to-frame flicker between splats too close in depth for 16 bits to separate. |
 | `--radial-sort` | | off | Sort by distance from the camera instead of depth along its axis. Distance does not change as the camera turns in place, so splats keep their order then. |
 | `--ray-space` | | off | Evaluate each splat as a 3D Gaussian at its densest along the pixel's own ray (c·Pc − (d·Pc)²/d·Pd, with P the inverse covariance in view space), instead of as the ellipse it projects to. The ellipse is a linear approximation that stretches splats near the edge of a wide view and blurs ones seen edge-on; along the ray it is exact, and for a flat splat it is the point where the ray meets the splat's plane. A small 3D low-pass filter, the size of the screen one at the splat's depth, keeps thin splats sampled. Costs more per blended splat. |
+| `--no-sh` | | on | Spherical harmonics: a model file's higher bands (degrees 1 to 3, from a PLY's `f_rest_*` or an SPZ's coefficients) are added to each splat's colour for the direction the camera sees it from, so colour can change with the view as it did in training. `--no-sh` draws the base colour only. Coarser levels of detail have none. |
 | `--min-splat-pixels P` | | off | Splats whose longer axis is less than P pixels on screen (art pixels on the art grid) fade out, and are dropped below half of it, rather than sparkling as they come and go. For clouds of splats; a mesh-bound surface would open up. |
 | `--no-instance-culling` | `4` | on | Instance culling: an instance whose bounding sphere is wholly outside the view is skipped before any of its splats are looked at. Same image. |
 | `--no-backface-culling` | `5` | on | Back-face culling: on mesh-bound models that are closed surfaces, splats facing away from the camera are skipped. Models loaded from files are unaffected, because which way their splats' normals point is not defined. |
@@ -162,7 +163,7 @@ The splats of a mesh's surface keep their full opacity when the low-pass filter 
 | `.splat` | antimatter15 32-byte records |
 | `.spz` | Niantic SPZ versions 1 to 3 (gzip) |
 
-Only the base colour (spherical harmonics degree 0) is used, so there is no view-dependent colour.
+Spherical harmonics up to degree 3 are read and used for view-dependent colour (`--no-sh` turns that off).
 ASCII PLY and SPZ version 4 (zstd) are not supported.
 
 ## Sample model

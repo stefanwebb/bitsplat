@@ -30,6 +30,26 @@ struct GPUSplat {
 /// A loaded model, in the viewer's convention: right-handed, +y up.
 struct SplatCloud {
     var splats: [GPUSplat] = []
+    /// Spherical-harmonic coefficients of degrees 1 to 3, for colour that
+    /// changes with the direction it is seen from: `SplatCloud.shStride`
+    /// halves per splat (15 coefficients of rgb, then padding), zero for
+    /// bands the file lacks. Empty when the model has none.
+    var sh: [Float16] = []
+    static let shStride = 48
+
+    /// Signs that carry spherical-harmonic coefficients across the flip
+    /// to +y up (y and z negated), per coefficient of degrees 1 to 3.
+    static let shFlipSigns: [Float] = [-1, -1, 1,  -1, 1, 1, -1, 1,  -1, 1, -1, -1, 1, -1, 1]
+
+    /// Appends one splat's coefficients: `coefficient(k, channel)` for k in 0..<bands.
+    mutating func appendSH(bands: Int, flip: Bool, _ coefficient: (Int, Int) -> Float) {
+        var record = [Float16](repeating: 0, count: SplatCloud.shStride)
+        for k in 0..<min(bands, 15) {
+            let sign: Float = flip ? SplatCloud.shFlipSigns[k] : 1
+            for channel in 0..<3 { record[k * 3 + channel] = Float16(sign * coefficient(k, channel)) }
+        }
+        sh.append(contentsOf: record)
+    }
 
     var count: Int { splats.count }
 

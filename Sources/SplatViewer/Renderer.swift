@@ -471,6 +471,7 @@ final class Renderer {
     }
     private var surfaceBuffer: MTLBuffer?       // per visible splat: a SplatSurface
     private var rayBuffer: MTLBuffer?           // per visible splat: a RayGaussian, when splats are evaluated along rays
+    private var harmonicsBuffer: MTLBuffer?     // per splat in the splat buffer: its higher SH bands, if any model has them
     private let noGBuffer: GBuffer              // bound when no G-buffer is asked for
 
     /// Direction towards the light, in the model's space.
@@ -706,6 +707,18 @@ final class Renderer {
             all.append(contentsOf: [GPUSplat](repeating: .empty,
                                               count: model.splats.count))
         }
+        // Spherical harmonics, lined up with the splat buffer: zero for
+        // splats without them (coarser levels, mesh-bound models).
+        var harmonics: MTLBuffer?
+        if clouds.contains(where: { !$0.sh.isEmpty }) {
+            let stride = SplatCloud.shStride * MemoryLayout<Float16>.stride
+            harmonics = try makeBuffer(all.count * stride)
+            memset(harmonics!.contents(), 0, harmonics!.length)
+            for (cloud, model) in zip(clouds, described) where cloud.sh.count == cloud.count * SplatCloud.shStride {
+                cloud.sh.withUnsafeBytes { harmonics!.contents().advanced(by: model.levels[0].first * stride).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+            }
+        }
+        harmonicsBuffer = harmonics
         guard let splats = all.withUnsafeBytes({
             device.makeBuffer(bytes: $0.baseAddress ?? UnsafeRawPointer(bitPattern: 16)!, length: max($0.count, 16), options: .storageModeShared)
         }) else { throw LoadError("Could not allocate GPU memory for \(all.count) splats.") }
@@ -904,7 +917,7 @@ final class Renderer {
                         count: UInt32(count),
                         minTileSize: UInt32(Renderer.minTileSize(for: size)),
                         entryCapacity: UInt32(entryCapacity),
-                        flags: options.flags,
+                        flags: options.flags | (harmonicsBuffer != nil && options.sphericalHarmonics ? 32768 : 0),     // FLAG_SH
                         filterVariance: options.filterVariance,
                         maxCut: options.cutoff,
                         show: options.show.rawValue,
@@ -1317,6 +1330,7 @@ final class Renderer {
         encoder.setBuffer(occlusionBuffer ?? rangeBuffer, offset: 0, index: 9)
         encoder.setBuffer(rampBuffer ?? rangeBuffer, offset: 0, index: 10)
         encoder.setBuffer(rayBuffer ?? rangeBuffer, offset: 0, index: 11)
+        encoder.setBuffer(harmonicsBuffer ?? rangeBuffer, offset: 0, index: 12)
         encoder.dispatchThreadgroups(
             MTLSize(width: (looked + RadixSorter.group - 1) / RadixSorter.group, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: RadixSorter.group, height: 1, depth: 1))

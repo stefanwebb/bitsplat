@@ -4,7 +4,8 @@ import zlib
 
 /// Loads Niantic SPZ versions 1-3: a gzip stream holding a 16-byte header and
 /// column-wise quantised attributes. SPZ is already +y up, so no flip is needed.
-/// Spherical harmonics beyond degree 0 are ignored.
+/// Spherical harmonics of degrees 1 to 3 follow the rotations, a byte per
+/// coefficient and channel, centred on 128.
 enum SPZ {
     static let magic: UInt32 = 0x5053_474e   // "NGSP"
 
@@ -27,6 +28,8 @@ func loadSPZ(_ file: Data) throws -> SplatCloud {
         let version = bytes.read(4, as: UInt32.self)
         let count = Int(bytes.read(8, as: UInt32.self))
         let fractionalBits = Int(bytes[13])
+        let degree = min(Int(bytes[12]), 3)
+        let bands = [0, 3, 8, 15][degree]
         guard (1...3).contains(version) else { throw LoadError("Unsupported SPZ version \(version).") }
 
         let positionWidth = version == 1 ? 6 : 9
@@ -36,7 +39,8 @@ func loadSPZ(_ file: Data) throws -> SplatCloud {
         let colors = alphas + count
         let scales = colors + count * 3
         let rotations = scales + count * 3
-        guard rotations + count * rotationWidth <= bytes.count else {
+        let harmonics = rotations + count * rotationWidth
+        guard harmonics + count * bands * 3 <= bytes.count else {
             throw LoadError("SPZ attribute data is truncated.")
         }
 
@@ -85,6 +89,11 @@ func loadSPZ(_ file: Data) throws -> SplatCloud {
             }
             cloud.append(position: position, scale: scale,
                          rotation: simd_quatf(vector: q), color: SIMD4(rgb, opacity))
+            if bands > 0 {
+                cloud.appendSH(bands: bands, flip: false) { k, channel in
+                    (Float(bytes[harmonics + (i * bands + k) * 3 + channel]) - 128) / 128
+                }
+            }
         }
         return cloud
     }

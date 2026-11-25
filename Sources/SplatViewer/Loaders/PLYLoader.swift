@@ -3,7 +3,8 @@ import simd
 
 /// Loads the standard 3D Gaussian Splatting PLY (INRIA/Graphdeco layout):
 /// binary little-endian vertices with x/y/z, scale_0-2 (log), rot_0-3 (wxyz),
-/// opacity (logit) and f_dc_0-2 (SH degree 0). Higher SH bands are ignored.
+/// opacity (logit), f_dc_0-2 (SH degree 0) and, if present, f_rest_* (the
+/// higher bands, all of red's coefficients, then green's, then blue's).
 func loadPLY(_ data: Data) throws -> SplatCloud {
     // --- Header ---
     let terminator = Data("end_header\n".utf8)
@@ -60,6 +61,10 @@ func loadPLY(_ data: Data) throws -> SplatCloud {
         }
         return offset
     }
+    // Higher spherical-harmonic bands: 3, 8 or 15 coefficients a channel.
+    var rest: [Int] = []
+    while let offset = floatOffsets["f_rest_\(rest.count)"] { rest.append(offset) }
+    let bands = [9, 24, 45].contains(rest.count) ? rest.count / 3 : 0
     let body = end.upperBound
     guard data.count - body >= count * stride else { throw LoadError("PLY vertex data is truncated.") }
 
@@ -80,6 +85,9 @@ func loadPLY(_ data: Data) throws -> SplatCloud {
             cloud.append(position: Convention.flipPosition(position), scale: scale,
                          rotation: Convention.flipRotation(rotation),
                          color: SIMD4(rgb, opacity))
+            if bands > 0 {
+                cloud.appendSH(bands: bands, flip: true) { k, channel in bytes.read(base + rest[channel * bands + k], as: Float.self) }
+            }
         }
     }
     return cloud

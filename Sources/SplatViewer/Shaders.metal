@@ -170,6 +170,31 @@ struct Instance {
 #define FLAG_SNAP_SPLATS 4096u // put every splat's centre on a pixel centre
 #define FLAG_RADIAL_SORT 8192u // sort by distance from the camera, not depth along its axis
 #define FLAG_RAY_SPACE 16384u  // evaluate each splat as a 3D Gaussian along the pixel's ray
+#define FLAG_SH 32768u         // add each splat's higher spherical-harmonic bands to its colour
+
+// A splat's spherical-harmonic coefficients of degrees 1 to 3, rgb each.
+// Must match SplatCloud.shStride (48 halves).
+struct Harmonics {
+    packed_half3 c[15];
+    half pad[3];
+};
+
+// The colour the higher bands add, seen along direction d (unit, from the
+// camera towards the splat, in the model's space). The constants and the
+// order of the basis are those of 3D Gaussian Splatting.
+static inline float3 harmonicColor(const device Harmonics &h, float3 d) {
+    float x = d.x, y = d.y, z = d.z, xx = x * x, yy = y * y, zz = z * z;
+    float3 c[15];
+    for (uint i = 0; i < 15; i++) c[i] = float3(half3(h.c[i]));
+    float3 sum = 0.4886025119 * (-y * c[0] + z * c[1] - x * c[2]);
+    sum += 1.0925484306 * x * y * c[3] - 1.0925484306 * y * z * c[4] + 0.3153915653 * (2.0 * zz - xx - yy) * c[5]
+         - 1.0925484306 * x * z * c[6] + 0.5462742153 * (xx - yy) * c[7];
+    sum += -0.5900435899 * y * (3.0 * xx - yy) * c[8] + 2.8906114426 * x * y * z * c[9]
+         - 0.4570457995 * y * (4.0 * zz - xx - yy) * c[10] + 0.3731763326 * z * (2.0 * zz - 3.0 * xx - 3.0 * yy) * c[11]
+         - 0.4570457995 * x * (4.0 * zz - xx - yy) * c[12] + 1.4453057213 * z * (xx - yy) * c[13]
+         - 0.5900435899 * x * (xx - 3.0 * yy) * c[14];
+    return sum;
+}
 
 // A visible splat as a 3D Gaussian in view space, for evaluating it along
 // each pixel's own ray: its centre and the six entries of the inverse of
@@ -382,7 +407,8 @@ kernel void rebuildSplats(uint id [[thread_position_in_grid]],
 static inline bool projectSplat(const Splat s, const device Instance &instance, constant Uniforms &u,
                                 const device uint *occlusion, const device float4 *ramps,
                                 thread Projected &out, thread ushort4 &box, thread Surface &surface,
-                                thread float &viewDepth, thread RayGaussian &ray) {
+                                thread float &viewDepth, thread RayGaussian &ray,
+                                const device Harmonics *harmonics, uint splatIndex) {
     float3 position = float3(s.position);
     float3 v = (instance.modelView * float4(position, 1)).xyz;
     float depth = -v.z;
@@ -530,6 +556,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     if (turned) normal = -normal;
     surface.normal = packNormal(normal);
     float3 rgb = authored.rgb;
+    if (u.flags & FLAG_SH) rgb = saturate(rgb + harmonicColor(harmonics[splatIndex], normalize(position - instance.eye.xyz)));
     if (u.flags & FLAG_RAMPS) {
         // The colour is one of the shades of the splat's ramp. Lit, the
         // light picks the shade: the more a surface faces it, the further
@@ -702,7 +729,8 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
                        const device Instance *instances [[buffer(8)]],
                        const device uint *occlusion [[buffer(9)]],
                        const device float4 *ramps [[buffer(10)]],
-                       device RayGaussian *rays [[buffer(11)]]) {
+                       device RayGaussian *rays [[buffer(11)]],
+                       const device Harmonics *harmonics [[buffer(12)]]) {
     threadgroup atomic_uint sums[TILE_LEVELS];
     if (local < TILE_LEVELS) atomic_store_explicit(&sums[local], 0, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -721,8 +749,9 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
             if (instances[middle].first <= id) low = middle; else high = middle;
         }
         const device Instance &instance = instances[low];
-        Splat s = splats[instance.splat + (id - instance.first)];
-        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray)) {
+        uint splatIndex = instance.splat + (id - instance.first);
+        Splat s = splats[splatIndex];
+        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray, harmonics, splatIndex)) {
             surface.splat = instance.splat + (id - instance.first);
             surface.instance = instance.index;
             uint slot = atomic_fetch_add_explicit(visible, 1, memory_order_relaxed);
