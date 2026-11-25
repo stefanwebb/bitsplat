@@ -181,9 +181,12 @@ kernel void resolveFine(uint2 pixel [[thread_position_in_grid]],
     float4 normals[4];
     uint covered = 0, nearest = 0;
     float3 sum = float3(0), coveredSum = float3(0);
+    float alpha = 0.0;
     for (uint i = 0; i < 4; i++) {
         uint2 at = pixel * 2 + uint2(i & 1, i >> 1);
-        colors[i] = fineColor.read(at).rgb;
+        float4 sample = fineColor.read(at);
+        colors[i] = sample.rgb;
+        alpha += 0.25 * sample.a;
         depths[i] = fineDepth.read(at).r;
         normals[i] = fineNormal.read(at);
         sum += colors[i];
@@ -222,7 +225,7 @@ kernel void resolveFine(uint2 pixel [[thread_position_in_grid]],
             surface = false;
         }
     }
-    outColor.write(float4(color, 1), pixel);
+    outColor.write(float4(color, alpha), pixel);
     outDepth.write(float4(surface ? depths[nearest] : INFINITY), pixel);
     outNormal.write(surface ? normals[nearest] : float4(0), pixel);
     outIds.write(surface ? fineIds.read(front) : uint4(0), pixel);
@@ -328,6 +331,26 @@ kernel void contactShadows(uint2 pixel [[thread_position_in_grid]],
             }
         }
         c.rgb *= 1.0 - f.contactStrength * shade;
+    }
+    out.write(c, pixel);
+}
+
+// The sky, where the scene leaves the background showing: the image's alpha
+// says how much of each pixel the splats covered, and the rest of it, which
+// shows the plain background, shows the sky instead.
+kernel void drawSky(uint2 pixel [[thread_position_in_grid]],
+                    texture2d<float, access::read> color [[texture(0)]],
+                    texture2d<float, access::read> depth [[texture(1)]],
+                    texture2d<float, access::read> normal [[texture(2)]],
+                    texture2d<float, access::write> out [[texture(3)]],
+                    constant Finish &f [[buffer(0)]],
+                    constant Sky &sky [[buffer(1)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    float4 c = color.read(pixel);
+    float open = 1.0 - c.a;
+    if (open > 0.0) {
+        float3 d = normalize((f.viewToWorld * float4(viewRay(pixel, f), 0)).xyz);
+        c.rgb = max(c.rgb + open * (skyColor(d, sky) - f.background.rgb), 0.0);
     }
     out.write(c, pixel);
 }

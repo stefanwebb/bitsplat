@@ -16,19 +16,22 @@ struct EffectOptions: Equatable {
     /// stands in the way. `contactReach` is how far, as a share of depth.
     var contactShadows: Float = 0
     var contactReach: Float = 0.05
+    /// The procedural sky; see SkyOptions.
+    var sky = SkyOptions()
 
     /// Whether any effect is on, which puts the image through the art grid.
-    var active: Bool { needsSurface }
+    var active: Bool { needsSurface || sky.on }
     /// Whether the effects need each pixel's depth and normal.
     var needsSurface: Bool { ambientOcclusion > 0 || contactShadows > 0 }
 
-    static let usage = "[--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE]"
+    static let usage = SkyOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE]"
 
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         func number(_ range: ClosedRange<Float>, _ what: String) throws -> Float {
             guard let v = Float(value() ?? ""), range.contains(v) else { throw LoadError("\(flag) expects \(what)") }
             return v
         }
+        if try sky.parse(flag, value: value) { return true }
         switch flag {
         case "--ao": ambientOcclusion = try number(0...1, "a strength from 0 to 1")
         case "--ao-radius": aoRadius = try number(1...32, "a radius from 1 to 32 art pixels")
@@ -53,4 +56,70 @@ struct FinishUniforms {
     var aoRadius: Float = 3
     var contactStrength: Float = 0
     var contactReach: Float = 0.05
+}
+
+/// A procedural sky behind the scene: a gradient from horizon to zenith,
+/// optionally in flat bands, a sun disc, and drifting clouds that shade the
+/// scene below. Surfaces with highlights and water mirror it.
+struct SkyOptions: Equatable {
+    var on = false
+    var zenith = SIMD3<Float>(0.22, 0.42, 0.82)
+    var horizon = SIMD3<Float>(0.72, 0.84, 0.95)
+    var ground = SIMD3<Float>(0.33, 0.31, 0.29)
+    var sunDisc: Float = 0.6                // the sun's apparent radius in degrees, 0 for none
+    var bands: Float = 0                    // flat bands in the gradient, 0 for smooth
+    var clouds: Float = 0                   // cover, 0 to 1
+    var cloudScale: Float = 1               // larger for smaller clouds
+    var cloudShadows: Float = 0.6           // how much they darken the sunlight below
+
+    static let usage = "[--sky] [--sky-colors ZR,ZG,ZB,HR,HG,HB] [--sky-bands N] [--sun-disc DEGREES] [--clouds COVER] [--cloud-scale S] [--cloud-shadows S]"
+
+    mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
+        func number(_ range: ClosedRange<Float>) throws -> Float {
+            guard let v = Float(value() ?? ""), range.contains(v) else { throw LoadError("\(flag) expects a number from \(range.lowerBound) to \(range.upperBound)") }
+            return v
+        }
+        switch flag {
+        case "--sky": on = true
+        case "--sky-colors":
+            let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
+            guard numbers.count == 6 else { throw LoadError("--sky-colors expects ZR,ZG,ZB,HR,HG,HB") }
+            (zenith, horizon, on) = (SIMD3(numbers[0], numbers[1], numbers[2]), SIMD3(numbers[3], numbers[4], numbers[5]), true)
+        case "--sky-bands": (bands, on) = (try number(0...64), true)
+        case "--sun-disc": (sunDisc, on) = (try number(0...20), true)
+        case "--clouds": (clouds, on) = (try number(0...1), true)
+        case "--cloud-scale": cloudScale = try number(0.05...50)
+        case "--cloud-shadows": cloudShadows = try number(0...1)
+        default: return false
+        }
+        return true
+    }
+
+    /// The sky as the shaders read it.
+    func uniforms(eye: SIMD3<Float>, sun: SIMD3<Float>, center: SIMD3<Float>, radius: Float, time: Float) -> SkyUniforms {
+        SkyUniforms(zenith: SIMD4(zenith, 1), horizon: SIMD4(horizon, 1), ground: SIMD4(ground, 1),
+                    sun: SIMD4(sun, sunDisc > 0 ? cos(sunDisc * .pi / 180) : 0),
+                    sunColor: SIMD4(1, 0.96, 0.82, 1), cloudColor: SIMD4(0.97, 0.97, 1, 1),
+                    eye: SIMD4(eye, center.y + 3 * radius),
+                    cloudScale: cloudScale * 1.5 / radius, cloudCoverage: clouds, cloudShadow: cloudShadows,
+                    bands: bands, time: time, on: on ? 1 : 0)
+    }
+}
+
+/// Must match `Sky` in ShaderCommon.h.
+struct SkyUniforms {
+    var zenith = SIMD4<Float>.zero
+    var horizon = SIMD4<Float>.zero
+    var ground = SIMD4<Float>.zero
+    var sun = SIMD4<Float>.zero
+    var sunColor = SIMD4<Float>.zero
+    var cloudColor = SIMD4<Float>.zero
+    var eye = SIMD4<Float>.zero
+    var cloudScale: Float = 1
+    var cloudCoverage: Float = 0
+    var cloudShadow: Float = 0
+    var bands: Float = 0
+    var time: Float = 0
+    var on: Float = 0
+    var pad0: Float = 0, pad1: Float = 0
 }

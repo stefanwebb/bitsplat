@@ -364,6 +364,8 @@ struct Instance {
 #define FLAG_RADIAL_SORT 8192u // sort by distance from the camera, not depth along its axis
 #define FLAG_RAY_SPACE 16384u  // evaluate each splat as a 3D Gaussian along the pixel's ray
 #define FLAG_SH 32768u         // add each splat's higher spherical-harmonic bands to its colour
+#define FLAG_SKY 65536u        // the procedural sky is what surfaces mirror, and its clouds shade them
+#define FLAG_COVERAGE 131072u  // write how much of each pixel is covered in the image's alpha
 
 // A splat's spherical-harmonic coefficients of degrees 1 to 3, rgb each.
 // Must match SplatCloud.shStride (48 halves).
@@ -672,7 +674,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
                                 thread Projected &out, thread ushort4 &box, thread Surface &surface,
                                 thread float &viewDepth, thread RayGaussian &ray,
                                 const device Harmonics *harmonics, uint splatIndex, const device Lamp *lamps,
-                                const device uint *shadow, const device float4 *probes) {
+                                const device uint *shadow, const device float4 *probes, constant Sky &sky) {
     float3 position = float3(s.position);
     float3x3 R = unpackRotation(s.rotation);
     float motionFade = 1.0, motionGlow = 1.0;
@@ -829,6 +831,8 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     float sunLight = u.sun, thickness = 0.0;
     // (Looked up a little way out along the normal, so that a surface does
     // not shadow itself where it slopes away from the sun.)
+    float3 worldPoint = (u.viewToWorld * float4(v, 1)).xyz;
+    if (u.flags & FLAG_SKY) sunLight *= cloudLight(worldPoint, sky);
     if (u.shadowSize > 0) sunLight *= sunVisibility(v + normal * min(u.shadowBias, 1e30) * (1.0 + 2.0 * (1.0 - abs(dot(normal, u.light.xyz)))), u, shadow, thickness);
     // Highlights: the sun's and each lamp's, by the microfacet model, and
     // what the surface mirrors of the backdrop by Fresnel's law.
@@ -841,7 +845,9 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     if (u.specular > 0.0) {
         shine += microfacet(normal, toEyeView, u.light.xyz, tangent, f0, u.roughness, u.anisotropy, float3(sunLight * 2.5));
         if (u.clearcoat > 0.0) shine += u.clearcoat * microfacet(normal, toEyeView, u.light.xyz, tangent, float3(0.04), 0.08, 0.0, float3(sunLight * 2.5));
-        float3 mirrored = u.background.rgb * (f0 + (1.0 - f0) * pow(1.0 - saturate(dot(normal, toEyeView)), 5.0));
+        float3 environment = u.background.rgb;
+        if (u.flags & FLAG_SKY) environment = skyColor(normalize((u.viewToWorld * float4(reflect(-toEyeView, normal), 0)).xyz), sky);
+        float3 mirrored = environment * (f0 + (1.0 - f0) * pow(1.0 - saturate(dot(normal, toEyeView)), 5.0));
         shine += mirrored * (1.0 - u.roughness) * (1.0 - u.roughness);
     }
     for (uint i = 0; i < u.lampCount; i++) {
@@ -926,7 +932,9 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
             float lean = clamp((dot(normal, u.light.xyz) - 0.8) / 0.14, -1.0, 1.0);
             rgb = max(rgb + sheen * lean * (lean > 0.0 ? float3(0.07, 0.25, 0.22) : float3(0.05, 0.11, 0.05)), 0.0);
             float mirror = 0.02 + 0.98 * pow(1.0 - saturate(dot(normal, toEye)), 5.0);
-            rgb = mix(rgb, u.background.rgb, sheen * mirror);
+            float3 mirroredSky = u.background.rgb;
+            if (u.flags & FLAG_SKY) mirroredSky = skyColor(normalize((u.viewToWorld * float4(reflect(-toEye, normal), 0)).xyz), sky);
+            rgb = mix(rgb, mirroredSky, sheen * mirror);
             float glint = pow(saturate(dot(normal, normalize(u.light.xyz + toEye))), 160.0);
             rgb = min(rgb + sheen * glint * float3(1.0, 0.96, 0.84), 1.0);
         }
@@ -1156,7 +1164,8 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
                        const device Harmonics *harmonics [[buffer(12)]],
                        const device Lamp *lamps [[buffer(13)]],
                        const device uint *shadow [[buffer(14)]],
-                       const device float4 *probes [[buffer(15)]]) {
+                       const device float4 *probes [[buffer(15)]],
+                       constant Sky &sky [[buffer(16)]]) {
     threadgroup atomic_uint sums[TILE_LEVELS];
     if (local < TILE_LEVELS) atomic_store_explicit(&sums[local], 0, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -1177,7 +1186,7 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
         const device Instance &instance = instances[low];
         uint splatIndex = instance.splat + (id - instance.first);
         Splat s = splats[splatIndex];
-        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray, harmonics, splatIndex, lamps, shadow, probes)) {
+        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray, harmonics, splatIndex, lamps, shadow, probes, sky)) {
             surface.splat = instance.splat + (id - instance.first);
             surface.instance = instance.index;
             // The tile follows the splat's colour, so a material keeps one texture.
@@ -1804,7 +1813,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
             color = u.background.rgb;
         }
     }
-    target.write(float4(color, 1), pixel);
+    target.write(float4(color, (u.flags & FLAG_COVERAGE) ? 1.0 - blend.remaining : 1.0), pixel);
 }
 
 // MARK: The art grid

@@ -967,7 +967,8 @@ final class Renderer {
                         specular: options.material.specular, roughness: options.material.roughness,
                         metallic: options.material.metallic, clearcoat: options.material.clearcoat,
                         anisotropy: options.material.anisotropy, rim: options.material.rim,
-                        rimColor: SIMD4(options.material.rimColor, 1))
+                        rimColor: SIMD4(options.material.rimColor, 1),
+                        viewToWorld: view.inverse)
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -1100,6 +1101,7 @@ final class Renderer {
         // Which splat each art pixel shows, for what needs to know which object it belongs to.
         let wantsIDs = onArtGrid && (ditherFixed && pixel.ditherSpace == .object || pixel.surfaceHistory && pixel.palette != .none)
         if wantsIDs { uniforms.flags |= 2048 }                               // FLAG_IDS
+        if onArtGrid { uniforms.flags |= 131072 }                            // FLAG_COVERAGE
         if wantsIDs { idTurn = 1 - idTurn }
         let recordOcclusion = options.occlusionCulling && count > 0 && occlusionBuffer != nil
         var features: RasterFeatures = []
@@ -1205,6 +1207,11 @@ final class Renderer {
             encoder.setBytes(&finish, length: MemoryLayout<FinishUniforms>.stride, index: 0)
             runOnGrid(kernel)
             swap(&sceneColor, &spareColor)
+        }
+        if onArtGrid, effects.sky.on, let kernel = drawSkyKernel {
+            var sky = skyUniforms(view: view)
+            encoder.setBytes(&sky, length: MemoryLayout<SkyUniforms>.stride, index: 1)
+            runEffect(kernel)
         }
         if onArtGrid, effects.ambientOcclusion > 0 { runEffect(ambientOcclusionKernel) }
         if onArtGrid, effects.contactShadows > 0, let kernel = contactShadowsKernel { runEffect(kernel) }
@@ -1377,6 +1384,8 @@ final class Renderer {
         encoder.setBuffer(harmonicsBuffer ?? rangeBuffer, offset: 0, index: 12)
         encoder.setBuffer(uniforms.shadowSize > 0 ? shadowBuffer : rangeBuffer, offset: 0, index: 14)
         encoder.setBuffer(uniforms.probeSide > 0 ? probeBuffer : rangeBuffer, offset: 0, index: 15)
+        var sky = skyUniforms(view: view)
+        encoder.setBytes(&sky, length: MemoryLayout<SkyUniforms>.stride, index: 16)
         let framing = sceneBounds()
         let lamps = options.lamps.map { $0.gpu(view: view, center: framing.center, radius: framing.radius) }
         if !lamps.isEmpty, let buffer = lamps.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {
@@ -1468,6 +1477,7 @@ final class Renderer {
     private var shadowBuffer: MTLBuffer?
     private lazy var shadowClearKernel = try? makeKernel("shadowClear")
     private lazy var contactShadowsKernel = try? makeKernel("contactShadows")
+    private lazy var drawSkyKernel = try? makeKernel("drawSky")
     private lazy var shadowSplatsKernel = try? makeKernel("shadowSplats")
 
     private func makeKernel(_ name: String) throws -> MTLComputePipelineState {
@@ -1522,6 +1532,13 @@ final class Renderer {
         if !options.shadows { uniforms.shadowBias = .infinity }     // the map is only wanted for how thick things are
         uniforms.subsurface = options.subsurface
         uniforms.subsurfaceDepth = options.subsurfaceDepth * radius
+    }
+
+    /// The sky as the shaders read it, for the scene as it is.
+    private func skyUniforms(view: simd_float4x4) -> SkyUniforms {
+        let (center, radius) = sceneBounds()
+        let eye = view.inverse.columns.3
+        return options.effects.sky.uniforms(eye: SIMD3(eye.x, eye.y, eye.z), sun: Renderer.lightDirection, center: center, radius: radius, time: time)
     }
 
     // Bounce light: a grid of probes, nine rgb coefficients each.

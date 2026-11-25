@@ -139,7 +139,7 @@ struct RenderOptions: Equatable {
 
     /// Bit flags as the shaders read them. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 {
-        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0) | (sheen ? 1024 : 0) | (radialSort ? 8192 : 0) | (raySpace ? 16384 : 0) | pixel.flags
+        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0) | (sheen ? 1024 : 0) | (radialSort ? 8192 : 0) | (raySpace ? 16384 : 0) | (effects.sky.on ? 65536 : 0) | pixel.flags
     }
 
     /// One line per option, for the viewer's overlay.

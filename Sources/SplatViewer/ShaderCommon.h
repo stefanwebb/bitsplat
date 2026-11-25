@@ -130,3 +130,59 @@ static inline uint nearestEntry(float3 rgb, const device PaletteEntry *palette, 
     }
     return best;
 }
+
+// MARK: Sky
+//
+// A procedural sky: a gradient from the horizon up to the zenith and down to
+// the ground, optionally in flat bands, a sun disc with a glow round it, and
+// a field of clouds on a plane high over the scene, drifting with the clock.
+// The image's background, reflections and the clouds' shadows all read it.
+// Must match `SkyUniforms` in Effects.swift.
+struct Sky {
+    float4 zenith;
+    float4 horizon;
+    float4 ground;
+    float4 sun;            // xyz: towards the sun in world space; w: cosine of the disc's radius (0 for no disc)
+    float4 sunColor;
+    float4 cloudColor;
+    float4 eye;            // the camera in world space; w: the height of the cloud plane
+    float cloudScale;      // features per world unit on the cloud plane
+    float cloudCoverage;   // 0 to 1
+    float cloudShadow;     // how much clouds darken the sunlight on the scene below
+    float bands;           // flat bands in the gradient, 0 for a smooth one
+    float time;
+    float on;              // non-zero when the sky is drawn
+    float pad0, pad1;
+};
+
+// How much cloud there is at a point of the cloud plane, 0 to 1.
+static inline float cloudCover(float2 at, constant Sky &sky) {
+    float2 p = at * sky.cloudScale + float2(0.6, 0.25) * sky.time * 0.05;
+    float n = fbm(p, 5);
+    return smoothstep(1.0 - sky.cloudCoverage, 1.0 - sky.cloudCoverage + 0.18, n);
+}
+
+// The sky's colour seen along world-space direction d.
+static inline float3 skyColor(float3 d, constant Sky &sky) {
+    float h = d.y;
+    float up = sqrt(saturate(h));
+    if (sky.bands > 0.0) up = floor(up * sky.bands + 0.5) / sky.bands;
+    float3 color = h >= 0.0 ? mix(sky.horizon.rgb, sky.zenith.rgb, up) : mix(sky.horizon.rgb, sky.ground.rgb, saturate(-h * 6.0));
+    float facing = dot(d, sky.sun.xyz);
+    color += sky.sunColor.rgb * 0.35 * pow(saturate(facing), 48.0);
+    if (sky.sun.w > 0.0) color = mix(color, sky.sunColor.rgb, smoothstep(sky.sun.w - 0.00015, sky.sun.w + 0.00015, facing));
+    if (sky.cloudCoverage > 0.0 && h > 0.01) {
+        float3 onPlane = sky.eye.xyz + d * (sky.eye.w - sky.eye.y) / h;
+        float cover = cloudCover(onPlane.xz, sky) * saturate(h * 10.0);
+        float3 lit = sky.cloudColor.rgb * (0.75 + 0.25 * saturate(facing + 0.5));
+        color = mix(color, lit, cover);
+    }
+    return color;
+}
+
+// How much sunlight reaches a world-space point past the clouds, 0 to 1.
+static inline float cloudLight(float3 p, constant Sky &sky) {
+    if (sky.cloudCoverage <= 0.0 || sky.cloudShadow <= 0.0 || sky.sun.y <= 0.01) return 1.0;
+    float3 onPlane = p + sky.sun.xyz * (sky.eye.w - p.y) / sky.sun.y;
+    return 1.0 - sky.cloudShadow * cloudCover(onPlane.xz, sky);
+}
