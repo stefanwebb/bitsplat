@@ -34,6 +34,19 @@ struct Camera {
         return view * model
     }
 
+    /// The view as command-line options that bring it back: its direction,
+    /// its distance as a multiple of the distance `frame` would choose, and
+    /// what it looks at, if that is not the centre it was framed on.
+    func arguments(framedOn center: SIMD3<Float>, radius: Float) -> String {
+        var framed = self
+        framed.frame(center: center, radius: radius)
+        var text = String(format: "--yaw %.3f --pitch %.3f --zoom %.3f", yaw, pitch, distance / framed.distance)
+        if simd_distance(target, framed.target) > 1e-3 * max(radius, 1e-6) {
+            text += String(format: " --target %.3f,%.3f,%.3f", target.x, target.y, target.z)
+        }
+        return text
+    }
+
     mutating func orbit(dx: Float, dy: Float) {
         yaw -= dx * 0.008
         pitch = min(max(pitch + dy * 0.008, -1.55), 1.55)

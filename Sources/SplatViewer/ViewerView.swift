@@ -18,6 +18,11 @@ final class ViewerView: MTKView, MTKViewDelegate {
     /// The camera's direction and distance to begin with, where the command line gives them, and the clock.
     var initialView: (yaw: Float?, pitch: Float?, zoom: Float) = (nil, nil, 1)
     var initialTime: Float?
+    var initialTarget: SIMD3<Float>?
+    /// Whether the readout shows the camera's view, as the options that bring it back.
+    private var showCamera = false
+    private var cameraShown = ""
+    private var cameraArguments: String { camera.arguments(framedOn: bounds3D.center, radius: bounds3D.radius) }
     private var animating = true            // an animated model keeps moving
     private var spinTime: Float = 0
     private var poseTime: Float = 0
@@ -63,7 +68,11 @@ final class ViewerView: MTKView, MTKViewDelegate {
         var scene = ["G  grid \(gridSide) x \(gridSide)", "P  turning \(spinning ? "on" : "off")"]
         if content?.isAnimated == true { scene.append("A  animation \(animating ? "on" : "off")") }
         scene.append("Tab  next show\(showIndex.map { " (now \(Show.all[$0].name))" } ?? "")")
-        statsLabel.stringValue = (lines + (showOptions ? [""] + renderer.options.summary + scene : ["H  options", "Tab  shows"])).joined(separator: "\n")
+        if showCamera {
+            cameraShown = cameraArguments
+            lines.append(cameraShown)
+        }
+        statsLabel.stringValue = (lines + (showOptions ? [""] + renderer.options.summary + scene : ["H  options", "Tab  shows", "/  camera"])).joined(separator: "\n")
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -102,6 +111,7 @@ final class ViewerView: MTKView, MTKViewDelegate {
         camera.distance *= initialView.zoom
         if let yaw = initialView.yaw { camera.yaw = yaw }
         if let pitch = initialView.pitch { camera.pitch = pitch }
+        if let initialTarget { camera.target = initialTarget }
         if let initialTime {
             poseTime = initialTime
             content?.pose(in: renderer, time: poseTime)
@@ -114,7 +124,7 @@ final class ViewerView: MTKView, MTKViewDelegate {
         let next = ((showIndex ?? (step > 0 ? -1 : 0)) + step + count) % count
         let chosen = Show.all[next]
         var options = RenderOptions(), name: String?
-        var view: (yaw: Float?, pitch: Float?, zoom: Float) = (nil, nil, 1), time: Float?
+        var view: (yaw: Float?, pitch: Float?, zoom: Float) = (nil, nil, 1), time: Float?, target: SIMD3<Float>?
         var arguments = chosen.arguments[...]
         do {
             while let argument = arguments.popFirst() {
@@ -125,6 +135,9 @@ final class ViewerView: MTKView, MTKViewDelegate {
                 case "--yaw": view.yaw = Float(arguments.popFirst() ?? "")
                 case "--pitch": view.pitch = Float(arguments.popFirst() ?? "")
                 case "--zoom": view.zoom = Float(arguments.popFirst() ?? "") ?? 1
+                case "--target":
+                    let numbers = (arguments.popFirst() ?? "").split(separator: ",").compactMap { Float($0) }
+                    if numbers.count == 3 { target = SIMD3(numbers[0], numbers[1], numbers[2]) }
                 case "--time": time = Float(arguments.popFirst() ?? "")
                 default: _ = try options.parse(argument, value: { arguments.popFirst() })
                 }
@@ -132,6 +145,7 @@ final class ViewerView: MTKView, MTKViewDelegate {
             guard let name else { return }
             renderer.options = options
             (showIndex, demo, initialView, initialTime, gridSide) = (next, name, view, time, 1)
+            initialTarget = target
             try show(.demo(name))
             applyInitialView()
             window?.title = "\(chosen.name) — \(chosen.about)"
@@ -187,6 +201,7 @@ final class ViewerView: MTKView, MTKViewDelegate {
             if content.isAnimated { content.pose(in: renderer, time: poseTime) } else { renderer.time = poseTime }
         }
         lastFrame = now
+        if showCamera, cameraArguments != cameraShown { updateStats() }       // the readout follows the camera
         guard let drawable = currentDrawable,
               let commands = renderer.draw(camera: camera, target: drawable.texture) else { return }
         commands.present(drawable)
@@ -259,6 +274,16 @@ final class ViewerView: MTKView, MTKViewDelegate {
             updateStats()
         case "\t", "\u{19}":               // Tab: the next show; with Shift, the one before
             stepShow(by: event.modifierFlags.contains(.shift) ? -1 : 1)
+        case "/":                          // show or hide the camera's view, as options; it is printed too
+            showCamera.toggle()
+            if showCamera { print(cameraArguments) }
+            updateStats()
+        case "?":                          // copy the view to the clipboard (and show it)
+            showCamera = true
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(cameraArguments, forType: .string)
+            print("copied: \(cameraArguments)")
+            updateStats()
         case "h":                          // show or hide the render options
             showOptions.toggle()
             updateStats()

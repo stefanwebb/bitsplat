@@ -20,6 +20,8 @@ With no argument the app opens a file picker, starting in `Models/pixel-dino-spl
 | Scroll or pinch | Zoom |
 | `R` | Reset the view |
 | `F` | Flip the model (for files that load upside down) |
+| `/` | Show or hide the camera's view in the readout, as the options that bring it back (`--yaw`, `--pitch`, `--zoom`, and `--target` once it has been panned); it follows the camera, and is printed in the terminal when shown |
+| `?` | Copy those options to the clipboard |
 
 The frame rate, the number of splats in the model and how many of them reach the screen are shown in the top-left corner. The view redraws every display refresh, so the figure tops out at the display's refresh rate.
 
@@ -33,6 +35,7 @@ swift run -c release SplatViewer Samples/toadstool.ply --sort-error    # how far
 swift run -c release SplatViewer Samples/toadstool.ply --shimmer --pixel-size 4 --hard-edges   # how much a slow pan makes the picture crawl
 swift run -c release SplatViewer Samples/toadstool.ply --flicker --pixel-size 4 --hard-edges --palette model   # pixels that flip colour and flip back in a slow turn
 swift run -c release SplatViewer Samples/toadstool.ply --snapshot out.png --orbit 6   # turn the camera into the view over 6 frames first
+swift run -c release SplatViewer --demo fox --yaw 1.2 --pitch 0.1 --zoom 0.5 --target 0.4,0.9,0   # a view found in the window with / and ?
 ```
 
 ## Render options

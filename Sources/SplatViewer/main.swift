@@ -39,6 +39,7 @@ var orbitFrames = 0                 // frames of camera movement rendered before
 var orbitStep: Float = 0.02         // radians the camera turns per such frame
 var snapshotYaw: Float?             // the snapshot camera's direction, in place of the default
 var snapshotPitch: Float?
+var snapshotTarget: SIMD3<Float>?   // what the camera looks at, in place of the scene's centre
 var recordPath: String?             // a video to render, frame by frame, instead of opening a window
 var recordSeconds: Double = 20
 var recordHold: Double = 3          // seconds the camera stays put before it starts to turn
@@ -98,6 +99,10 @@ while let argument = arguments.popFirst() {
     case "--pitch":
         guard let angle = Float(arguments.popFirst() ?? "") else { fail("--pitch expects radians") }
         snapshotPitch = angle
+    case "--target":
+        let numbers = (arguments.popFirst() ?? "").split(separator: ",").compactMap { Float($0) }
+        guard numbers.count == 3 else { fail("--target expects X,Y,Z") }
+        snapshotTarget = SIMD3(numbers[0], numbers[1], numbers[2])
     case "--orbit":
         guard let frames = Int(arguments.popFirst() ?? ""), (0...1000).contains(frames) else { fail("--orbit expects a number of frames") }
         orbitFrames = frames
@@ -123,7 +128,7 @@ while let argument = arguments.popFirst() {
         guard let time = Float(arguments.popFirst() ?? "") else { fail("--time expects a number of seconds") }
         poseTime = time
     case "-h", "--help":
-        print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS]] [--verify-sort] [--benchmark]")
+        print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--target X,Y,Z]] [--verify-sort] [--benchmark]")
         print("shows: [--show \(Show.all.map(\.name).joined(separator: "|"))] [--shows]   (a scene with the options that bring out a group of features)")
         print("scene: [--demo \(SceneContent.demos.joined(separator: "|")) [--time SECONDS]] [--grid N] [--spin]")
         print("snapshot: [--orbit FRAMES [--orbit-step RADIANS]]   (turn the camera into the view first)")
@@ -411,6 +416,7 @@ if let snapshotPath {
         camera.distance *= snapshotZoom
         if let snapshotYaw { camera.yaw = snapshotYaw }
         if let snapshotPitch { camera.pitch = snapshotPitch }
+        if let snapshotTarget { camera.target = snapshotTarget }
         let (width, height) = snapshotSize
         // Arrive at the view by turning the camera, as it would in use, so
         // that anything carried over from frame to frame is exercised.
@@ -459,6 +465,7 @@ if let recordPath {
         camera.distance *= snapshotZoom
         if let snapshotYaw { camera.yaw = snapshotYaw }
         if let snapshotPitch { camera.pitch = snapshotPitch }
+        if let snapshotTarget { camera.target = snapshotTarget }
         let (width, height) = snapshotSize, rate = 60.0, start = camera.yaw
         guard let ffmpeg = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"].first(where: FileManager.default.isExecutableFile) else {
             fail("--record needs ffmpeg")
@@ -548,6 +555,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.demo = demo
         view.showIndex = showName.flatMap { name in Show.all.firstIndex { $0.name == name } }
         view.initialView = (snapshotYaw, snapshotPitch, snapshotZoom)
+        view.initialTarget = snapshotTarget
         view.initialTime = poseTime
         window = NSWindow(contentRect: view.frame,
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
