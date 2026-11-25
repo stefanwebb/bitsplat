@@ -58,7 +58,8 @@ struct Uniforms {
     var probeOrigin = SIMD4<Float>.zero
     var probeSide: UInt32 = 0
     var bounce: Float = 0
-    var pad8: Float = 0, pad9: Float = 0
+    var glassBelow: Float = 0
+    var glassDepthScale: Float = 0
 }
 
 /// Must match `Surface` in Shaders.metal: the plane a visible splat stands for.
@@ -161,7 +162,8 @@ final class Renderer {
         static let coverageEdges = RasterFeatures(rawValue: 1 << 8) // COVERAGE_EDGES
         static let raySpace = RasterFeatures(rawValue: 1 << 9)      // RAY_SPACE
         static let detailTiles = RasterFeatures(rawValue: 1 << 10)  // DETAIL_TILES
-        static let count = 11
+        static let glass = RasterFeatures(rawValue: 1 << 11)        // GLASS
+        static let count = 12
     }
 
     private var depthPasses: Int { options.depthBits / 8 }      // the sort takes 8 bits a pass
@@ -968,7 +970,8 @@ final class Renderer {
                         metallic: options.material.metallic, clearcoat: options.material.clearcoat,
                         anisotropy: options.material.anisotropy, rim: options.material.rim,
                         rimColor: SIMD4(options.material.rimColor, 1),
-                        viewToWorld: view.inverse)
+                        viewToWorld: view.inverse,
+                        glassBelow: options.effects.glassBelow)
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -1112,6 +1115,8 @@ final class Renderer {
         if pixel.coverageEdges { features.insert(.coverageEdges) }
         if options.raySpace { features.insert(.raySpace) }
         if options.detailTiles > 0 { features.insert(.detailTiles) }
+        let glassing = onArtGrid && options.effects.glassBelow > 0
+        if glassing { features.insert(.glass) }
         if pixel.ownerTakesAll { features.insert(.ownerTakesAll) }
         if pixel.ownerTakesAll && pixel.depthTest { features.insert(.depthTest) }
         if pixel.topK > 0 { features.insert(.topK) }
@@ -1125,6 +1130,7 @@ final class Renderer {
         encoder.setTexture((fine?.surface ?? gBuffer ?? artSurface ?? noGBuffer).depth, index: 1)
         encoder.setTexture((fine?.surface ?? gBuffer ?? artSurface ?? noGBuffer).normal, index: 2)
         encoder.setTexture(wantsIDs ? (fine?.ids ?? art?.ids[idTurn]) : noIDs, index: 3)
+        encoder.setTexture(glassing ? glassTexture(width: rasterWidth, height: rasterHeight) : noGBuffer.normal, index: 4)
         encoder.setBuffer(surfaceBuffer ?? rangeBuffer, offset: 0, index: 5)
         encoder.setBuffer(projectedBuffer ?? rangeBuffer, offset: 0, index: 0)   // placeholders when nothing is loaded
         encoder.setBuffer(count > 0 ? entryBuffers[0] : rangeBuffer, offset: 0, index: 1)
@@ -1226,6 +1232,15 @@ final class Renderer {
             encoder.setBytes(&sky, length: MemoryLayout<SkyUniforms>.stride, index: 1)
             runEffect(kernel)
         }
+        if glassing, let glass, let kernel = glassKernel {
+            if supersampling {
+                // The glass was gathered at the fine resolution; the pass reads every other texel.
+                finish.glassStep = 2
+            }
+            finish.glassRefraction = max(2, Float(drawHeight) / 120)
+            encoder.setTexture(glass, index: 4)
+            runEffect(kernel)
+        }
         if onArtGrid, effects.ambientOcclusion > 0 { runEffect(ambientOcclusionKernel) }
         if onArtGrid, effects.fog > 0 || effects.scatter > 0, let kernel = fogKernel {
             let (center, radius) = sceneBounds()
@@ -1236,13 +1251,16 @@ final class Renderer {
             finish.fogBands = effects.fogBands
             finish.scatter = effects.scatter
             finish.sceneRadius = radius
-            if effects.scatter > 0, let shadowFrame, let shadowBuffer {
+            if effects.scatter > 0, let shadowFrame, let shadowBuffer, let glassMap {
                 finish.viewToLight = shadowFrame.viewToLight
                 finish.shadowSize = UInt32(Renderer.shadowSize)
                 finish.shadowBias = shadowFrame.bias
+                finish.glassDepthScale = shadowFrame.glassScale
                 encoder.setBuffer(shadowBuffer, offset: 0, index: 1)
+                encoder.setBuffer(glassMap, offset: 0, index: 2)
             } else {
                 encoder.setBuffer(rangeBuffer, offset: 0, index: 1)
+                encoder.setBuffer(rangeBuffer, offset: 0, index: 2)
             }
             runEffect(kernel)
         }
@@ -1507,7 +1525,19 @@ final class Renderer {
     // The sun's shadow map: one depth per texel, as the bits of a float.
     private static let shadowSize = 1024
     private var shadowBuffer: MTLBuffer?
-    private var shadowFrame: (viewToLight: simd_float4x4, bias: Float)?     // how the last shadow map was made
+    private var shadowFrame: (viewToLight: simd_float4x4, bias: Float, glassScale: Float)?     // how the last shadow map was made
+    private var glassMap: MTLBuffer?            // per shadow-map texel: the nearest glass's depth and colour
+    private var glass: MTLTexture?              // per pixel: the tint and thickness of glass in front
+    private lazy var glassKernel = try? makeKernel("glass")
+
+    private func glassTexture(width: Int, height: Int) -> MTLTexture? {
+        if let glass, glass.width == width, glass.height == height { return glass }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
+        descriptor.usage = [.shaderWrite, .shaderRead]
+        descriptor.storageMode = .private
+        glass = device.makeTexture(descriptor: descriptor)
+        return glass
+    }
     private lazy var shadowClearKernel = try? makeKernel("shadowClear")
     private lazy var contactShadowsKernel = try? makeKernel("contactShadows")
     private lazy var drawSkyKernel = try? makeKernel("drawSky")
@@ -1526,7 +1556,8 @@ final class Renderer {
         guard let clear = shadowClearKernel, let stamp = shadowSplatsKernel, let splatBuffer, !instances.isEmpty else { return }
         let side = Renderer.shadowSize
         if shadowBuffer == nil { shadowBuffer = device.makeBuffer(length: side * side * 4, options: .storageModePrivate) }
-        guard let shadowBuffer else { return }
+        if glassMap == nil { glassMap = device.makeBuffer(length: side * side * 4, options: .storageModePrivate) }
+        guard let shadowBuffer, let glassMap else { return }
         // Looking along the sunlight at the scene's bounding sphere: x and y
         // in texels across the map, z the distance from the sphere's sunward side.
         let (center, radius) = sceneBounds(tight: true)
@@ -1551,13 +1582,20 @@ final class Renderer {
         uniforms.viewToLight = rotation * view.inverse
         uniforms.shadowSize = UInt32(side)
         uniforms.shadowBias = 3 / texels
-        shadowFrame = (uniforms.viewToLight, uniforms.shadowBias)
+        uniforms.glassDepthScale = 65535 / (2 * radius + 1e-6)
+        shadowFrame = (uniforms.viewToLight, uniforms.shadowBias, uniforms.glassDepthScale)
         var count = UInt32(side * side), instanceCount = UInt32(placed.count), total = UInt32(first)
+        var far = Float.infinity.bitPattern, none = UInt32.max
         encoder.setComputePipelineState(clear)
         encoder.setBuffer(shadowBuffer, offset: 0, index: 0)
         encoder.setBytes(&count, length: 4, index: 1)
+        encoder.setBytes(&far, length: 4, index: 2)
+        encoder.dispatchThreads(MTLSize(width: side * side, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        encoder.setBuffer(glassMap, offset: 0, index: 0)        // all ones: no glass
+        encoder.setBytes(&none, length: 4, index: 2)
         encoder.dispatchThreads(MTLSize(width: side * side, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
         encoder.setComputePipelineState(stamp)
+        encoder.setBuffer(glassMap, offset: 0, index: 6)
         encoder.setBuffer(splatBuffer, offset: 0, index: 0)
         encoder.setBuffer(shadowBuffer, offset: 0, index: 1)
         encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 2)

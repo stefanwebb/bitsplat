@@ -262,7 +262,10 @@ struct Finish {
     float waterLevel;      // the height of the water plane in world space
     float waterRefraction; // art pixels the ripples bend the view under water by
     float waterFoam;       // depth of water over a surface, in scene radii, under which foam breaks
-    float pad0;
+    float glassRefraction; // art pixels the steepest glass bends the view by
+    uint glassStep;        // texels of the glass texture per art pixel: 1, or 2 when supersampling
+    float glassDepthScale; // the glass map's depth units per world unit
+    float pad1, pad2;
 };
 
 // The view-space point a pixel's surface lies at, from its depth.
@@ -382,7 +385,8 @@ kernel void fog(uint2 pixel [[thread_position_in_grid]],
                 texture2d<float, access::read> normal [[texture(2)]],
                 texture2d<float, access::write> out [[texture(3)]],
                 constant Finish &f [[buffer(0)]],
-                const device uint *shadow [[buffer(1)]]) {
+                const device uint *shadow [[buffer(1)]],
+                const device uint *glassMap [[buffer(2)]]) {
     if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
     float4 c = color.read(pixel);
     float d = depth.read(pixel).r;
@@ -404,13 +408,22 @@ kernel void fog(uint2 pixel [[thread_position_in_grid]],
         float march = min(distance, 4.0 * f.sceneRadius);
         float step = march / 24.0;
         float jitter = hash2(int2(pixel));
-        float lit = 0.0;
+        float3 lit = float3(0);
         for (uint i = 0; i < 24; i++) {
             float3 p = ray * (step * (float(i) + jitter));
             float3 at = (f.viewToLight * float4(p, 1)).xyz;
             int2 texel = int2(floor(at.xy));
             if (any(texel < 0) || any(texel >= int2(f.shadowSize))) { lit += 1.0; continue; }
-            lit += at.z <= as_type<float>(shadow[uint(texel.y) * f.shadowSize + uint(texel.x)]) + f.shadowBias ? 1.0 : 0.0;
+            uint index = uint(texel.y) * f.shadowSize + uint(texel.x);
+            if (at.z > as_type<float>(shadow[index]) + f.shadowBias) continue;
+            // Light that has come through glass takes on its colour: the
+            // shafts behind a stained window are stained too.
+            uint key = glassMap[index];
+            float3 tint = float3(1);
+            if (key != 0xffffffffu && at.z * f.glassDepthScale > float(key >> 16)) {
+                tint = float3((key >> 11) & 31u, (key >> 5) & 63u, key & 31u) / float3(31, 63, 31);
+            }
+            lit += tint;
         }
         float g = 0.6, cosine = dot(ray, f.light.xyz);
         float phase = (1.0 - g * g) / (4.0 * M_PI_F * pow(1.0 + g * g - 2.0 * g * cosine, 1.5));
@@ -519,4 +532,34 @@ kernel void water(uint2 pixel [[thread_position_in_grid]],
         water = mix(water, float3(0.95, 0.97, 1.0), shallow * breakup);
     }
     out.write(float4(water, 1), pixel);
+}
+
+// Glass: the rasteriser gathered, per pixel, the tint and thickness of the
+// glass splats in front of what it shows, without blending them. Here the
+// view through the glass is bent by the slope of its thickness (thick in the
+// middle of a pane or a bottle, thin at its rim), as a lens bends it, and
+// tinted; its edges, where the thickness changes fastest, catch the light.
+kernel void glass(uint2 pixel [[thread_position_in_grid]],
+                  texture2d<float, access::read> color [[texture(0)]],
+                  texture2d<float, access::read> depth [[texture(1)]],
+                  texture2d<float, access::read> normal [[texture(2)]],
+                  texture2d<float, access::write> out [[texture(3)]],
+                  texture2d<float, access::read> glass [[texture(4)]],
+                  constant Finish &f [[buffer(0)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    uint2 g = pixel * f.glassStep;
+    float4 here = glass.read(g);
+    if (here.a <= 0.0) { out.write(color.read(pixel), pixel); return; }
+    uint2 last = uint2(glass.get_width(), glass.get_height()) - 1;
+    float right = glass.read(min(g + uint2(f.glassStep, 0), last)).a, left = glass.read(uint2(max(int2(g) - int2(f.glassStep, 0), int2(0)))).a;
+    float down = glass.read(min(g + uint2(0, f.glassStep), last)).a, up = glass.read(uint2(max(int2(g) - int2(0, f.glassStep), int2(0)))).a;
+    // Thickness counts overlapping splats, so it is put on a scale that
+    // levels off: the slope of 1 - exp(-thickness).
+    float2 slope = float2(exp(-left) - exp(-right), exp(-up) - exp(-down)) * 0.5;
+    int2 bent = clamp(int2(pixel) - int2(round(slope * f.glassRefraction * 4.0)), int2(0), int2(f.size) - 1);
+    float4 behind = color.read(uint2(bent));
+    // Coloured glass absorbs more of what is not its colour the thicker it is.
+    float3 seen = behind.rgb * mix(float3(1), here.rgb, 1.0 - exp(-0.6 * here.a));
+    seen += 0.25 * saturate(length(slope) * 2.0) * float3(1.0, 1.0, 0.95);
+    out.write(float4(saturate(seen), max(behind.a, saturate(here.a))), pixel);
 }

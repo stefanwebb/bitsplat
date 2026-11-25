@@ -116,7 +116,8 @@ struct Uniforms {
     float4 probeOrigin;       // xyz: the corner of the bounce-light probe grid in world space; w: a cell's size
     uint probeSide;           // probes along each edge of the grid, 0 for no bounce light
     float bounce;             // how strongly bounce light adds to a surface
-    float pad8, pad9;
+    float glassBelow;         // splats less opaque than this are glass, 0 for none
+    float glassDepthScale;    // glass map: depth from the sun to 16-bit units
 };
 
 #define PROBE_SIDE 4u         // must match Renderer.probeSide
@@ -412,6 +413,7 @@ struct RayGaussian {
 constant bool USE_WINDOW [[function_constant(0)]];    // each pixel holds back four splats to put them in exact depth order
 constant bool TRACK_DEPTH [[function_constant(1)]];   // work out each blended splat's depth at the pixel
 constant bool WRITE_OCCLUSION [[function_constant(2)]];   // record how deep each block of pixels is opaque
+constant bool GLASS [[function_constant(11)]];            // glass splats are gathered apart, to refract what lies behind
 constant bool HARD_EDGES [[function_constant(3)]];    // draw splats as flat discs with a crisp rim
 constant bool OWNER_TAKES_ALL [[function_constant(4)]];   // the nearest splat that is at least half there owns the pixel
 constant bool SQUARE_SPLATS [[function_constant(5)]];     // splats are rectangles along their own axes, not ellipses
@@ -735,6 +737,9 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     c += u.filterVariance;
     float4 authored = unpack_unorm4x8_to_float(s.color);
     float opacity = authored.a * motionFade;
+    // Glass: a splat less opaque than the threshold is marked by a negative
+    // opacity; the rasteriser gathers its tint and thickness apart.
+    bool glass = authored.a < u.glassBelow;
     // Detail that shrinks below a few pixels fades out, and is dropped once
     // it is half that, rather than sparkling as it comes and goes.
     if (u.minSplatPixels > 0.0) {
@@ -982,7 +987,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // camera, it takes on another colour, as velvet or a backlit edge does.
     if (u.rim > 0.0) rgb = mix(rgb, u.rimColor.rgb, u.rim * pow(1.0 - saturate(dot(normal, -normalize(v))), 3.0));
     out.cut = cut;
-    out.color = half4(float4(min(rgb * motionGlow, 1.0), opacity));
+    out.color = half4(float4(min(rgb * motionGlow, 1.0), glass ? -max(opacity, 1e-3) : opacity));
     float2 pixel = float2(centre.x + 0.5 * u.viewport.x, 0.5 * u.viewport.y - centre.y);
     float2 last = u.viewport - 1.0;
     float2 lo = clamp(pixel - reach, float2(0), last), hi = clamp(pixel + reach, float2(0), last);
@@ -1000,8 +1005,9 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
 
 kernel void shadowClear(uint id [[thread_position_in_grid]],
                         device uint *shadow [[buffer(0)]],
-                        constant uint &count [[buffer(1)]]) {
-    if (id < count) shadow[id] = as_type<uint>(INFINITY);
+                        constant uint &count [[buffer(1)]],
+                        constant uint &fill [[buffer(2)]]) {
+    if (id < count) shadow[id] = fill;
 }
 
 kernel void shadowSplats(uint id [[thread_position_in_grid]],
@@ -1010,7 +1016,8 @@ kernel void shadowSplats(uint id [[thread_position_in_grid]],
                          constant Uniforms &u [[buffer(2)]],
                          const device Instance *instances [[buffer(3)]],
                          constant uint &instanceCount [[buffer(4)]],
-                         constant uint &total [[buffer(5)]]) {
+                         constant uint &total [[buffer(5)]],
+                         device atomic_uint *glassMap [[buffer(6)]]) {
     if (id >= total) return;
     uint low = 0, high = instanceCount;
     while (high - low > 1) {
@@ -1020,7 +1027,21 @@ kernel void shadowSplats(uint id [[thread_position_in_grid]],
     const device Instance &instance = instances[low];
     uint splatIndex = instance.splat + (id - instance.first);
     Splat s = splats[splatIndex];
-    if (unpack_unorm4x8_to_float(s.color).a < 0.4) return;
+    float4 authored = unpack_unorm4x8_to_float(s.color);
+    if (authored.a < u.glassBelow) {
+        // Glass casts no shadow, but colours the light through it: the glass
+        // map keeps, per texel, the nearest glass's depth in its top 16 bits
+        // and its colour (5, 6 and 5 bits) below, so one atomic minimum keeps both.
+        float3 at = (instance.modelView * float4(float3(s.position), 1)).xyz;
+        int2 t = int2(floor(at.xy));
+        if (all(t >= 0) && all(t < int2(u.shadowSize))) {
+            uint3 c = uint3(round(saturate(authored.rgb) * float3(31, 63, 31)));
+            uint key = min(uint(max(at.z, 0.0) * u.glassDepthScale), 65535u) << 16 | c.r << 11 | c.g << 5 | c.b;
+            atomic_fetch_min_explicit(&glassMap[uint(t.y) * u.shadowSize + uint(t.x)], key, memory_order_relaxed);
+        }
+        return;
+    }
+    if (authored.a < 0.4) return;
     float3 position = float3(s.position);
     float3x3 R = unpackRotation(s.rotation);
     float fade = 1.0, glow = 1.0;
@@ -1568,6 +1589,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
                         texture2d<float, access::write> depthTarget [[texture(1)]],
                         texture2d<float, access::write> normalTarget [[texture(2)]],
                         texture2d<uint, access::write> idTarget [[texture(3)]],
+                        texture2d<float, access::write> glassTarget [[texture(4)]],
                         const device Surface *surfaces [[buffer(5)]],
                         const device Projected *projected [[buffer(0)]],
                         const device uint *entrySlots [[buffer(1)]],
@@ -1604,6 +1626,9 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
 
     // With the depth test: the nearest surface found so far at this pixel.
     Fragment nearest = { float4(0), INFINITY, 0u };
+    // Glass in front of what the pixel shows: its tint and thickness.
+    float3 glassTint = float3(0);      // summed, weighted by alpha
+    float glassThickness = 0.0;
 
     for (uint i = range.x; i < range.y; i++) {
         uint slot = entrySlots[i];
@@ -1646,6 +1671,15 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         // gone below a sixth, with a short smooth ramp between, which keeps
         // surfaces hard-edged without the rim aliasing of a crisp disc.
         float falloff = HARD_EDGES ? (COVERAGE_EDGES ? smoothstep(0.16, 0.30, exp(-r2)) : saturate((HARD_EDGE + HARD_BAND - r2) / (2.0 * HARD_BAND))) : exp(-r2);
+        if (GLASS && float(p.color.a) < 0.0) {
+            // A glass splat is not blended: it tints what lies behind it and
+            // adds to how thick the glass is here, which the glass pass then
+            // bends the view by.
+            float a = saturate(-float(p.color.a) * falloff);
+            glassTint += a * float3(p.color.rgb);
+            glassThickness += a;
+            continue;
+        }
         Fragment f = { float4(float3(p.color.rgb), float(p.color.a) * falloff), 0.0, slot };
         if (DETAIL_TILES) {
             // Where the pixel lies on the splat, along its own axes and
@@ -1813,6 +1847,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
             color = u.background.rgb;
         }
     }
+    if (GLASS) glassTarget.write(float4(glassThickness > 0.0 ? glassTint / glassThickness : float3(1), glassThickness), pixel);
     target.write(float4(color, (u.flags & FLAG_COVERAGE) ? 1.0 - blend.remaining : 1.0), pixel);
 }
 
