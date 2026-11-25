@@ -1257,7 +1257,34 @@ struct Stylise {
     float2 shift;        // the shift it was drawn with, to find each pixel's ray
     float4x4 viewToWorld;
     float4x4 viewToSnapped;  // view space to the plane the view-space pattern is laid on
+    uint match;          // MATCH_: how closeness to a palette colour is measured
+    uint pad0, pad1, pad2;
 };
+
+#define MATCH_PERCEPTUAL 0u
+#define MATCH_RGB 1u
+#define MATCH_BRIGHTNESS 2u
+#define MATCH_CHROMA 3u
+#define MATCH_HUE 4u
+
+// Where a colour lies in the space a palette is matched in: the distance
+// between two colours is the distance between their points, so the nearest
+// entry, and how far a colour lies between two entries, are both measured
+// there. `lab` is in OKLab, `rgb` the same colour in display space.
+static inline float3 matchPoint(float3 lab, float3 rgb, uint match, float chromaWeight) {
+    switch (match) {
+    // Weighted rgb: green counts most and blue least, as the eye weighs them.
+    case MATCH_RGB: return rgb * float3(sqrt(0.30), sqrt(0.55), sqrt(0.15));
+    // Lightness alone: hue and colourfulness are ignored.
+    case MATCH_BRIGHTNESS: return float3(lab.x, 0, 0);
+    // Lightness and colourfulness, whatever the hue.
+    case MATCH_CHROMA: return float3(lab.x, 2.0 * length(lab.yz), 0);
+    // Hue first: the direction of a colour in the colour plane counts for
+    // more than its lightness.
+    case MATCH_HUE: return float3(0.6 * lab.x, 2.0 * lab.yz);
+    default: return lab * float3(1, sqrt(chromaWeight), sqrt(chromaWeight));
+    }
+}
 
 #define DITHER_BAYER 0u
 #define DITHER_BLUE 1u
@@ -1346,12 +1373,12 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
         // and colourfulness is ignored.
         float3 lab = oklab(color);
         lab.x = lab.x * s.lightnessScale + s.lightnessOffset;
-        float3 weight = float3(1, s.chromaWeight, s.chromaWeight);
+        float3 at = matchPoint(lab, color, s.match, s.chromaWeight);
         uint best = 0, second = 0;
         float nearest = INFINITY, next = INFINITY;
         for (uint i = 0; i < s.paletteCount; i++) {
-            float3 d = lab - palette[i].lab.xyz;
-            float distance = dot(d * d, weight);
+            float3 d = at - matchPoint(palette[i].lab.xyz, palette[i].day.rgb, s.match, s.chromaWeight);
+            float distance = dot(d, d);
             if (distance < nearest) {
                 next = nearest; second = best;
                 nearest = distance; best = i;
@@ -1372,8 +1399,8 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
             if (all(from >= 0) && all(from < int2(s.size))) {
                 uint before = chosenBefore.read(uint2(from)).r;
                 if (before < s.paletteCount && before != best) {
-                    float3 d = lab - palette[before].lab.xyz;
-                    float distance = dot(d * d, weight);
+                    float3 d = at - matchPoint(palette[before].lab.xyz, palette[before].day.rgb, s.match, s.chromaWeight);
+                    float distance = dot(d, d);
                     if (distance <= nearest * HYSTERESIS + 2e-5) {
                         second = best; next = nearest;
                         best = before; nearest = distance;
@@ -1390,8 +1417,9 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
         // Empty background is left out: it is one flat colour, and should
         // become one palette colour, not a checkerboard of two.
         if (s.dither > 0.0 && s.paletteCount > 1 && !empty) {
-            float3 span = (palette[second].lab.xyz - palette[best].lab.xyz) * sqrt(weight);
-            float along = dot((lab - palette[best].lab.xyz) * sqrt(weight), span) / max(dot(span, span), 1e-9);
+            float3 from = matchPoint(palette[best].lab.xyz, palette[best].day.rgb, s.match, s.chromaWeight);
+            float3 span = matchPoint(palette[second].lab.xyz, palette[second].day.rgb, s.match, s.chromaWeight) - from;
+            float along = dot(at - from, span) / max(dot(span, span), 1e-9);
             float share = 0.5 + (along - 0.5) / s.dither;
             // The pattern is laid out from the scene's anchor, so that it
             // moves with the scene when the camera pans instead of the scene

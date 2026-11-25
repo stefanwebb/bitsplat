@@ -83,6 +83,16 @@ struct PixelArtOptions: Equatable {
     /// facing the camera that turns only in steps of 45 degrees. Fixed to
     /// the scene, the pattern stays on surfaces as the camera moves.
     var ditherSpace = DitherSpace.screen
+    /// How closeness to a palette colour is measured: in OKLab
+    /// (`perceptual`), in weighted rgb, by lightness alone (`brightness`),
+    /// by lightness and colourfulness whatever the hue (`chroma`), or with
+    /// hue counting for more than lightness (`hue`).
+    var paletteMatch = PaletteMatch.perceptual
+
+    enum PaletteMatch: String, CaseIterable {
+        case perceptual, rgb, brightness, chroma, hue
+        var code: UInt32 { UInt32(PaletteMatch.allCases.firstIndex(of: self)!) }
+    }
 
     enum DitherPattern: String, CaseIterable {
         case bayer, blue
@@ -249,7 +259,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--dither-pattern bayer|blue] [--dither-space screen|world|object|view] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--snap] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--dither AMOUNT] [--dither-pattern bayer|blue] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) }
@@ -307,6 +317,11 @@ struct PixelArtOptions: Equatable {
         case "--dither-pattern":
             guard let choice = DitherPattern(rawValue: value() ?? "") else { throw LoadError("--dither-pattern expects bayer or blue") }
             ditherPattern = choice
+        case "--palette-match":
+            guard let choice = PaletteMatch(rawValue: value() ?? "") else {
+                throw LoadError("--palette-match expects one of: \(PaletteMatch.allCases.map(\.rawValue).joined(separator: ", "))")
+            }
+            paletteMatch = choice
         case "--dither-space":
             guard let choice = DitherSpace(rawValue: value() ?? "") else { throw LoadError("--dither-space expects screen, world, object or view") }
             ditherSpace = choice
@@ -373,6 +388,8 @@ struct StyliseUniforms {
     var shift: SIMD2<Float> = .zero
     var viewToWorld = matrix_identity_float4x4
     var viewToSnapped = matrix_identity_float4x4
+    var match: UInt32 = 0
+    var pad: (UInt32, UInt32, UInt32) = (0, 0, 0)
 }
 
 /// Colour in OKLab, where distances match how different colours look.

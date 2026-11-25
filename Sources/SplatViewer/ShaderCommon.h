@@ -52,8 +52,9 @@ static inline float luminance(float3 rgb) { return dot(rgb, float3(0.2126, 0.715
 // A palette colour, as it is shown and as it is matched.
 // Must match `PaletteEntry` in Renderer.swift.
 struct PaletteEntry {
-    float4 rgb;
-    float4 lab;
+    float4 rgb;      // what it shows (under the mood)
+    float4 lab;      // what it is matched as: its daytime colour in OKLab,
+    float4 day;      // and in display-space rgb
 };
 
 // The 4 x 4 ordered-dither pattern: every level from 0 to 15 once, arranged

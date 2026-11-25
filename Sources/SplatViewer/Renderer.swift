@@ -273,6 +273,7 @@ final class Renderer {
     private struct PaletteEntry {
         var rgb: SIMD4<Float>
         var lab: SIMD4<Float>
+        var day: SIMD4<Float>
     }
 
     // Colour ramps: a table of shades per base colour, and each splat's
@@ -354,7 +355,7 @@ final class Renderer {
         default: paletteColors = PaletteBuilder.colors(hex: pixel.palette.hex ?? [])
         }
         paletteCount = paletteColors.count
-        let entries = paletteColors.map { PaletteEntry(rgb: SIMD4($0, 1), lab: SIMD4(OKLab.from(srgb: $0), 0)) }
+        let entries = paletteColors.map { PaletteEntry(rgb: SIMD4($0, 1), lab: SIMD4(OKLab.from(srgb: $0), 0), day: SIMD4($0, 1)) }
         // Is the palette a single ramp, its colours lying along one line
         // from dark to light (four greens, say)? Then hues cannot be matched:
         // match by lightness alone, with the usual range of lightness
@@ -429,7 +430,7 @@ final class Renderer {
                 if let table = own[mood], table.count == paletteByDay.count { shown += table[index] * share }
                 else { shown += moods[mood].shift(day) * share }
             }
-            return PaletteEntry(rgb: SIMD4(shown, 1), lab: entry.lab)
+            return PaletteEntry(rgb: SIMD4(shown, 1), lab: entry.lab, day: entry.day)
         }
         paletteBuffer = entries.isEmpty ? nil : entries.withUnsafeBytes {
             device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
@@ -1029,7 +1030,8 @@ final class Renderer {
                                           outlines: (pixel.outlines ? 1 : 0) | (pixel.creases ? 2 : 0),
                                           anchor: anchor, background: options.background, horizon: options.horizon ?? .infinity,
                                           ditherPattern: pixel.ditherPattern.code, ditherSpace: pixel.ditherSpace.code,
-                                          focal: uniforms.focal, shift: uniforms.shift, viewToWorld: view.inverse)
+                                          focal: uniforms.focal, shift: uniforms.shift, viewToWorld: view.inverse,
+                                          match: pixel.paletteMatch.code)
             // A pattern fixed to the scene has cells about an art pixel across
             // where the scene is, in steps of a power of two so that they keep
             // their size while the camera moves a little.
