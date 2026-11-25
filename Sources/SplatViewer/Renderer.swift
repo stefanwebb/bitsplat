@@ -1214,6 +1214,25 @@ final class Renderer {
             runEffect(kernel)
         }
         if onArtGrid, effects.ambientOcclusion > 0 { runEffect(ambientOcclusionKernel) }
+        if onArtGrid, effects.fog > 0 || effects.scatter > 0, let kernel = fogKernel {
+            let (center, radius) = sceneBounds()
+            finish.fogColor = SIMD4(effects.fogColor ?? (effects.sky.on ? effects.sky.horizon : SIMD3(options.background.x, options.background.y, options.background.z)), 1)
+            finish.fogDensity = effects.fog / radius
+            finish.fogFalloff = effects.fogFalloff * radius
+            finish.fogBase = center.y - radius
+            finish.fogBands = effects.fogBands
+            finish.scatter = effects.scatter
+            finish.sceneRadius = radius
+            if effects.scatter > 0, let shadowFrame, let shadowBuffer {
+                finish.viewToLight = shadowFrame.viewToLight
+                finish.shadowSize = UInt32(Renderer.shadowSize)
+                finish.shadowBias = shadowFrame.bias
+                encoder.setBuffer(shadowBuffer, offset: 0, index: 1)
+            } else {
+                encoder.setBuffer(rangeBuffer, offset: 0, index: 1)
+            }
+            runEffect(kernel)
+        }
         if onArtGrid, effects.contactShadows > 0, let kernel = contactShadowsKernel { runEffect(kernel) }
         if onArtGrid, !pixel.stylises, let sceneColor { target = sceneColor }
         if onArtGrid, pixel.stylises, let art, let sceneColor, let sceneSurface {
@@ -1360,7 +1379,7 @@ final class Renderer {
         }
 
         // 0. The sun's shadow map, from every instance whether in view or not.
-        if options.shadows || options.subsurface > 0 { encodeShadowMap(encoder, uniforms: &uniforms, view: view) }
+        if options.shadows || options.subsurface > 0 || options.effects.needsShadowMap { encodeShadowMap(encoder, uniforms: &uniforms, view: view) }
         if options.bounce > 0 { encodeBounce(encoder, uniforms: &uniforms, view: view) }
 
         // 1. Project and cull into a compact list of footprints, totalling
@@ -1475,9 +1494,11 @@ final class Renderer {
     // The sun's shadow map: one depth per texel, as the bits of a float.
     private static let shadowSize = 1024
     private var shadowBuffer: MTLBuffer?
+    private var shadowFrame: (viewToLight: simd_float4x4, bias: Float)?     // how the last shadow map was made
     private lazy var shadowClearKernel = try? makeKernel("shadowClear")
     private lazy var contactShadowsKernel = try? makeKernel("contactShadows")
     private lazy var drawSkyKernel = try? makeKernel("drawSky")
+    private lazy var fogKernel = try? makeKernel("fog")
     private lazy var shadowSplatsKernel = try? makeKernel("shadowSplats")
 
     private func makeKernel(_ name: String) throws -> MTLComputePipelineState {
@@ -1516,6 +1537,7 @@ final class Renderer {
         uniforms.viewToLight = rotation * view.inverse
         uniforms.shadowSize = UInt32(side)
         uniforms.shadowBias = 3 / texels
+        shadowFrame = (uniforms.viewToLight, uniforms.shadowBias)
         var count = UInt32(side * side), instanceCount = UInt32(placed.count), total = UInt32(first)
         encoder.setComputePipelineState(clear)
         encoder.setBuffer(shadowBuffer, offset: 0, index: 0)
@@ -1529,7 +1551,8 @@ final class Renderer {
         encoder.setBytes(&instanceCount, length: 4, index: 4)
         encoder.setBytes(&total, length: 4, index: 5)
         encoder.dispatchThreads(MTLSize(width: first, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-        if !options.shadows { uniforms.shadowBias = .infinity }     // the map is only wanted for how thick things are
+        if !options.shadows && !options.effects.needsShadowMap { uniforms.shadowBias = .infinity }
+        if !options.shadows && options.effects.needsShadowMap && options.subsurface == 0 { uniforms.shadowSize = 0 }     // the map is only wanted for how thick things are
         uniforms.subsurface = options.subsurface
         uniforms.subsurfaceDepth = options.subsurfaceDepth * radius
     }

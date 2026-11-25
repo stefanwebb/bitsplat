@@ -247,6 +247,16 @@ struct Finish {
     float aoRadius;
     float contactStrength;
     float contactReach;    // how far contact shadows march, as a share of the pixel's depth
+    float4x4 viewToLight;  // to the sun's shadow map, as in the renderer's uniforms
+    float4 fogColor;
+    float fogDensity;      // per world unit, at the scene's foot
+    float fogFalloff;      // the height over which it thins to a third
+    float fogBase;         // the height of the scene's foot
+    float fogBands;        // flat bands of fog, 0 for smooth
+    float scatter;         // sunlight scattered by the haze
+    float sceneRadius;
+    uint shadowSize;       // 0 when there is no shadow map
+    float shadowBias;
 };
 
 // The view-space point a pixel's surface lies at, from its depth.
@@ -351,6 +361,55 @@ kernel void drawSky(uint2 pixel [[thread_position_in_grid]],
     if (open > 0.0) {
         float3 d = normalize((f.viewToWorld * float4(viewRay(pixel, f), 0)).xyz);
         c.rgb = max(c.rgb + open * (skyColor(d, sky) - f.background.rgb), 0.0);
+    }
+    out.write(c, pixel);
+}
+
+// Fog: exponential height fog over the surfaces, thicker lower down, which
+// can be quantised into a few flat bands for a pixel-art look; and light
+// scattered by it towards the camera, marched through the sun's shadow map
+// so that shadows cast shafts through the haze (single scattering with a
+// Henyey-Greenstein phase function, leaning forwards).
+kernel void fog(uint2 pixel [[thread_position_in_grid]],
+                texture2d<float, access::read> color [[texture(0)]],
+                texture2d<float, access::read> depth [[texture(1)]],
+                texture2d<float, access::read> normal [[texture(2)]],
+                texture2d<float, access::write> out [[texture(3)]],
+                constant Finish &f [[buffer(0)]],
+                const device uint *shadow [[buffer(1)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    float4 c = color.read(pixel);
+    float d = depth.read(pixel).r;
+    float3 ray = viewRay(pixel, f);
+    float3 worldRay = (f.viewToWorld * float4(ray, 0)).xyz;
+    float3 eye = f.viewToWorld[3].xyz;
+    bool surface = d < INFINITY;
+    float distance = surface ? d / max(-ray.z, 1e-4) : 4.0 * f.sceneRadius;
+    if (surface && f.fogDensity > 0.0) {
+        // The density falls off exponentially with height above the
+        // scene's foot; integrated along the ray, by the mean height.
+        float meanHeight = eye.y + worldRay.y * distance * 0.5 - f.fogBase;
+        float thickness = f.fogDensity * exp(-max(meanHeight, 0.0) / max(f.fogFalloff, 1e-6)) * distance;
+        float amount = 1.0 - exp(-thickness);
+        if (f.fogBands > 0.0) amount = floor(amount * f.fogBands + 0.5) / f.fogBands;
+        c.rgb = mix(c.rgb, f.fogColor.rgb, amount * max(c.a, surface ? 1.0 : 0.0));
+    }
+    if (f.scatter > 0.0 && f.shadowSize > 0) {
+        float march = min(distance, 4.0 * f.sceneRadius);
+        float step = march / 24.0;
+        float jitter = hash2(int2(pixel));
+        float lit = 0.0;
+        for (uint i = 0; i < 24; i++) {
+            float3 p = ray * (step * (float(i) + jitter));
+            float3 at = (f.viewToLight * float4(p, 1)).xyz;
+            int2 texel = int2(floor(at.xy));
+            if (any(texel < 0) || any(texel >= int2(f.shadowSize))) { lit += 1.0; continue; }
+            lit += at.z <= as_type<float>(shadow[uint(texel.y) * f.shadowSize + uint(texel.x)]) + f.shadowBias ? 1.0 : 0.0;
+        }
+        float g = 0.6, cosine = dot(ray, f.light.xyz);
+        float phase = (1.0 - g * g) / (4.0 * M_PI_F * pow(1.0 + g * g - 2.0 * g * cosine, 1.5));
+        float density = max(f.fogDensity, 0.3 / f.sceneRadius);
+        c.rgb += f.scatter * float3(1.0, 0.95, 0.82) * phase * 4.0 * (lit / 24.0) * (1.0 - exp(-density * march));
     }
     out.write(c, pixel);
 }

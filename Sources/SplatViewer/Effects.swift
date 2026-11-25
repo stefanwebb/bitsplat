@@ -18,13 +18,26 @@ struct EffectOptions: Equatable {
     var contactReach: Float = 0.05
     /// The procedural sky; see SkyOptions.
     var sky = SkyOptions()
+    /// Exponential height fog: `fog` is its density at the scene's foot,
+    /// per scene radius; it thins to a third over `fogFalloff` radii of
+    /// height, comes in `fogBands` flat bands if that is not 0, and is
+    /// `fogColor` (the sky's horizon, or the backdrop, if not given).
+    var fog: Float = 0
+    var fogFalloff: Float = 0.5
+    var fogBands: Float = 0
+    var fogColor: SIMD3<Float>?
+    /// Sunbeams: sunlight scattered by the haze, marched through the sun's
+    /// shadow map so that shadows cast shafts through it.
+    var scatter: Float = 0
 
     /// Whether any effect is on, which puts the image through the art grid.
     var active: Bool { needsSurface || sky.on }
+    /// Whether the sun's shadow map is wanted.
+    var needsShadowMap: Bool { scatter > 0 }
     /// Whether the effects need each pixel's depth and normal.
-    var needsSurface: Bool { ambientOcclusion > 0 || contactShadows > 0 }
+    var needsSurface: Bool { ambientOcclusion > 0 || contactShadows > 0 || fog > 0 || scatter > 0 }
 
-    static let usage = SkyOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE]"
+    static let usage = SkyOptions.usage + " [--ao STRENGTH] [--ao-radius PIXELS] [--contact-shadows STRENGTH] [--contact-reach SHARE] [--fog DENSITY] [--fog-falloff RADII] [--fog-bands N] [--fog-color R,G,B] [--sunbeams S]"
 
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         func number(_ range: ClosedRange<Float>, _ what: String) throws -> Float {
@@ -35,6 +48,14 @@ struct EffectOptions: Equatable {
         switch flag {
         case "--ao": ambientOcclusion = try number(0...1, "a strength from 0 to 1")
         case "--ao-radius": aoRadius = try number(1...32, "a radius from 1 to 32 art pixels")
+        case "--fog": fog = try number(0...50, "a density from 0 to 50 per scene radius")
+        case "--fog-falloff": fogFalloff = try number(0.01...100, "a height in scene radii")
+        case "--fog-bands": fogBands = try number(0...32, "a number of bands from 0 to 32")
+        case "--fog-color":
+            let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
+            guard numbers.count == 3 else { throw LoadError("--fog-color expects R,G,B") }
+            fogColor = SIMD3(numbers[0], numbers[1], numbers[2])
+        case "--sunbeams": scatter = try number(0...4, "a strength from 0 to 4")
         case "--contact-shadows": contactShadows = try number(0...1, "a strength from 0 to 1")
         case "--contact-reach": contactReach = try number(0.001...0.5, "a share of depth from 0.001 to 0.5")
         default: return false
@@ -56,6 +77,16 @@ struct FinishUniforms {
     var aoRadius: Float = 3
     var contactStrength: Float = 0
     var contactReach: Float = 0.05
+    var viewToLight = matrix_identity_float4x4
+    var fogColor = SIMD4<Float>.zero
+    var fogDensity: Float = 0
+    var fogFalloff: Float = 1
+    var fogBase: Float = 0
+    var fogBands: Float = 0
+    var scatter: Float = 0
+    var sceneRadius: Float = 1
+    var shadowSize: UInt32 = 0
+    var shadowBias: Float = 0
 }
 
 /// A procedural sky behind the scene: a gradient from horizon to zenith,
