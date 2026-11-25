@@ -9,6 +9,8 @@ struct DemoModel {
     let isAnimated: Bool
     /// The bone matrices at a moment in time; `nil` asks for the rest pose.
     let pose: (Float?) -> [simd_float4x4]
+    /// The colour of the sky behind it, if it is a scene with one.
+    var sky: SIMD3<Float>? = nil
 
     static let names = ["anemone", "tree", "crystals", "fish", "fox", "meadow", "castle", "trireme"]
 

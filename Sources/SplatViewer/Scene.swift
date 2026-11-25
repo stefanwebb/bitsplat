@@ -131,8 +131,12 @@ enum SceneContent {
     func install(in renderer: Renderer, side: Int, turned time: Float = 0) throws {
         let instances = DemoScene.grid(side: side, radius: radius, time: time)
         switch self {
-        case .cloud(let cloud, _): try renderer.setScene(models: [cloud], instances: instances)
-        case .demo(let demo): try renderer.setScene(models: [], bound: [demo.model], instances: instances)
+        case .cloud(let cloud, _):
+            try renderer.setScene(models: [cloud], instances: instances)
+            renderer.options.sky = nil
+        case .demo(let demo):
+            try renderer.setScene(models: [], bound: [demo.model], instances: instances)
+            renderer.options.sky = demo.sky
         }
     }
 
