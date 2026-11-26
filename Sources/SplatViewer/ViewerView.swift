@@ -279,11 +279,7 @@ final class ViewerView: MTKView, MTKViewDelegate {
             if showCamera { print(cameraArguments) }
             updateStats()
         case "?":                          // copy the view to the clipboard (and show it)
-            showCamera = true
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(cameraArguments, forType: .string)
-            print("copied: \(cameraArguments)")
-            updateStats()
+            copyCamera(nil)
         case "h":                          // show or hide the render options
             showOptions.toggle()
             updateStats()
@@ -298,6 +294,16 @@ final class ViewerView: MTKView, MTKViewDelegate {
             super.keyDown(with: event)
             return
         }
+    }
+
+    /// Copies the camera's view to the clipboard, as the options that bring
+    /// it back, and shows it in the readout. Cmd+C (Edit > Copy Camera View) and `?`.
+    @objc func copyCamera(_ sender: Any?) {
+        showCamera = true
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cameraArguments, forType: .string)
+        print("copied: \(cameraArguments)")
+        updateStats()
     }
 
     // MARK: Drag and drop

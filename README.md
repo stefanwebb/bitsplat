@@ -21,7 +21,7 @@ With no argument the app opens a file picker, starting in `Models/pixel-dino-spl
 | `R` | Reset the view |
 | `F` | Flip the model (for files that load upside down) |
 | `/` | Show or hide the camera's view in the readout, as the options that bring it back (`--yaw`, `--pitch`, `--zoom`, and `--target` once it has been panned); it follows the camera, and is printed in the terminal when shown |
-| `?` | Copy those options to the clipboard |
+| `Cmd+C` or `?` | Copy those options to the clipboard (Edit > Copy Camera View) |
 
 The frame rate, the number of splats in the model and how many of them reach the screen are shown in the top-left corner. The view redraws every display refresh, so the figure tops out at the display's refresh rate.
 
@@ -262,7 +262,7 @@ swift run -c release SplatViewer --demo fox --pixel-art --ramps
 | `dragon` | yes, 18 bones | Low-poly; a green dragon perched on a crag above its hoard, neck and tail swaying along chains of bones, wings lifting and settling; every nine seconds it rears and opens its jaws on the fire in its throat, a lamp whose strength follows the jaw (`Scenes/Dragon.swift`) |
 | `props` | yes, 6 bones | Low-poly; interactable props in a row on a flagged floor, on an eight-second loop: a pressure plate sinks and a treasure chest opens on glowing gold, a lever is thrown and a door in a stone wall swings open; a signpost stands at the end (`Scenes/Props.swift`) |
 
-The scenes in `Scenes/` share a kit of props (`Scenes/Kit.swift`): plank and flagstone floors, brickwork, barrels, crates, columns, torches, lanterns, trees, rocks, banners, and flames that dance on a bone and light as they flicker. Each scene's file also holds the options it asks for (`SceneDefaults`).
+The scenes in `Scenes/` share a kit of props (`Scenes/Kit.swift`): plank and flagstone floors, brickwork, barrels, crates, columns, torches, lanterns, trees, rocks, banners, and flames that dance on a bone and light as they flicker. `Patches` and `recolor(from:)` colour ground by smooth noise over where each point is, so that it drifts in soft patches instead of changing from face to face (the shrine's moss). Each scene's file also holds the options it asks for (`SceneDefaults`).
 
 A scene can carry more than its model (`DemoModel`). `lamps` gives its own lamps at any moment of its animation, placed in the world's units rather than scene radii (`Lamp.absolute`), so they can ride on its bones and flicker: they are worked out again each time it is posed, and join whatever `--lamp` adds. `water` is the height of its own water, which `--water` overrides. And `DemoModel.defaults` lists options a scene asks for when it is chosen (its sky, fog, shadows, the sun's position), as on the command line; they are applied before whatever else is given, so `--demo tavern --no-lit` or `--demo temple --water-clarity 2` still do what they say.
 

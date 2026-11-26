@@ -239,3 +239,38 @@ extension LowPoly {
         return DemoModel(name: name, model: BoundModel(mesh: mesh, spacing: LowPoly.spacing), isAnimated: false) { _ in [matrix_identity_float4x4] }
     }
 }
+
+/// Smooth noise over the ground, for colour that drifts in soft patches
+/// rather than changing from face to face.
+enum Patches {
+    private static func corner(_ x: Int, _ y: Int, _ seed: Int) -> Float {
+        var h = UInt32(truncatingIfNeeded: x &* 73856093 ^ y &* 19349663 ^ seed &* 83492791)
+        h ^= h >> 16; h = h &* 0x7feb352d; h ^= h >> 15; h = h &* 0x846ca68b; h ^= h >> 16
+        return Float(h & 0xffffff) / 16777216
+    }
+
+    /// Value noise at a point, 0 to 1, smooth, with features about one unit across.
+    static func noise(_ p: SIMD2<Float>, seed: Int = 0) -> Float {
+        let cell = SIMD2(p.x.rounded(.down), p.y.rounded(.down)), f = p - cell
+        let w = f * f * (SIMD2(repeating: 3) - 2 * f)
+        let x = Int(cell.x), y = Int(cell.y)
+        let low = corner(x, y, seed) * (1 - w.x) + corner(x + 1, y, seed) * w.x
+        let high = corner(x, y + 1, seed) * (1 - w.x) + corner(x + 1, y + 1, seed) * w.x
+        return low * (1 - w.y) + high * w.y
+    }
+
+    /// Two octaves of it at a given patch size: broad patches with a little finer variation in them.
+    static func soft(_ p: SIMD2<Float>, size: Float, seed: Int = 0) -> Float {
+        (2 * noise(p / size, seed: seed) + noise(p / size * 2.3 + 11, seed: seed + 1)) / 3
+    }
+}
+
+extension SkinnedMesh {
+    /// Recolours the vertices added since `first` (take `positions.count`
+    /// before adding them) by where each is. Vertices of different faces
+    /// at one point get one colour, and colour is blended across each face,
+    /// so the result ignores where the faces' edges are.
+    mutating func recolor(from first: Int, _ color: (SIMD3<Float>) -> SIMD3<Float>) {
+        for index in first..<positions.count { colors[index] = color(positions[index]) }
+    }
+}

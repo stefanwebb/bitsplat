@@ -588,6 +588,10 @@ let fileItem = NSMenuItem()
 fileItem.submenu = NSMenu(title: "File")
 fileItem.submenu?.addItem(withTitle: "Open…", action: #selector(ViewerView.openDocument(_:)), keyEquivalent: "o")
 menu.addItem(fileItem)
+let editItem = NSMenuItem()
+editItem.submenu = NSMenu(title: "Edit")
+editItem.submenu?.addItem(withTitle: "Copy Camera View", action: #selector(ViewerView.copyCamera(_:)), keyEquivalent: "c")
+menu.addItem(editItem)
 app.mainMenu = menu
 
 let delegate = AppDelegate(renderer: renderer, initialURL: modelPath.map { URL(fileURLWithPath: $0) })

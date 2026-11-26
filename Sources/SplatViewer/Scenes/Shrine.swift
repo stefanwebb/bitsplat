@@ -21,19 +21,29 @@ extension LowPoly {
         let red = SIMD3<Float>(0.80, 0.17, 0.12), dark = SIMD3<Float>(0.13, 0.12, 0.13), wood = SIMD3<Float>(0.45, 0.30, 0.20)
         let below = SIMD3<Float>(0, -100, 0)
 
-        // The ground: rings of mossy patches, coarser towards the trees, with a skirt of earth round the edge.
+        // The ground: rings of small faces, coarser towards the trees, with a
+        // skirt of earth round the edge. Its colour does not follow the
+        // faces: it drifts in soft patches, moss that is a little lighter
+        // here and darker there, thinning to bare earth in a few places.
         let rings = 11, step: Float = 0.62
+        let groundStart = mesh.positions.count
         for band in 0..<rings {
             let inner = Float(band) * step, outer = inner + step
             let count = max(Int(2 * Float.pi * outer / 0.7), 6)
             mesh.grain = band < 6 ? 1.5 : 3
             for index in 0..<count {
                 let from = Float(index) / Float(count) * 2 * .pi, to = Float(index + 1) / Float(count) * 2 * .pi
-                let colour = dice.roll() > 0.7 ? simd_mix(moss, earth, SIMD3(repeating: 0.45)) : moss * (1 + 0.1 * dice.roll())
                 mesh.addFace([SIMD3(cos(from) * inner, 0, sin(from) * inner), SIMD3(cos(from) * outer, 0, sin(from) * outer),
                               SIMD3(cos(to) * outer, 0, sin(to) * outer), SIMD3(cos(to) * inner, 0, sin(to) * inner)],
-                             color: colour, awayFrom: below, shade: 1 + 0.06 * dice.roll())
+                             color: moss, awayFrom: below)
             }
+        }
+        mesh.recolor(from: groundStart) { point in
+            let at = SIMD2(point.x, point.z)
+            let light = Patches.soft(at, size: 2.4, seed: 3)                    // lighter and darker moss, gently
+            let bare = Patches.soft(at + 40, size: 3.2, seed: 7)                // where the earth shows through
+            let worn = min(max((bare - 0.6) / 0.12, 0), 1) * 0.4
+            return simd_mix(moss * (0.95 + 0.1 * light), earth, SIMD3(repeating: worn))
         }
         let edge = Float(rings) * step
         mesh.addLoft([ring(SIMD3(0, -0.5, 0), x * edge * 0.94, z * edge * 0.94, sides: 24), ring(.zero, x * edge, z * edge, sides: 24)],
