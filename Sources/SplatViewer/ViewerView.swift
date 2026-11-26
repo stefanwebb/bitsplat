@@ -22,9 +22,12 @@ final class ViewerView: MTKView, MTKViewDelegate {
     /// Whether the readout shows the camera's view, as the options that bring it back.
     private var showCamera = false
     private var cameraShown = ""
-    private var cameraArguments: String { camera.arguments(framedOn: bounds3D.center, radius: bounds3D.radius) }
+    /// The view as options: the camera's, and how far the model has been turned (P), which the camera does not know.
+    private var cameraArguments: String {
+        camera.arguments(framedOn: bounds3D.center, radius: bounds3D.radius) + (spinTime != 0 ? String(format: " --turned %.3f", spinTime) : "")
+    }
     private var animating = true            // an animated model keeps moving
-    private var spinTime: Float = 0
+    var spinTime: Float = 0                 // how long the instances have turned for: it sets their angle
     private var poseTime: Float = 0
     private var lastFrame = CACurrentMediaTime()
 

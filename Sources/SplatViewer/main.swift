@@ -40,6 +40,7 @@ var orbitStep: Float = 0.02         // radians the camera turns per such frame
 var snapshotYaw: Float?             // the snapshot camera's direction, in place of the default
 var snapshotPitch: Float?
 var snapshotTarget: SIMD3<Float>?   // what the camera looks at, in place of the scene's centre
+var turnedTime: Float = 0           // how long the model has been turning (the viewer's P), in seconds: it sets its angle
 var recordPath: String?             // a video to render, frame by frame, instead of opening a window
 var recordSeconds: Double = 20
 var recordHold: Double = 3          // seconds the camera stays put before it starts to turn
@@ -103,6 +104,9 @@ while let argument = arguments.popFirst() {
         let numbers = (arguments.popFirst() ?? "").split(separator: ",").compactMap { Float($0) }
         guard numbers.count == 3 else { fail("--target expects X,Y,Z") }
         snapshotTarget = SIMD3(numbers[0], numbers[1], numbers[2])
+    case "--turned":
+        guard let seconds = Float(arguments.popFirst() ?? "") else { fail("--turned expects seconds of turning") }
+        turnedTime = seconds
     case "--orbit":
         guard let frames = Int(arguments.popFirst() ?? ""), (0...1000).contains(frames) else { fail("--orbit expects a number of frames") }
         orbitFrames = frames
@@ -128,7 +132,7 @@ while let argument = arguments.popFirst() {
         guard let time = Float(arguments.popFirst() ?? "") else { fail("--time expects a number of seconds") }
         poseTime = time
     case "-h", "--help":
-        print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--target X,Y,Z]] [--verify-sort] [--benchmark]")
+        print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--target X,Y,Z] [--turned SECONDS]] [--verify-sort] [--benchmark]")
         print("shows: [--show \(Show.all.map(\.name).joined(separator: "|"))] [--shows]   (a scene with the options that bring out a group of features)")
         print("scene: [--demo \(SceneContent.demos.joined(separator: "|")) [--time SECONDS]] [--grid N] [--spin]")
         print("snapshot: [--orbit FRAMES [--orbit-step RADIANS]]   (turn the camera into the view first)")
@@ -171,7 +175,7 @@ func loadScene(for mode: String) throws -> SceneContent {
     } else {
         fail("\(mode) needs a model file or --demo")
     }
-    try content.install(in: renderer, side: gridSide)
+    try content.install(in: renderer, side: gridSide, turned: turnedTime)
     content.pose(in: renderer, time: poseTime)
     return content
 }
@@ -556,6 +560,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.showIndex = showName.flatMap { name in Show.all.firstIndex { $0.name == name } }
         view.initialView = (snapshotYaw, snapshotPitch, snapshotZoom)
         view.initialTarget = snapshotTarget
+        view.spinTime = turnedTime
         view.initialTime = poseTime
         window = NSWindow(contentRect: view.frame,
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],

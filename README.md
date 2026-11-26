@@ -20,7 +20,7 @@ With no argument the app opens a file picker, starting in `Models/pixel-dino-spl
 | Scroll or pinch | Zoom |
 | `R` | Reset the view |
 | `F` | Flip the model (for files that load upside down) |
-| `/` | Show or hide the camera's view in the readout, as the options that bring it back (`--yaw`, `--pitch`, `--zoom`, and `--target` once it has been panned); it follows the camera, and is printed in the terminal when shown |
+| `/` | Show or hide the camera's view in the readout, as the options that bring it back (`--yaw`, `--pitch`, `--zoom`, `--target` once it has been panned, and `--turned` once the model has been turned with `P`, which the camera does not see); it follows the camera, and is printed in the terminal when shown |
 | `Cmd+C` or `?` | Copy those options to the clipboard (Edit > Copy Camera View) |
 
 The frame rate, the number of splats in the model and how many of them reach the screen are shown in the top-left corner. The view redraws every display refresh, so the figure tops out at the display's refresh rate.
