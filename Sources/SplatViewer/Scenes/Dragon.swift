@@ -109,6 +109,9 @@ extension LowPoly {
         mesh.addBox(center: hoard + SIMD3(0.3, 0.3, -0.1), half: SIMD3(0.012, 0.3, 0.035), color: SIMD3(0.70, 0.72, 0.76), dice: &dice)
         mesh.addBox(center: hoard + SIMD3(0.3, 0.52, -0.1), half: SIMD3(0.02, 0.018, 0.1), color: SIMD3(0.80, 0.62, 0.22), dice: &dice)
 
+        // The dragon's hide is rounded: its faces keep their own shades, which
+        // read as scales, but they are lit as one curved surface (smoothing).
+        // Horns, spikes, teeth and claws keep their edges.
         /// A scaly length of dragon along a spine: rings from `from` to `to`
         /// of the way along, as thick as `girth` says there (up and down, and
         /// across), each ring's faces a shade of their own. A paler strip
@@ -130,8 +133,10 @@ extension LowPoly {
                                  color: horn * 0.9, caps: false, variation: 0.1, dice: &dice, skin: skin)
                 }
             }
+            mesh.smoothing = 1.1
             mesh.addLoft(hide, color: scale, caps: !tip, variation: 0.2, dice: &dice, skin: skin)
             mesh.addLoft(under, color: belly, caps: false, variation: 0.1, dice: &dice, skin: skin)
+            mesh.smoothing = 0
         }
         /// Girths given at even steps along a length, read off anywhere between.
         func girths(_ keys: [SIMD2<Float>]) -> (Float) -> SIMD2<Float> {
@@ -174,8 +179,10 @@ extension LowPoly {
         let (crown, _) = neckSpine.at(1)
         let fore = simd_normalize(SIMD3<Float>(1, -0.16, 0)), up = simd_normalize(SIMD3<Float>(0.16, 1, 0))
         let skull = { (far: Float, high: Float, tall: Float, wide: Float) in ring(crown + fore * far + up * high, up * tall, z * wide, sides: 8, phase: 0.5) }
+        mesh.smoothing = 1.1
         mesh.addLoft([skull(-0.14, 0.03, 0.12, 0.13), skull(0.02, 0.06, 0.17, 0.2), skull(0.22, 0.07, 0.165, 0.21), skull(0.4, 0.05, 0.12, 0.16), skull(0.7, 0.03, 0.085, 0.125),
                       skull(0.86, 0.03, 0.075, 0.115), skull(0.93, 0.02, 0.04, 0.07)], color: scale * 1.05, variation: 0.16, dice: &dice, skin: rigid(head))
+        mesh.smoothing = 0
         for side: Float in [-1, 1] {
             mesh.addBox(center: crown + fore * 0.27 + up * 0.215 + z * 0.15 * side, half: SIMD3(0.1, 0.028, 0.045), color: scale * 0.8, dice: &dice, skin: rigid(head))
             mesh.glow = 1
@@ -204,9 +211,13 @@ extension LowPoly {
         // The lower jaw, hinged at the back of the head.
         let hinge = crown + fore * 0.02 - up * 0.06
         let lower = { (far: Float, drop: Float, tall: Float, wide: Float) in ring(crown + fore * far - up * drop, up * tall, z * wide, sides: 6, phase: 0.5) }
+        mesh.smoothing = 1.1
         mesh.addLoft([lower(-0.05, 0.13, 0.07, 0.15), lower(0.25, 0.15, 0.065, 0.16), lower(0.6, 0.12, 0.045, 0.115), lower(0.84, 0.1, 0.03, 0.08)], color: scale * 0.9,
                      variation: 0.16, dice: &dice, skin: rigid(jaw))
+        mesh.smoothing = 0
+        mesh.smoothing = 1.1
         mesh.addLoft([lower(0.05, 0.2, 0.03, 0.09), lower(0.6, 0.15, 0.02, 0.07)], color: belly, variation: 0.1, dice: &dice, skin: rigid(jaw))
+        mesh.smoothing = 0
         for side: Float in [-1, 1] {
             for tooth in 0..<4 {
                 let root = crown + fore * (0.47 + 0.1 * Float(tooth)) - up * 0.085 + z * (0.1 - 0.012 * Float(tooth)) * side
@@ -217,7 +228,9 @@ extension LowPoly {
 
         // Legs, planted on the crag (they do not move): a haunch, a shin and a clawed foot behind; an upper leg, a forearm and a foot gripping the edge in front.
         func foot(at: SIMD3<Float>, side: Float) {
+            mesh.smoothing = 1.1
             mesh.addBlob(center: at + y * 0.06, radii: SIMD3(0.16, 0.08, 0.13), color: scale * 0.9, detail: 1, jitter: 0.08, variation: 0.15, dice: &dice)
+            mesh.smoothing = 0
             for toe in -1...1 {
                 let root = at + SIMD3(0.13, 0.06, 0.075 * Float(toe))
                 mesh.addLoft([ring(root, y * 0.035, z * 0.03, sides: 4), ring(root + SIMD3(0.12, 0.0, 0.02 * Float(toe)), y * 0.028, z * 0.024, sides: 4),
@@ -226,14 +239,18 @@ extension LowPoly {
         }
         let limb = { (at: SIMD3<Float>, thick: Float) in ring(at, x * thick, z * thick, sides: 6) }
         for side: Float in [-1, 1] {
-            mesh.smoothing = 0.9
+            mesh.smoothing = 1.1
             mesh.addBlob(center: SIMD3(-0.42, 1.58, 0.4 * side), radii: SIMD3(0.36, 0.34, 0.17), color: scale * 0.95, detail: 1, jitter: 0.07, variation: 0.18, dice: &dice)
             mesh.smoothing = 0
+            mesh.smoothing = 1.1
             mesh.addLoft([limb(SIMD3(-0.2, 1.5, 0.5 * side), 0.11), limb(SIMD3(-0.42, 1.34, 0.55 * side), 0.085), limb(SIMD3(-0.3, 1.25, 0.56 * side), 0.08)], color: scale * 0.9,
                          variation: 0.16, dice: &dice)
+            mesh.smoothing = 0
             foot(at: SIMD3(-0.22, 1.2, 0.57 * side), side: side)
+            mesh.smoothing = 1.1
             mesh.addLoft([limb(SIMD3(0.55, 1.85, 0.3 * side), 0.15), limb(SIMD3(0.45, 1.58, 0.42 * side), 0.11), limb(SIMD3(0.62, 1.3, 0.44 * side), 0.08)], color: scale * 0.95,
                          variation: 0.16, dice: &dice, skin: breathing)
+            mesh.smoothing = 0
             foot(at: SIMD3(0.66, 1.22, 0.44 * side), side: side)
         }
 
@@ -249,8 +266,10 @@ extension LowPoly {
             wrists.append(wrist)
             let tips = [wrist + SIMD3(-1.75, 0.2, 0.22 * side), wrist + SIMD3(-1.7, -0.62, 0.3 * side), wrist + SIMD3(-1.2, -1.2, 0.22 * side), wrist + SIMD3(-0.55, -1.25, 0.08 * side)]
             let bar = { (at: SIMD3<Float>, thick: Float) in ring(at, x * thick, z * thick, sides: 5) }
+            mesh.smoothing = 1.1
             mesh.addLoft([bar(shoulder - y * 0.1, 0.085), bar(simd_mix(shoulder, wrist, SIMD3(repeating: 0.5)), 0.06), bar(wrist, 0.05)], color: scale, variation: 0.16, dice: &dice,
                          skin: rigid(upper))
+            mesh.smoothing = 0
             mesh.addLoft([ring(wrist, x * 0.035, z * 0.035, sides: 4), ring(wrist + SIMD3(0.12, 0.2, 0), .zero, .zero, sides: 4)], color: horn, caps: false, dice: &dice, skin: rigid(upper))
             for (number, tip) in tips.enumerated() {
                 mesh.addLoft([ring(wrist, y * 0.04, z * 0.04, sides: 4), ring(simd_mix(wrist, tip, SIMD3(repeating: 0.6)), y * 0.026, z * 0.026, sides: 4),
