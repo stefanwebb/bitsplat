@@ -105,7 +105,8 @@ struct Uniforms {
     float clearcoat;          // a glossy clear coat over it, 0 to 1,
     float anisotropy;         // and highlights stretched along each splat's longer axis, -1 to 1
     float rim;                // facing colour: how much of rimColor shows at grazing angles
-    float pad6, pad7;
+    float stretch;            // the horizontal focal length over `focal`: below 1 when art pixels are wider than tall
+    float pad7;
     float4 rimColor;
     float4x4 viewToLight;     // view space to the sun's shadow map: x, y in texels, z depth from the sun
     uint shadowSize;          // the shadow map's side in texels, 0 for no shadows
@@ -702,7 +703,8 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // (The shift slides the whole image by part of a pixel, to keep a fixed
     // point of the scene on the art grid; everything below works from the
     // shifted position.)
-    float2 centre = u.focal * v.xy / depth + u.shift;
+    float2 focal = float2(u.focal * u.stretch, u.focal);
+    float2 centre = focal * v.xy / depth + u.shift;
     if (u.flags & FLAG_SNAP_SPLATS) {
         // On the pixel centre it falls in: small splats then cover whole
         // pixels in fixed patterns, and do not crawl by fractions of one.
@@ -723,7 +725,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // in place, so splats do not swap order then.
     viewDepth = (u.flags & FLAG_RADIAL_SORT) ? length(v) : depth;
     float f = u.focal / depth;
-    float3 t0 = float3(f, 0, f * v.x / depth) * W;   // rows of J * W
+    float3 t0 = u.stretch * float3(f, 0, f * v.x / depth) * W;   // rows of J * W
     float3 t1 = float3(0, f, f * v.y / depth) * W;
     float3 s0 = extent * (t0 * R), s1 = extent * (t1 * R);
     float a = dot(s0, s0);
@@ -800,7 +802,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
         float3 before = (u.reproject * float4(v, 1)).xyz;
         float beforeDepth = -before.z;
         if (beforeDepth > u.near) {
-            float2 at = u.previousFocal * before.xy / beforeDepth + u.previousShift;
+            float2 at = float2(u.previousFocal * u.stretch, u.previousFocal) * before.xy / beforeDepth + u.previousShift;
             at = float2(at.x + 0.5 * u.previousViewport.x, 0.5 * u.previousViewport.y - at.y);
             float2 size = reach * (depth / beforeDepth) * (u.previousFocal / u.focal) + 1.0;
             float2 now = float2(centre.x + 0.5 * u.viewport.x, 0.5 * u.viewport.y - centre.y);
@@ -810,7 +812,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
             int2 span = hi - lo + 1;
             if (all(lo >= 0) && all(hi < int2(u.blocks)) && span.x * span.y <= 64) {
                 // The nearest any part of the splat can be, with a little to spare.
-                float nearest = (beforeDepth - max(reach.x, reach.y) * depth / u.focal) * 0.98;
+                float nearest = (beforeDepth - max(reach.x / u.stretch, reach.y) * depth / u.focal) * 0.98;
                 bool hidden = true;
                 for (int y = lo.y; y <= hi.y; y++) {
                     for (int x = lo.x; x <= hi.x; x++) {
@@ -974,7 +976,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     float through = dot(across, v);                 // positive: d^T Sigma^-1 d
     float3 plane = float3(0, 0, 1.0 / depth);
     if (through > 0.0) {
-        float2 slope = across.xy / (u.focal * through);
+        float2 slope = across.xy / (focal * through);
         // Seen nearly edge-on, the plane's depth runs away across the
         // footprint; keep it within half the centre's depth either way.
         float steep = dot(abs(slope), reach) * depth;
@@ -1641,7 +1643,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
                           0.5 * u.viewport.y - float(pixel.y) - 0.5);
     Blend blend = { float3(0), 1.0, 0u, 0u, 0.0, 0.0 };
     // The pixel's ray in view space, for splats evaluated along it.
-    float3 rayDirection = float3((point - u.shift) / u.focal, -1.0);
+    float3 rayDirection = float3((point - u.shift) / float2(u.focal * u.stretch, u.focal), -1.0);
 
     // The window: always full, nearest first in x. It starts out holding
     // empty fragments nearer than anything, which blend as nothing when
@@ -1891,8 +1893,8 @@ struct Present {
     float2 targetSize;
     float2 artSize;      // the grid, which has a spare pixel all round
     float2 shift;        // art pixels the image is slid by, for sub-pixel camera moves
-    float pixelSize;     // target pixels per art pixel
-    float pad;
+    float pixelSize;     // target pixels per art pixel, down
+    float aspect;        // and how many times as wide as tall an art pixel is
 };
 
 #define PALETTE_MAX 64u    // must match PixelArtOptions.mostColors
@@ -1924,7 +1926,7 @@ struct Stylise {
     uint cycleStart;     // palette cycling: the first entry of the range that cycles,
     uint cycleLength;    // how many entries it has (0 for no cycling),
     uint cycleShift;     // and how far round they have turned
-    uint pad3;
+    float stretch;       // the grid's horizontal focal length over `focal`
 };
 
 
@@ -2097,9 +2099,9 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
             // was there, at the same depth: otherwise it has just come into view.
             float depth = as_type<float>(id.b);
             float2 point = float2(float(pixel.x) + 0.5 - 0.5 * float(s.size.x), 0.5 * float(s.size.y) - float(pixel.y) - 0.5) - s.shift;
-            float3 then = (historyInstances[id.g - 1] * float4(point * depth / s.focal, -depth, 1)).xyz;
+            float3 then = (historyInstances[id.g - 1] * float4(point * depth / float2(s.focal * s.stretch, s.focal), -depth, 1)).xyz;
             if (-then.z > 0.0) {
-                float2 was = s.previousFocal * then.xy / -then.z + s.previousShift;
+                float2 was = float2(s.previousFocal * s.stretch, s.previousFocal) * then.xy / -then.z + s.previousShift;
                 int2 from = int2(floor(float2(was.x + 0.5 * s.previousSize.x, 0.5 * s.previousSize.y - was.y)));
                 if (all(from >= 0) && all(from < int2(s.previousSize))) {
                     uint4 old = idsBefore.read(uint2(from));
@@ -2156,7 +2158,7 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
             float depth = depths.read(pixel).r;
             if (s.ditherSpace != SPACE_SCREEN && depth < INFINITY) {
                 float2 point = float2(float(pixel.x) + 0.5 - 0.5 * float(s.size.x), 0.5 * float(s.size.y) - float(pixel.y) - 0.5) - s.shift;
-                float3 v = float3(point * depth / s.focal, -depth);
+                float3 v = float3(point * depth / float2(s.focal * s.stretch, s.focal), -depth);
                 if (s.ditherSpace == SPACE_VIEW) {
                     float3 q = (s.viewToSnapped * float4(v, 1)).xyz;
                     cell = int2(floor(q.xy / s.cell));
@@ -2193,7 +2195,7 @@ kernel void presentArt(uint2 pixel [[thread_position_in_grid]],
                        texture2d<float, access::write> target [[texture(1)]],
                        constant Present &p [[buffer(0)]]) {
     if (pixel.x >= uint(p.targetSize.x) || pixel.y >= uint(p.targetSize.y)) return;
-    float2 at = (float2(pixel) + 0.5 - 0.5 * p.targetSize) / p.pixelSize + 0.5 * p.artSize - p.shift;
+    float2 at = (float2(pixel) + 0.5 - 0.5 * p.targetSize) / (p.pixelSize * float2(p.aspect, 1.0)) + 0.5 * p.artSize - p.shift;
     int2 texel = clamp(int2(floor(at)), int2(0), int2(p.artSize) - 1);
     target.write(art.read(uint2(texel)), pixel);
 }

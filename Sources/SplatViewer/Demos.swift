@@ -50,13 +50,16 @@ struct DemoModel {
         "skeleton": SceneDefaults.skeleton,
         "dragon": SceneDefaults.dragon,
         "props": SceneDefaults.props,
+        "mill": SceneDefaults.mill,
+        "stones": SceneDefaults.stones,
+        "mire": SceneDefaults.mire,
     ]
     static func defaultArguments(for name: String) -> [String] {
         (defaults[name] ?? sceneDefaults[name] ?? "").split(separator: " ").map(String.init)
     }
 
     static let names = ["anemone", "tree", "crystals", "fish", "fox", "meadow", "castle", "trireme", "chapel", "tavern", "temple", "adventurer",
-                        "market", "harbour", "forge", "shrine", "swamp", "campsite", "pass", "desert", "airship", "crypt", "cavern", "study", "vault", "arena", "throne", "slime", "bat", "skeleton", "dragon", "props"]
+                        "market", "harbour", "forge", "shrine", "swamp", "campsite", "pass", "desert", "airship", "crypt", "cavern", "study", "vault", "arena", "throne", "slime", "bat", "skeleton", "dragon", "props", "mill", "stones", "mire"]
 
     static func named(_ name: String) -> DemoModel? {
         switch name {
@@ -94,6 +97,9 @@ struct DemoModel {
         case "skeleton": return LowPoly.skeleton()
         case "dragon": return LowPoly.dragon()
         case "props": return LowPoly.props()
+        case "mill": return LowPoly.mill()
+        case "stones": return LowPoly.stones()
+        case "mire": return LowPoly.mire()
         default: return nil
         }
     }

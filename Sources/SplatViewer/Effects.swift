@@ -190,7 +190,7 @@ struct FinishUniforms {
     var visionRepair: UInt32 = 0
     var visionSimulate: UInt32 = 0
     var lampCount: UInt32 = 0
-    var pad5: UInt32 = 0
+    var stretch: Float = 1
 }
 
 /// A procedural sky behind the scene: a gradient from horizon to zenith,
@@ -202,6 +202,8 @@ struct SkyOptions: Equatable {
     var horizon = SIMD3<Float>(0.72, 0.84, 0.95)
     var ground = SIMD3<Float>(0.33, 0.31, 0.29)
     var sunDisc: Float = 0.6                // the sun's apparent radius in degrees, 0 for none
+    var sunDiscColor: SIMD3<Float>?         // the colour of the disc and its glow, in place of the one that follows the sun's height
+    var sunGlow: Float = 0.35               // how strongly the sky glows round the sun, 0 for a disc alone
     var bands: Float = 0                    // flat bands in the gradient, 0 for smooth
     var clouds: Float = 0                   // cover, 0 to 1
     var cloudScale: Float = 1               // larger for smaller clouds
@@ -209,7 +211,7 @@ struct SkyOptions: Equatable {
     var horizonBands: Float = 0             // rings of land round the horizon, 0 to 4
     var smooth = false                      // drawn at the screen's resolution behind the art grid
 
-    static let usage = "[--sky] [--sky-colors ZR,ZG,ZB,HR,HG,HB] [--sky-bands N] [--sun-disc DEGREES] [--clouds COVER] [--cloud-scale S] [--cloud-shadows S] [--horizon-bands N] [--smooth-sky] [--sky-ground R,G,B]"
+    static let usage = "[--sky] [--sky-colors ZR,ZG,ZB,HR,HG,HB] [--sky-bands N] [--sun-disc DEGREES] [--sun-disc-color R,G,B] [--sun-glow S] [--clouds COVER] [--cloud-scale S] [--cloud-shadows S] [--horizon-bands N] [--smooth-sky] [--sky-ground R,G,B]"
 
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
         func number(_ range: ClosedRange<Float>) throws -> Float {
@@ -229,6 +231,11 @@ struct SkyOptions: Equatable {
             (ground, on) = (SIMD3(numbers[0], numbers[1], numbers[2]), true)
         case "--sky-bands": (bands, on) = (try number(0...64), true)
         case "--sun-disc": (sunDisc, on) = (try number(0...20), true)
+        case "--sun-glow": (sunGlow, on) = (try number(0...2), true)
+        case "--sun-disc-color":
+            let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
+            guard numbers.count == 3 else { throw LoadError("--sun-disc-color expects R,G,B") }
+            (sunDiscColor, on) = (SIMD3(numbers[0], numbers[1], numbers[2]), true)
         case "--clouds": (clouds, on) = (try number(0...1), true)
         case "--cloud-scale": cloudScale = try number(0.05...50)
         case "--horizon-bands": (horizonBands, on) = (Float(Int(try number(0...4))), true)
@@ -243,7 +250,7 @@ struct SkyOptions: Equatable {
         // A low sun is orange and reddens the horizon; below it, the sky darkens to night.
         let height = sun.y
         let day = min(max(height * 4 + 0.3, 0), 1), low = 1 - min(max(height * 3, 0), 1)
-        let sunColor = simd_mix(SIMD3<Float>(1, 0.96, 0.82), SIMD3<Float>(1, 0.55, 0.25), SIMD3(repeating: low))
+        let sunColor = sunDiscColor ?? simd_mix(SIMD3<Float>(1, 0.96, 0.82), SIMD3<Float>(1, 0.55, 0.25), SIMD3(repeating: low))
         let night = SIMD3<Float>(0.02, 0.03, 0.08)
         return SkyUniforms(zenith: SIMD4(simd_mix(night, zenith, SIMD3(repeating: day)), 1),
                     horizon: SIMD4(simd_mix(night * 1.5, simd_mix(horizon, SIMD3(0.95, 0.6, 0.4), SIMD3(repeating: low * 0.6)), SIMD3(repeating: day)), 1),
@@ -252,7 +259,7 @@ struct SkyOptions: Equatable {
                     sunColor: SIMD4(sunColor, 1), cloudColor: SIMD4(simd_mix(SIMD3<Float>(0.15, 0.15, 0.2), SIMD3<Float>(0.97, 0.97, 1) * (1 - 0.3 * low) + SIMD3(0.1, 0, -0.05) * low, SIMD3(repeating: day)), 1),
                     eye: SIMD4(eye, center.y + 3 * radius), scene: SIMD4(center, radius),
                     cloudScale: cloudScale * 1.5 / radius, cloudCoverage: clouds, cloudShadow: cloudShadows,
-                    bands: bands, time: time, on: on ? 1 : 0, horizonBands: horizonBands)
+                    bands: bands, time: time, on: on ? 1 : 0, horizonBands: horizonBands, sunGlow: sunGlow)
     }
 }
 
@@ -273,7 +280,7 @@ struct SkyUniforms {
     var time: Float = 0
     var on: Float = 0
     var horizonBands: Float = 0
-    var pad1: Float = 0
+    var sunGlow: Float = 0.35
 }
 
 /// Colour grading before the palette: exposure, white balance, contrast,

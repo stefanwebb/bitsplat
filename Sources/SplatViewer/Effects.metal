@@ -277,7 +277,7 @@ struct Finish {
     uint visionRepair;     // colour-vision deficiency to repair for: 1 protan, 2 deutan, 3 tritan, 0 none
     uint visionSimulate;   // and to show the picture as seen with
     uint lampCount;        // lamps, for their glow in the fog
-    uint pad5;
+    float stretch;         // the grid's horizontal focal length over `focal`: below 1 when art pixels are wider than tall
 };
 
 // A lamp as the cull pass reads it (`Lamp` in Shaders.metal), in view space.
@@ -292,13 +292,13 @@ struct FogLamp {
 // The view-space point a pixel's surface lies at, from its depth.
 static inline float3 viewPoint(uint2 pixel, float depth, constant Finish &f) {
     float2 point = float2(float(pixel.x) + 0.5 - 0.5 * float(f.size.x), 0.5 * float(f.size.y) - float(pixel.y) - 0.5) - f.shift;
-    return float3(point * depth / f.focal, -depth);
+    return float3(point * depth / float2(f.focal * f.stretch, f.focal), -depth);
 }
 
 // The direction of a pixel's ray in view space.
 static inline float3 viewRay(uint2 pixel, constant Finish &f) {
     float2 point = float2(float(pixel.x) + 0.5 - 0.5 * float(f.size.x), 0.5 * float(f.size.y) - float(pixel.y) - 0.5) - f.shift;
-    return normalize(float3(point / f.focal, -1.0));
+    return normalize(float3(point / float2(f.focal * f.stretch, f.focal), -1.0));
 }
 
 // Screen-space ambient occlusion: eight samples on a ring around the pixel,
@@ -360,7 +360,7 @@ kernel void contactShadows(uint2 pixel [[thread_position_in_grid]],
         for (uint i = 0; i < 16; i++) {
             float3 q = p + f.light.xyz * step * (float(i) + jitter);
             if (-q.z <= 0.0) break;
-            float2 at = f.focal * q.xy / -q.z + f.shift;
+            float2 at = float2(f.focal * f.stretch, f.focal) * q.xy / -q.z + f.shift;
             int2 texel = int2(floor(float2(at.x + 0.5 * float(f.size.x), 0.5 * float(f.size.y) - at.y)));
             if (any(texel < 0) || any(texel >= int2(f.size))) break;
             float there = depth.read(uint2(texel)).r;
@@ -563,7 +563,7 @@ kernel void water(uint2 pixel [[thread_position_in_grid]],
     for (uint i = 1; i <= 32; i++) {
         float3 q = start + viewReflected * stride * float(i) * (1.0 + 0.1 * float(i));
         if (-q.z <= 0.0) break;
-        float2 at = f.focal * q.xy / -q.z + f.shift;
+        float2 at = float2(f.focal * f.stretch, f.focal) * q.xy / -q.z + f.shift;
         int2 texel = int2(floor(float2(at.x + 0.5 * float(f.size.x), 0.5 * float(f.size.y) - at.y)));
         if (any(texel < 0) || any(texel >= int2(f.size))) break;
         float there = depth.read(uint2(texel)).r;
@@ -832,13 +832,15 @@ kernel void frame(uint2 pixel [[thread_position_in_grid]],
     c.rgb = mix(c.rgb, f.fadeColor.rgb, f.fadeColor.a);
     if (f.letterbox > 0.0) {
         // Bars top and bottom (or at the sides) to bring the picture to the aspect ratio.
-        float aspect = float(f.size.x) / float(f.size.y);
+        // (The grid's width counted in art-pixel heights, since art pixels need not be square.)
+        float wide = float(f.size.x) / f.stretch;
+        float aspect = wide / float(f.size.y);
         if (aspect < f.letterbox) {
-            float keep = float(f.size.x) / f.letterbox;
+            float keep = wide / f.letterbox;
             float bar = 0.5 * (float(f.size.y) - keep);
             if (float(pixel.y) < floor(bar) || float(pixel.y) >= float(f.size.y) - floor(bar)) c.rgb = float3(0);
         } else {
-            float keep = float(f.size.y) * f.letterbox;
+            float keep = float(f.size.y) * f.letterbox * f.stretch;
             float bar = 0.5 * (float(f.size.x) - keep);
             if (float(pixel.x) < floor(bar) || float(pixel.x) >= float(f.size.x) - floor(bar)) c.rgb = float3(0);
         }
@@ -893,10 +895,12 @@ struct PresentText {
     float2 shift;
     float pixelSize;
     float cell;          // screen pixels per character cell
+    float aspect;        // how many times as wide as tall an art pixel is
+    float pad;
 };
 
 static inline float4 artAt(float2 screen, texture2d<float, access::read> art, constant PresentText &p) {
-    float2 at = (screen - 0.5 * p.targetSize) / p.pixelSize + 0.5 * p.artSize - p.shift;
+    float2 at = (screen - 0.5 * p.targetSize) / (p.pixelSize * float2(p.aspect, 1.0)) + 0.5 * p.artSize - p.shift;
     int2 texel = clamp(int2(floor(at)), int2(0), int2(p.artSize) - 1);
     return art.read(uint2(texel));
 }
@@ -1048,6 +1052,8 @@ struct PresentSky {
     float2 shift;
     float pixelSize;
     float focal;         // the screen's focal length in pixels
+    float aspect;        // how many times as wide as tall an art pixel is
+    float pad0, pad1, pad2;
 };
 
 kernel void presentWithSky(uint2 pixel [[thread_position_in_grid]],
@@ -1057,7 +1063,7 @@ kernel void presentWithSky(uint2 pixel [[thread_position_in_grid]],
                            constant PresentSky &p [[buffer(0)]],
                            constant Sky &sky [[buffer(1)]]) {
     if (pixel.x >= uint(p.targetSize.x) || pixel.y >= uint(p.targetSize.y)) return;
-    float2 at = (float2(pixel) + 0.5 - 0.5 * p.targetSize) / p.pixelSize + 0.5 * p.artSize - p.shift;
+    float2 at = (float2(pixel) + 0.5 - 0.5 * p.targetSize) / (p.pixelSize * float2(p.aspect, 1.0)) + 0.5 * p.artSize - p.shift;
     uint2 texel = uint2(clamp(int2(floor(at)), int2(0), int2(p.artSize) - 1));
     float4 c = art.read(texel);
     if (coverage.read(texel).a <= 0.0) {

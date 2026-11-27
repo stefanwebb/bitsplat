@@ -16,6 +16,17 @@ struct PixelArtOptions: Equatable {
     /// number the scene has at that moment.
     var tiedToModel = false
     var pixelsAcross: Float?
+    /// How many times as wide as tall an art pixel is. 2 gives the
+    /// double-wide pixels of the 160 x 200 pictures of 16-colour adventure
+    /// games: the scene is drawn through a projection that much coarser
+    /// across, so everything keeps its shape, in fewer, wider pixels.
+    var pixelAspect: Float = 1
+    /// The picture is this many art pixels high, whatever the size of the
+    /// window, as a screen of 200 lines is: the pixel size follows the
+    /// window, the largest whole number of screen pixels that shows them
+    /// all (so a window whose height is not a multiple shows a few lines
+    /// more). Nil for off.
+    var pixelsHigh: Int?
     /// Draw each splat as a flat disc with a crisp rim instead of a soft
     /// blob, at full opacity however small it is.
     var hardEdges = false
@@ -150,6 +161,9 @@ struct PixelArtOptions: Equatable {
         case none
         case model          // drawn from the model's own colours
         case pico8, sweetie16, gameboy
+        case hercules       // the Hercules card's two: black and the green of its monitor's phosphor
+        case herculesAmber = "hercules-amber"    // the same on an amber monitor
+        case cga            // the four colours of the CGA's 320 x 200 mode in its best-known set: black, cyan, magenta and white, at high intensity
         case ega            // the 16 colours of the IBM EGA and CGA
         case ega64          // all 64 colours an EGA card can show: four levels of each of red, green and blue
         case u7             // the 256 colours of Ultima VII by day; its moods are the game's own palettes
@@ -164,6 +178,9 @@ struct PixelArtOptions: Equatable {
             case .sweetie16: return [0x1A1C2C, 0x5D275D, 0xB13E53, 0xEF7D57, 0xFFCD75, 0xA7F070, 0x38B764, 0x257179,
                                      0x29366F, 0x3B5DC9, 0x41A6F6, 0x73EFF7, 0xF4F4F4, 0x94B0C2, 0x566C86, 0x333C57]
             case .gameboy: return [0x0F380F, 0x306230, 0x8BAC0F, 0x9BBC0F]
+            case .hercules: return [0x000000, 0x33FF33]
+            case .herculesAmber: return [0x000000, 0xFFB000]
+            case .cga: return [0x000000, 0x55FFFF, 0xFF55FF, 0xFFFFFF]
             case .ega: return Palette.egaColors
             case .ega64: return Palette.ega64Colors
             case .u7: return Ultima7.day
@@ -287,7 +304,7 @@ struct PixelArtOptions: Equatable {
 
     /// Whether the image goes through the art grid (as opposed to straight
     /// into the target).
-    var usesArtGrid: Bool { pixelSize > 1 || tiedToModel || stylises || supersample }
+    var usesArtGrid: Bool { pixelSize > 1 || tiedToModel || stylises || supersample || pixelAspect != 1 || pixelsHigh != nil }
 
     /// Whether the image needs the pass that works on finished art pixels.
     var stylises: Bool { palette != .none || outlines || creases || partLines || fillHoles || cleanPixels }
@@ -295,7 +312,8 @@ struct PixelArtOptions: Equatable {
     var summary: [String] {
         ["0  pixel-art preset",
          tiedToModel ? "Z X  model \(pixelsAcross.map { String(format: "%.0f", $0) } ?? "–") pixels across"
-                     : "Z X  pixel size \(pixelSize)",
+                     : pixelsHigh != nil ? "Z X  picture \(pixelsHigh!) pixels high\(pixelAspect == 1 ? "" : String(format: ", each %g times as wide", pixelAspect))"
+                     : "Z X  pixel size \(pixelSize)\(pixelAspect == 1 ? "" : String(format: ", %g times as wide", pixelAspect))",
          "K  pixels tied to \(tiedToModel ? "the model" : "the screen")",
          "E  hard edges \(hardEdges ? "on" : "off")",
          "T  winner takes all \(ownerTakesAll ? "on" : "off")\(ownerTakesAll && topK > 0 ? " (top-k in charge)" : "")",
@@ -312,7 +330,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--splat-shape circle|square|diamond|hexagon|triangle|star|cross] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--snap-splats] [--palette none|model|pico8|sweetie16|gameboy|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--cycle START,LENGTH[,RATE]] [--dither AMOUNT] [--surface-history] [--error-diffusion] [--fill-holes] [--clean-pixels] [--supersample] [--dither-pattern bayer|blue|checker|diagonal|halftone|engraving|stipple] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--pixels-high N] [--pixel-aspect A] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--splat-shape circle|square|diamond|hexagon|triangle|star|cross] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--snap-splats] [--palette none|model|pico8|sweetie16|gameboy|hercules|hercules-amber|cga|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--cycle START,LENGTH[,RATE]] [--dither AMOUNT] [--surface-history] [--error-diffusion] [--fill-holes] [--clean-pixels] [--supersample] [--dither-pattern bayer|blue|checker|diagonal|halftone|engraving|stipple] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges || coverageEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) | (snapSplats ? 4096 : 0) }
@@ -330,6 +348,12 @@ struct PixelArtOptions: Equatable {
                 throw LoadError("--pixels-across expects a number of art pixels from 4 to 4096")
             }
             (tiedToModel, pixelsAcross) = (true, across)
+        case "--pixels-high":
+            guard let high = Int(value() ?? ""), (8...4096).contains(high) else { throw LoadError("--pixels-high expects a number of art pixels from 8 to 4096") }
+            pixelsHigh = high
+        case "--pixel-aspect":
+            guard let aspect = Float(value() ?? ""), (0.25...4).contains(aspect) else { throw LoadError("--pixel-aspect expects a width over height from 0.25 to 4") }
+            pixelAspect = aspect
         case "--hard-edges": hardEdges = true
         case "--coverage-edges": coverageEdges = true
         case "--winner-takes-all": ownerTakesAll = true
@@ -409,8 +433,14 @@ struct PixelArtOptions: Equatable {
         switch key {
         case "0": self = self == PixelArtOptions() ? .preset : PixelArtOptions()
         // Tied to the model, the same keys make the model finer or coarser.
-        case "z": if tiedToModel { pixelsAcross = pixelsAcross.map { min($0 * 1.25, 4096) } } else { pixelSize = max(1, pixelSize - 1) }
-        case "x": if tiedToModel { pixelsAcross = pixelsAcross.map { max($0 / 1.25, 4) } } else { pixelSize = min(16, pixelSize + 1) }
+        case "z":
+            if tiedToModel { pixelsAcross = pixelsAcross.map { min($0 * 1.25, 4096) } }
+            else if let high = pixelsHigh { pixelsHigh = min(high * 5 / 4, 4096) }
+            else { pixelSize = max(1, pixelSize - 1) }
+        case "x":
+            if tiedToModel { pixelsAcross = pixelsAcross.map { max($0 / 1.25, 4) } }
+            else if let high = pixelsHigh { pixelsHigh = max(high * 4 / 5, 8) }
+            else { pixelSize = min(16, pixelSize + 1) }
         case "k": (tiedToModel, pixelsAcross) = (!tiedToModel, nil)
         case "e": hardEdges.toggle()
         case "t": ownerTakesAll.toggle()
@@ -436,8 +466,8 @@ struct PresentUniforms {
     var targetSize: SIMD2<Float>
     var artSize: SIMD2<Float>
     var shift: SIMD2<Float>         // art pixels the image is slid by, for sub-pixel camera moves
-    var pixelSize: Float
-    var pad: Float = 0
+    var pixelSize: Float            // target pixels per art pixel, down
+    var aspect: Float = 1           // how many times as wide as tall an art pixel is
 }
 
 /// Must match `PresentSky` in Effects.metal.
@@ -448,6 +478,8 @@ struct PresentSkyUniforms {
     var shift: SIMD2<Float>
     var pixelSize: Float
     var focal: Float
+    var aspect: Float = 1
+    var pad: (Float, Float, Float) = (0, 0, 0)
 }
 
 /// Must match `PresentText` in Effects.metal.
@@ -457,6 +489,8 @@ struct PresentTextUniforms {
     var shift: SIMD2<Float>
     var pixelSize: Float
     var cell: Float
+    var aspect: Float = 1
+    var pad: Float = 0
 }
 
 /// Must match `Stylise` in Shaders.metal.
@@ -486,7 +520,7 @@ struct StyliseUniforms {
     var cycleStart: UInt32 = 0
     var cycleLength: UInt32 = 0
     var cycleShift: UInt32 = 0
-    var pad3: UInt32 = 0
+    var stretch: Float = 1          // the grid's horizontal focal length over `focal`
 }
 
 /// Must match `Resolve` in Effects.metal.

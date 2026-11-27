@@ -154,7 +154,7 @@ struct Sky {
     float time;
     float on;              // non-zero when the sky is drawn
     float horizonBands;    // painted bands of land round the horizon, 0 to 4
-    float pad1;
+    float sunGlow;         // how strongly the sky glows round the sun
 };
 
 // How much cloud there is at a point of the cloud plane, 0 to 1.
@@ -171,7 +171,7 @@ static inline float3 skyColor(float3 d, constant Sky &sky) {
     if (sky.bands > 0.0) up = floor(up * sky.bands + 0.5) / sky.bands;
     float3 color = h >= 0.0 ? mix(sky.horizon.rgb, sky.zenith.rgb, up) : mix(sky.horizon.rgb, sky.ground.rgb, saturate(-h * 6.0));
     float facing = dot(d, sky.sun.xyz);
-    color += sky.sunColor.rgb * 0.35 * pow(saturate(facing), 48.0);
+    color += sky.sunColor.rgb * sky.sunGlow * pow(saturate(facing), 48.0);
     if (sky.sun.w > 0.0) color = mix(color, sky.sunColor.rgb, smoothstep(sky.sun.w - 0.00015, sky.sun.w + 0.00015, facing));
     // Horizon bands: rings of land round the scene, each a silhouette on a
     // cylinder (mountains far off, then hills, then a line of trees), drawn

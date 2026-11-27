@@ -123,6 +123,14 @@ struct Show {
         Show("props", "Interactable props on a loop: a chest opening on glowing gold, a door, a lever and a pressure plate",
              "--demo props --time 3.5"),
 
+        // Scenes in the sixteen colours of the EGA (Scenes/Sixteen.swift), as the 16-colour adventure games were drawn
+        Show("mill", "A windmill in the EGA's sixteen colours, flat and outlined, on a screen of 160 double-wide pixels by 200",
+             "--demo mill --pixel-art --top-k 0 --palette ega --palette-match hue --dither 0 --pixels-high 200 --pixel-aspect 2 --supersample --outlines --step-fps 10 --yaw 0 --pitch 0.1 --time 0.55"),
+        Show("stones", "Standing stones at dusk in the same sixteen colours at 320 by 200, pairs of them mixed by a checkerboard dither",
+             "--demo stones --pixel-art --top-k 0 --palette ega --palette-match hue --dither 1 --dither-pattern checker --pixels-high 200 --supersample --step-fps 10 --yaw 0 --pitch 0.08 --time 1"),
+        Show("mire", "A mire by moonlight in the same sixteen colours: a ferryman poling a punt past islets, a heron and a hut on stilts",
+             "--demo mire --pixel-art --top-k 0 --palette ega --palette-match hue --dither 1 --dither-pattern checker --pixels-high 200 --supersample --step-fps 10 --yaw 0 --pitch 0.08 --time 1"),
+
         // The finished picture
         Show("film", "A film look: the dusk grade, halation, letterbox bars and a little chromatic aberration",
              "--demo trireme --lit --grade dusk --contrast 1.1 --halation 0.5 --bloom 0.3 --bloom-threshold 0.6 --letterbox 2.35 --chromatic 0.6 --time 2"),

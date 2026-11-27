@@ -47,7 +47,8 @@ struct Uniforms {
     var clearcoat: Float = 0
     var anisotropy: Float = 0
     var rim: Float = 0
-    var pad6: Float = 0, pad7: Float = 0
+    var stretch: Float = 1
+    var pad7: Float = 0
     var rimColor = SIMD4<Float>(1, 1, 1, 1)
     var viewToLight = matrix_identity_float4x4
     var shadowSize: UInt32 = 0
@@ -905,7 +906,7 @@ final class Renderer {
     /// view is left out, if instance culling is on.
     private func gpuInstances(view: simd_float4x4, uniforms: Uniforms) -> [GPUInstance] {
         // The view's side planes, a few pixels out to allow for the low-pass filter.
-        let slope = (uniforms.viewport * 0.5 + 8) / uniforms.focal
+        let slope = (uniforms.viewport * 0.5 + 8) / (uniforms.focal * SIMD2(uniforms.stretch, 1))
         let slant = (1 + slope * slope).squareRoot()
         var placed: [GPUInstance] = []
         var first = 0
@@ -955,7 +956,7 @@ final class Renderer {
                 Int(entryState.contents().load(as: CountState.self).count))
     }
 
-    private func uniforms(camera: Camera, size: SIMD2<Float>, focal: Float? = nil) -> Uniforms {
+    private func uniforms(camera: Camera, size: SIMD2<Float>, focal: Float? = nil, stretch: Float = 1) -> Uniforms {
         let view = camera.viewMatrix
         // Sort keys cover the part of the scene's depth range that lies
         // beyond the near plane, so the 16 bits are spent on depths that can
@@ -998,7 +999,7 @@ final class Renderer {
                         sun: options.sun * sunUp,
                         specular: options.material.specular, roughness: options.material.roughness,
                         metallic: options.material.metallic, clearcoat: options.material.clearcoat,
-                        anisotropy: options.material.anisotropy, rim: options.material.rim,
+                        anisotropy: options.material.anisotropy, rim: options.material.rim, stretch: stretch,
                         rimColor: SIMD4(options.material.rimColor, 1),
                         viewToWorld: view.inverse,
                         glassBelow: options.effects.glassBelow,
@@ -1040,10 +1041,14 @@ final class Renderer {
                 // Turned on without a number, it keeps the look of the moment.
                 if options.pixel.pixelsAcross == nil { options.pixel.pixelsAcross = max(onScreen / Float(pixel.pixelSize), 1) }
                 scale = min(max(onScreen / (options.pixel.pixelsAcross ?? onScreen), 1), 64)
+            } else if let high = pixel.pixelsHigh {
+                // A picture of a set number of lines: the largest whole pixel size that shows them all.
+                scale = max((Float(finalTarget.height) / Float(high)).rounded(.down), 1)
             } else {
                 scale = Float(pixel.pixelSize)
             }
-            drawWidth = Int((Float(finalTarget.width) / scale).rounded(.up)) + 2
+            // Art pixels need not be square: `pixelAspect` times as wide as tall.
+            drawWidth = Int((Float(finalTarget.width) / (scale * pixel.pixelAspect)).rounded(.up)) + 2
             drawHeight = Int((Float(finalTarget.height) / scale).rounded(.up)) + 2
             guard let art = artTargets(width: drawWidth, height: drawHeight) else { return nil }
             target = art.color
@@ -1053,7 +1058,7 @@ final class Renderer {
         guard let commands = queue.makeCommandBuffer(),
               let encoder = commands.makeComputeCommandEncoder() else { return nil }
         updateRamps()
-        var uniforms = uniforms(camera: camera, size: size, focal: focal)
+        var uniforms = uniforms(camera: camera, size: size, focal: focal, stretch: onArtGrid ? 1 / pixel.pixelAspect : 1)
 
         // Snapping: where the scene's centre falls on the art grid, as a
         // whole pixel and the part of a pixel left over. Drawing with the
@@ -1063,7 +1068,7 @@ final class Renderer {
         if onArtGrid {
             let centre = camera.viewMatrix * SIMD4(sceneBounds().center, 1)
             if -centre.z > uniforms.near {
-                let at = uniforms.focal * SIMD2(centre.x, centre.y) / -centre.z
+                let at = uniforms.focal * SIMD2(centre.x * uniforms.stretch, centre.y) / -centre.z
                 let whole = at.rounded(.toNearestOrEven)
                 // In texel coordinates: x across, y down, from the grid's corner.
                 anchor = SIMD2(Int32(whole.x + size.x / 2), Int32(size.y / 2 - whole.y))
@@ -1236,6 +1241,7 @@ final class Renderer {
                                     size: gridSize, focal: nativeFocal, time: time, shift: nativeShift,
                                     aoStrength: effects.ambientOcclusion, aoRadius: effects.aoRadius,
                                     contactStrength: effects.contactShadows, contactReach: effects.contactReach)
+        finish.stretch = uniforms.stretch
         func runEffect(_ kernel: MTLComputePipelineState) {
             guard let current = sceneColor, let surface = sceneSurface, let spare = spareColor else { return }
             encoder.setTexture(current, index: 0)
@@ -1355,6 +1361,7 @@ final class Renderer {
                                           ditherPattern: pixel.ditherPattern.code, ditherSpace: pixel.ditherSpace.code,
                                           focal: nativeFocal, shift: nativeShift, viewToWorld: view.inverse,
                                           match: pixel.paletteMatch.code)
+            stylise.stretch = uniforms.stretch
             if let cycle = pixel.cycle, cycle.start < paletteCount {
                 stylise.cycleStart = UInt32(cycle.start)
                 stylise.cycleLength = UInt32(min(cycle.length, paletteCount - cycle.start))
@@ -1478,7 +1485,7 @@ final class Renderer {
         }
         if onArtGrid, effects.ascii > 0, let kernel = presentASCIIKernel {
             var present = PresentTextUniforms(targetSize: SIMD2(Float(finalTarget.width), Float(finalTarget.height)),
-                                              artSize: size, shift: SIMD2(leftover.x, -leftover.y), pixelSize: scale, cell: effects.ascii)
+                                              artSize: size, shift: SIMD2(leftover.x, -leftover.y), pixelSize: scale, cell: effects.ascii, aspect: pixel.pixelAspect)
             encoder.setComputePipelineState(kernel)
             encoder.setTexture(target, index: 0)
             encoder.setTexture(finalTarget, index: 1)
@@ -1489,7 +1496,7 @@ final class Renderer {
         } else if onArtGrid, effects.sky.smooth, let kernel = presentWithSkyKernel, let coverage = sceneColor {
             var present = PresentSkyUniforms(viewToWorld: view.inverse, targetSize: SIMD2(Float(finalTarget.width), Float(finalTarget.height)),
                                              artSize: size, shift: SIMD2(leftover.x, -leftover.y), pixelSize: scale,
-                                             focal: Float(finalTarget.height) / (2 * tan(camera.fovY / 2)))
+                                             focal: Float(finalTarget.height) / (2 * tan(camera.fovY / 2)), aspect: pixel.pixelAspect)
             var sky = skyUniforms(view: view)
             encoder.setComputePipelineState(kernel)
             encoder.setTexture(target, index: 0)
@@ -1502,7 +1509,7 @@ final class Renderer {
                                     threadsPerThreadgroup: MTLSize(width: width, height: kernel.maxTotalThreadsPerThreadgroup / width, depth: 1))
         } else if onArtGrid {
             var present = PresentUniforms(targetSize: SIMD2(Float(finalTarget.width), Float(finalTarget.height)),
-                                          artSize: size, shift: SIMD2(leftover.x, -leftover.y), pixelSize: scale)
+                                          artSize: size, shift: SIMD2(leftover.x, -leftover.y), pixelSize: scale, aspect: pixel.pixelAspect)
             encoder.setComputePipelineState(presentKernel)
             encoder.setTexture(target, index: 0)
             encoder.setTexture(finalTarget, index: 1)
