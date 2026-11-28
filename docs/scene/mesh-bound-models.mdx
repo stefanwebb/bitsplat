@@ -55,6 +55,8 @@ A long face is laid as several short ones, because the lattice wastes splats on 
 
 After that the rest of the renderer does not know the difference between a posed model and a fixed one. The rest pose is built the same way.
 
+Only what moved is rebuilt. A splat follows its triangle, and a triangle the bones of its corners, so a [cluster](/scene/level-of-detail#per-cluster-selection) of triangles none of whose bones has changed since the last pose still has its splats where they belong. Each level of detail lays its splats out cluster by cluster, so the splats to rebuild are a few runs of the buffer, and `rebuildSplats` is dispatched once per run. In the tavern, where four bones carry the flames and everything else stands still, the pass fell from 1.55 ms to 0.08 ms. A model whose every cluster is touched by a moving bone (the meadow in the wind, the trireme's sea) gains nothing. `--rebuild-all` rebuilds every splat whenever any bone moves.
+
 <Note>
   A splat can be moved, rotated and stretched, but never bent. Where a mesh bends sharply at a joint, the fix is smaller triangles there.
 </Note>

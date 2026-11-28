@@ -41,6 +41,7 @@ var demo: String?                   // a built-in animated model instead of a fi
 var poseTime: Float?                // the moment an animated model is posed for; nil is its rest pose
 var orbitFrames = 0                 // frames of camera movement rendered before a snapshot's view is reached
 var orbitStep: Float = 0.02         // radians the camera turns per such frame
+var animateFrames = 0               // frames of the scene's animation rendered before a snapshot's moment is reached
 var snapshotYaw: Float?             // the snapshot camera's direction, in place of the default
 var snapshotPitch: Float?
 var snapshotTarget: SIMD3<Float>?   // what the camera looks at, in place of the scene's centre
@@ -125,6 +126,9 @@ while let argument = arguments.popFirst() {
     case "--orbit":
         guard let frames = Int(arguments.popFirst() ?? ""), (0...1000).contains(frames) else { fail("--orbit expects a number of frames") }
         orbitFrames = frames
+    case "--animate":
+        guard let frames = Int(arguments.popFirst() ?? ""), (0...1000).contains(frames) else { fail("--animate expects a number of frames") }
+        animateFrames = frames
     case "--orbit-step":
         guard let step = Float(arguments.popFirst() ?? "") else { fail("--orbit-step expects radians per frame") }
         orbitStep = step
@@ -150,7 +154,7 @@ while let argument = arguments.popFirst() {
         print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--target X,Y,Z] [--turned SECONDS]] [--verify-sort] [--benchmark]")
         print("shows: [--show \(Show.all.map(\.name).joined(separator: "|"))] [--shows]   (a scene with the options that bring out a group of features)")
         print("scene: [--demo \(SceneContent.demos.joined(separator: "|")) [--time SECONDS]] [--grid N] [--spin]")
-        print("snapshot: [--orbit FRAMES [--orbit-step RADIANS]]   (turn the camera into the view first)")
+        print("snapshot: [--orbit FRAMES [--orbit-step RADIANS]] [--animate FRAMES]   (turn the camera into the view first; run the animation up to the moment first)")
         print("video: --record out.mp4 [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--seconds S] [--hold S] [--turn RADIANS_PER_SECOND] [--audio FILE]   (needs ffmpeg)")
         print("render options: \(RenderOptions.usage)")
         exit(0)
@@ -547,6 +551,15 @@ if let snapshotPath {
             var approaching = camera
             approaching.yaw -= Float(frame) * orbitStep
             _ = renderer.snapshot(camera: approaching, width: width, height: height)
+        }
+        // And at the moment by letting the scene's animation run up to it, a
+        // sixtieth of a second a frame, for what is carried from pose to pose.
+        if cloud.isAnimated {
+            for frame in stride(from: animateFrames, to: 0, by: -1) {
+                cloud.pose(in: renderer, time: (poseTime ?? 0) - Float(frame) / 60)
+                _ = renderer.snapshot(camera: camera, width: width, height: height)
+            }
+            if animateFrames > 0 { cloud.pose(in: renderer, time: poseTime) }
         }
         guard var pixels = renderer.snapshot(camera: camera, width: width, height: height) else {
             fail("offscreen render failed")

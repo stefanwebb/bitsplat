@@ -205,6 +205,8 @@ final class Renderer {
         let boneCount: Int
         var pose: [simd_float4x4]               // one matrix per bone
         var stale = true                        // the splat buffer does not match the pose yet
+        var whole = true                        // and every splat is to be rebuilt, not only those whose bones have moved
+        var rebuiltPose: [simd_float4x4] = []   // the pose the splat buffer was last rebuilt for
     }
 
     private struct Model {
@@ -385,6 +387,7 @@ final class Renderer {
             let bound = skinned[index].bound.contents().bindMemory(to: BoundSplat.self, capacity: count)
             for splat in 0..<count { bound[splat].ramp = ramp(for: bound[splat].color) | bound[splat].ramp & 0xFF00_0000 }
             skinned[index].stale = true
+            skinned[index].whole = true
         }
         rampsFor = (pixel.rampColors, pixel.rampSteps, pixel.hueShift, sceneColorsVersion)
         sceneVersion += 1
@@ -866,6 +869,37 @@ final class Renderer {
     private func encodePoses(_ encoder: MTLComputeCommandEncoder) {
         for index in skinned.indices where skinned[index].stale || skinned[index].smooth != options.smoothNormals {
             let item = skinned[index], model = models[item.model]
+            // Which splats to rebuild. A splat follows its triangle, and a
+            // triangle the bones of its three corners, so a cluster of
+            // triangles none of whose bones has moved since the last rebuild
+            // still has its splats where they belong. Every level lays its
+            // splats out cluster by cluster, so what is left is a few runs
+            // of the buffer: in a scene where a flame, a flag or a figure
+            // moves and the rest stands still, a small part of it.
+            var runs = [0..<model.count]
+            if options.partialRebuild, !item.whole, item.smooth == options.smoothNormals, item.rebuiltPose.count == item.pose.count,
+               !model.clusters.isEmpty, model.clusterStarts.count == model.levels.count {
+                let moved = Set(item.pose.indices.filter { item.pose[$0] != item.rebuiltPose[$0] }.map { UInt32($0) })
+                runs = []
+                if !moved.isEmpty {
+                    let dirty = model.clusters.map { $0.bones.contains(where: moved.contains) }
+                    for starts in model.clusterStarts {
+                        for cluster in dirty.indices where dirty[cluster] && starts[cluster + 1] > starts[cluster] {
+                            let run = (starts[cluster] - model.first)..<(starts[cluster + 1] - model.first)
+                            if let last = runs.last, last.upperBound == run.lowerBound {
+                                runs[runs.count - 1] = last.lowerBound..<run.upperBound
+                            } else {
+                                runs.append(run)
+                            }
+                        }
+                    }
+                }
+            }
+            skinned[index].stale = false
+            skinned[index].whole = false
+            skinned[index].smooth = options.smoothNormals
+            skinned[index].rebuiltPose = item.pose
+            if runs.isEmpty { continue }
             // A fresh buffer per pose, as for instances: earlier frames may still be waiting to read theirs.
             guard let bones = item.pose.withUnsafeBytes({
                 device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
@@ -876,7 +910,7 @@ final class Renderer {
                     MTLSize(width: threads, height: 1, depth: 1),
                     threadsPerThreadgroup: MTLSize(width: min(threads, kernel.threadExecutionWidth), height: 1, depth: 1))
             }
-            var vertexCount = UInt32(item.vertexCount), splatCount = UInt32(model.count)
+            var vertexCount = UInt32(item.vertexCount)
             encoder.setBuffer(item.vertices, offset: 0, index: 0)
             encoder.setBuffer(bones, offset: 0, index: 1)
             encoder.setBuffer(item.posed, offset: 0, index: 2)
@@ -888,13 +922,16 @@ final class Renderer {
             encoder.setBuffer(item.triangles, offset: 0, index: 1)
             encoder.setBuffer(item.posed, offset: 0, index: 2)
             encoder.setBuffer(splatBuffer, offset: model.first * MemoryLayout<GPUSplat>.stride, index: 3)
-            encoder.setBytes(&splatCount, length: MemoryLayout<UInt32>.stride, index: 4)
             encoder.setBuffer(item.posedNormals, offset: 0, index: 5)
             var smooth: UInt32 = options.smoothNormals ? 1 : 0
             encoder.setBytes(&smooth, length: MemoryLayout<UInt32>.stride, index: 6)
-            run(rebuildKernel, threads: model.count)
-            skinned[index].stale = false
-            skinned[index].smooth = options.smoothNormals
+            for splats in runs {
+                var splatCount = UInt32(splats.count)
+                encoder.setBufferOffset(splats.lowerBound * MemoryLayout<BoundSplat>.stride, index: 0)
+                encoder.setBufferOffset((model.first + splats.lowerBound) * MemoryLayout<GPUSplat>.stride, index: 3)
+                encoder.setBytes(&splatCount, length: MemoryLayout<UInt32>.stride, index: 4)
+                run(rebuildKernel, threads: splats.count)
+            }
         }
     }
 

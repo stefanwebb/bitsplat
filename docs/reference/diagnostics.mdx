@@ -182,7 +182,7 @@ swift run -c release SplatViewer --demo fox --snapshot fox.png --size 640x400 --
 swift run -c release SplatViewer --demo fox --snapshot fox.png --orbit 6     # turn into the view over 6 frames first
 ```
 
-`--orbit` matters for anything that carries state from frame to frame: hysteresis, surface history, occlusion culling, level-of-detail hysteresis. Without it a snapshot shows the first frame, which has no history.
+`--orbit` matters for anything that carries state from frame to frame: hysteresis, surface history, occlusion culling, level-of-detail hysteresis. Without it a snapshot shows the first frame, which has no history. `--animate FRAMES` does the same for the scene's own movement: it poses the scene for the moments leading up to `--time`, which is what exercises the partial rebuild of posed splats.
 
 `--record FILE.mp4` renders a video frame by frame at 60 frames a second and hands the frames to ffmpeg, with the viewer's readout drawn on each frame.
 

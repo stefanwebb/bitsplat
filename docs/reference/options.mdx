@@ -43,6 +43,7 @@ swift run -c release SplatViewer --show lake --snapshot lake.png         # a sho
 | `--snapshot FILE.png` | | Render one frame to a PNG without opening a window. |
 | `--size WxH` | 960x720 | The size of a snapshot, recording, benchmark or measurement. |
 | `--orbit FRAMES`, `--orbit-step RADIANS` | 0 | Turn the camera into the view over this many frames first, so that anything carried from frame to frame is exercised. |
+| `--animate FRAMES` | 0 | Run the scene's animation up to `--time` over this many frames first, a sixtieth of a second each, so that anything carried from pose to pose is exercised. |
 | `--record FILE.mp4` | | Render a video frame by frame at 60 frames a second and hand it to ffmpeg. |
 | `--seconds S`, `--hold S`, `--turn RATE` | | A recording's length, how long the camera holds its view first, and how fast it then turns, in radians a second. |
 | `--audio FILE` | | A sound file to put under a recording. |
@@ -79,6 +80,7 @@ Explained on [Projection](/geometry/projection) and [Culling](/geometry/culling)
 | `--occlusion-culling` | off | Drop splats the previous frame shows to be hidden. |
 | `--no-light-cache` | on | Make the shadow map and bounce probes afresh on every camera move, instead of keeping them while the scene and sun are unchanged. |
 | `--no-shadow-lod` | on | Stamp the shadow map from the finest level of detail always. |
+| `--rebuild-all` | off | Rebuild every splat of a posed model, not only the clusters whose bones moved. |
 | `--motion KIND` | none | Procedural motion: `twinkle`, `shimmer`, `glow`, `bob`, `fall`, `rise`, `orbit`, `swell`, `writhe`, `wind`, `flutter` or `flap`. |
 | `--motion-amount A`, `--motion-speed S` | 0.05, 1 | How far, as a share of the model's radius, and how fast. |
 

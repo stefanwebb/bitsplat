@@ -27,6 +27,13 @@ Each entry names the papers the idea came from by their citation keys in `index.
 - **Measured:** the desert stamps 60,905 splats in place of 2,226,677; the stage falls from 1.18 to 0.57 ms and animated frames from 5.10 to 4.65 ms at zoom 1. Its picture differs from the finest level's in 6.8% of pixels (31.6 dB), all dither along shadow edges. Market, tavern, shrine, throne and pass choose their finest level anyway (it is already 1.1 to 2.5 texels apart) and are unchanged. A looser threshold of 2.5 texels took a further 0.4 ms off the market but changed 3% of its pixels, so 1.5 stays.
 - **Verdict:** kept, on by default.
 
+### Only the splats whose bones moved are rebuilt (`--rebuild-all` turns it off)
+
+- **From:** the split of a scene into a static and a moving part: `zhang2026dl` (CaT-GS caching), and the animation papers that keep splats in face-local coordinates so that only what deforms is touched (`song2026i` ProgressiveAvatars, `wang2025bo` 3DGM). The earlier report's row 9 (static and dynamic sort streams, Mobile-4DGS) was the same thought applied to the sort, where it did not pay.
+- **Built:** a posed model rebuilds the splats of the clusters whose bones changed since the last pose, as a few runs of the buffer.
+- **Measured:** the rebuild pass at 1920x1200: tavern 1.55 to 0.08 ms, market 1.9 to 0.6 ms, forge 1.0 to 0.19 ms; meadow and trireme unchanged (every cluster has a moving bone). Animated frames at zoom 1: market 6.23 to 4.88 ms, tavern 6.76 to 5.12 ms, forge 5.32 to 4.48 ms. Images match a full rebuild to within run-to-run noise on eight animated scenes posed over nine frames (`--animate 8`).
+- **Verdict:** kept, on by default.
+
 ## Not kept
 
 ## Not tried, and why
