@@ -43,6 +43,7 @@ swift run -c release SplatViewer --show lake --snapshot lake.png         # a sho
 | `--snapshot FILE.png` | | Render one frame to a PNG without opening a window. |
 | `--size WxH` | 960x720 | The size of a snapshot, recording, benchmark or measurement. |
 | `--orbit FRAMES`, `--orbit-step RADIANS` | 0 | Turn the camera into the view over this many frames first, so that anything carried from frame to frame is exercised. |
+| `--dof-reference N` | off | With `--dof`: the average of N pinhole pictures from points spread over the lens, as a reference to compare the effect with. |
 | `--animate FRAMES` | 0 | Run the scene's animation up to `--time` over this many frames first, a sixtieth of a second each, so that anything carried from pose to pose is exercised. |
 | `--record FILE.mp4` | | Render a video frame by frame at 60 frames a second and hand it to ffmpeg. |
 | `--seconds S`, `--hold S`, `--turn RATE` | | A recording's length, how long the camera holds its view first, and how fast it then turns, in radians a second. |
@@ -201,6 +202,7 @@ Explained on [Light and colour](/art/light-and-colour).
 | --- | --- | --- |
 | `--ao S`, `--ao-radius R` | off, 3 | Screen-space ambient occlusion. |
 | `--contact-shadows S`, `--contact-reach R` | off, 0.05 | Contact shadows. |
+| `--dof APERTURE[,FOCUS]` | off | Depth of field: the lens's radius, and how far beyond the camera's target the focus lies, in scene radii. |
 | `--bloom S` | off | Bloom. |
 | `--bloom-threshold T`, `--bloom-radius R` | 0.75, 6 | What blooms, and how far. |
 | `--halation S` | off | A redder glow round bright edges. |

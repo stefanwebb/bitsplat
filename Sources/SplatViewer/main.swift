@@ -41,6 +41,7 @@ var demo: String?                   // a built-in animated model instead of a fi
 var poseTime: Float?                // the moment an animated model is posed for; nil is its rest pose
 var orbitFrames = 0                 // frames of camera movement rendered before a snapshot's view is reached
 var orbitStep: Float = 0.02         // radians the camera turns per such frame
+var dofReference = 0                // lens samples a snapshot averages over, as the reference for --dof
 var animateFrames = 0               // frames of the scene's animation rendered before a snapshot's moment is reached
 var snapshotYaw: Float?             // the snapshot camera's direction, in place of the default
 var snapshotPitch: Float?
@@ -129,6 +130,9 @@ while let argument = arguments.popFirst() {
     case "--animate":
         guard let frames = Int(arguments.popFirst() ?? ""), (0...1000).contains(frames) else { fail("--animate expects a number of frames") }
         animateFrames = frames
+    case "--dof-reference":
+        guard let samples = Int(arguments.popFirst() ?? ""), (1...4096).contains(samples) else { fail("--dof-reference expects a number of lens samples") }
+        dofReference = samples
     case "--orbit-step":
         guard let step = Float(arguments.popFirst() ?? "") else { fail("--orbit-step expects radians per frame") }
         orbitStep = step
@@ -569,6 +573,24 @@ if let snapshotPath {
         }
         guard var pixels = renderer.snapshot(camera: camera, width: width, height: height) else {
             fail("offscreen render failed")
+        }
+        // The reference for depth of field: what a real lens does. The scene
+        // is drawn through a pinhole from many points spread evenly over the
+        // lens's disc, each turned to keep the camera's target where it was
+        // (which is where the lens is focused), and the pictures averaged.
+        if dofReference > 0 {
+            let lens = renderer.options.depthOfField.aperture * renderer.sceneBounds().radius
+            renderer.options.depthOfField.aperture = 1e-12      // a pinhole, but through the same passes
+            var sum = [Double](repeating: 0, count: pixels.count)
+            for sample in 0..<dofReference {
+                let radius = lens * ((Float(sample) + 0.5) / Float(dofReference)).squareRoot(), angle = Float(sample) * 2.399963     // the golden angle
+                var through = camera
+                through.yaw += radius * cos(angle) / (camera.distance * cos(camera.pitch))
+                through.pitch += radius * sin(angle) / camera.distance
+                guard let seen = renderer.snapshot(camera: through, width: width, height: height) else { fail("offscreen render failed") }
+                for i in seen.indices { sum[i] += Double(seen[i]) }
+            }
+            for i in pixels.indices { pixels[i] = UInt8((sum[i] / Double(dofReference)).rounded()) }
         }
         let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue   // BGRX
         guard let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8,

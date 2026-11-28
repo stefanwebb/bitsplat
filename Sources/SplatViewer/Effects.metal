@@ -279,7 +279,9 @@ struct Finish {
     uint lampCount;        // lamps, for their glow in the fog
     float stretch;         // the grid's horizontal focal length over `focal`: below 1 when art pixels are wider than tall
     float ortho;           // orthographic projection: the depth points are projected as if at, 0 for perspective
-    float padA, padB, padC;
+    float dofLens;         // depth of field: the lens's radius in world units
+    float dofFocus;        // the depth in focus
+    float dofMost;         // the widest any point is blurred to, in art pixels
 };
 
 // A lamp as the cull pass reads it (`Lamp` in Shaders.metal), in view space.
@@ -353,6 +355,106 @@ kernel void ambientOcclusion(uint2 pixel [[thread_position_in_grid]],
         c.rgb *= 1.0 - f.aoStrength * saturate(occlusion / 4.0);
     }
     out.write(c, pixel);
+}
+
+// Depth of field. Through a lens of radius R focused at depth f, a point at
+// depth z lands not on one spot but over a disc of radius
+// focal * R * |1/z - 1/f| pixels. Each pixel gathers what the pixels round
+// it spread onto it: a neighbour counts if its own disc reaches this far,
+// with its light shared out over its disc's area. A neighbour that lies
+// behind this pixel's surface is hidden by it in so far as this surface is
+// sharp, so its disc is taken to be no wider than this pixel's own; that is
+// what keeps a blurred background from bleeding over a sharp edge in front
+// of it, while a blurred thing in front still spreads over what is behind.
+//
+// A first pass works out every pixel's disc and keeps it beside the colour,
+// signed: negative nearer than the focus, positive beyond it, so that it
+// also says which of two pixels is in front. A soft splat's fringe never
+// carries a pixel past half opacity, so such pixels have no surface and no
+// depth, and would be blurred as if they lay at the horizon; each one the
+// scene covers at all takes the depth of the nearest surface within three
+// pixels of it, since the fringe belongs to what it fringes.
+kernel void depthOfFieldDiscs(uint2 pixel [[thread_position_in_grid]],
+                              texture2d<float, access::read> color [[texture(0)]],
+                              texture2d<float, access::read> depth [[texture(1)]],
+                              texture2d<float, access::write> out [[texture(2)]],
+                              constant Finish &f [[buffer(0)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    float4 c = color.read(pixel);
+    float d = depth.read(pixel).r;
+    if (d == INFINITY && c.a > 0.02) {
+        float nearest = INFINITY;
+        for (int y = -3; y <= 3; y++) {
+            for (int x = -3; x <= 3; x++) {
+                int2 at = int2(pixel) + int2(x, y);
+                if (any(at < 0) || any(at >= int2(f.size))) continue;
+                float od = depth.read(uint2(at)).r;
+                float away = float(x * x + y * y);
+                if (od != INFINITY && away < nearest) { nearest = away; d = od; }
+            }
+        }
+    }
+    float spread = d == INFINITY ? (f.ortho > 0.0 ? 1e9 : f.focal / f.dofFocus)
+                 : f.ortho > 0.0 ? f.focal / f.ortho * (d - f.dofFocus) / f.dofFocus
+                                 : f.focal * (1.0 / f.dofFocus - 1.0 / d);
+    out.write(float4(c.rgb, clamp(f.dofLens * spread, -f.dofMost, f.dofMost)), pixel);
+}
+
+// The gathering. Near the pixel every neighbour is looked at, the 5 x 5
+// block round it, so that what is nearly sharp is gathered exactly; beyond
+// that the taps are on six rings, as many to a ring as keeps them evenly
+// spread, each standing for its share of the ring's area.
+#define DOF_RINGS 6
+#define DOF_BLOCK 2            // the block reaches this many pixels each way
+
+kernel void depthOfField(uint2 pixel [[thread_position_in_grid]],
+                         texture2d<float, access::read> discs [[texture(0)]],     // rgb, and the signed disc
+                         texture2d<float, access::read_write> picture [[texture(1)]],     // written over, but for its alpha
+                         constant Finish &f [[buffer(0)]]) {
+    if (pixel.x >= f.size.x || pixel.y >= f.size.y) return;
+    float4 c = discs.read(pixel);
+    float own = abs(c.a);
+    float weight = 1.0 / (M_PI_F * max(own * own, 0.25));
+    float3 sum = c.rgb * weight;
+    for (int y = -DOF_BLOCK; y <= DOF_BLOCK; y++) {
+        for (int x = -DOF_BLOCK; x <= DOF_BLOCK; x++) {
+            int2 at = int2(pixel) + int2(x, y);
+            if ((x == 0 && y == 0) || any(at < 0) || any(at >= int2(f.size))) continue;
+            float4 o = discs.read(uint2(at));
+            float disc = o.a > c.a ? min(abs(o.a), own) : abs(o.a);
+            if (disc < length(float2(x, y))) continue;
+            float w = 1.0 / (M_PI_F * max(disc * disc, 0.25));
+            sum += o.rgb * w;
+            weight += w;
+        }
+    }
+    // Beyond the block: rings at least a pixel wide, as many as fit, up to six.
+    float inner = float(DOF_BLOCK) + 0.5;
+    uint rings = uint(clamp(ceil(f.dofMost - inner), 0.0, float(DOF_RINGS)));
+    float ring = (f.dofMost - inner) / float(max(rings, 1u));
+    for (uint k = 0; k < rings; k++) {
+        float radius = inner + (float(k) + 0.5) * ring;
+        // Taps about a ring's width and a half apart along it, and every
+        // other ring turned by half a step. Each tap is the one before it
+        // turned by the step, which saves a sine and cosine apiece.
+        uint taps = clamp(uint(2.0 * M_PI_F * radius / (1.5 * max(ring, 1.0)) + 0.5), 6u, 32u);
+        float area = 2.0 * M_PI_F * radius * ring / float(taps);
+        float step = 2.0 * M_PI_F / float(taps);
+        float2 turn = float2(cos(step), sin(step));
+        float2 off = radius * float2(cos(0.5 * step * float(k & 1)), sin(0.5 * step * float(k & 1)));
+        for (uint i = 0; i < taps; i++) {
+            int2 at = int2(round(float2(pixel) + off));
+            off = float2(off.x * turn.x - off.y * turn.y, off.x * turn.y + off.y * turn.x);
+            if (any(at < 0) || any(at >= int2(f.size))) continue;
+            float4 o = discs.read(uint2(at));
+            float disc = o.a > c.a ? min(abs(o.a), own) : abs(o.a);
+            if (disc < radius) continue;
+            float w = area / (M_PI_F * max(disc * disc, 0.25));
+            sum += o.rgb * w;
+            weight += w;
+        }
+    }
+    picture.write(float4(sum / weight, picture.read(pixel).a), pixel);
 }
 
 // Contact shadows: from each pixel's surface, a short march towards the sun

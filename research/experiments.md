@@ -56,7 +56,22 @@ Each entry names the papers the idea came from by their citation keys in `index.
 - **Measured:** animated frames at 1920x1200 with the still and moving casters split as for the sun: tavern 4.69 to 4.84 ms, crypt 2.72 to 2.84 ms, adventurer (whose lantern moves, so everything is stamped again) 3.05 to 3.16 ms. Without the split the crypt's went to 4.51 ms. Camera moves in a still scene cost nothing measurable.
 - **Verdict:** kept, as an option; the `torchlight` show uses it.
 
+### Depth of field (`--dof APERTURE[,FOCUS]`)
+
+- **From:** `dai2026j` (closed-form defocus inside the rasteriser), `lee2026a` (focal length and depth of field as style controls for cartoon rendering of splats). The subagent's read of the medium and low papers confirmed the renderer had no depth of field.
+- **Built:** first the paper's way, see "Not kept" below. Then a gather on the drawn image and its depth: every pixel's signed blur disc is kept beside its colour, and each pixel gathers what neighbours spread onto it, exactly over the 5 x 5 round it and on rings beyond. Also `--dof-reference N`, which averages N pinhole pictures from all over the lens, to score either against.
+- **Found on the way:** soft fringes have no depth (no splat carries them past half opacity) and were blurred as background until each took the depth of the nearest surface; that alone took the T-Rex from 36.1 to 41.1 dB. A spiral with one tap per ring left rings round silhouettes; evenly spread ring taps removed them. Per-tap sines and cosines were a third of the cost.
+- **Measured:** PSNR against 256 lens samples at 960x720, sharp picture then with `--dof`: castle 28.8 and 36.6 dB, nine graveyards 24.5 and 32.0, tavern show 35.6 and 40.2, market 21.5 and 26.0, T-Rex at aperture 0.2 27.7 and 33.2. About 4 ms at 1920x1200, 0.5 ms on the pixel-art grid.
+- **Verdict:** kept, as an option; the `miniature` show uses it.
+
 ## Not kept
+
+### Depth of field by widening each splat's footprint
+
+- **From:** `dai2026j`.
+- **Built:** in the projection, each splat's covariance widened by the variance of the lens disc at its depth, and its opacity scaled by the ratio of areas.
+- **Measured:** against the same 256-sample reference: castle 29.8 dB (sharp 28.8), T-Rex 42.0 (41.6), toadstool 33.7 (37.1), tavern 32.9 (35.6). Worse than no blur on two of four.
+- **Verdict:** not kept. On surfaces of overlapping opaque splats, many widened faint splats blended front to back close up again, so blurred edges stay solid. The gather above replaced it.
 
 ### A cheaper exponential in the blend loop
 

@@ -85,6 +85,14 @@ struct RenderOptions: Equatable {
     /// frame while the scene and the sun stay as they were: neither depends
     /// on the camera. Off, both are made again for every camera move.
     var cacheLightMaps = true
+    /// Depth of field: the radius of the lens, and how far beyond what the
+    /// camera looks at the depth in focus lies, both in scene radii. An
+    /// aperture of 0 is a pinhole, with everything sharp.
+    var depthOfField = DepthOfField()
+    struct DepthOfField: Equatable {
+        var aperture: Float = 0
+        var focus: Float = 0
+    }
     /// Shadows from the lamps: each of the first eight keeps a map of how
     /// far off the nearest splat is in every direction round it.
     var lampShadows = false
@@ -268,6 +276,12 @@ struct RenderOptions: Equatable {
         case "--rebuild-all": partialRebuild = false
         case "--no-shadow-split": shadowSplit = false
         case "--lamp-shadows": lampShadows = true
+        case "--dof":
+            let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
+            guard numbers.count == 1 || numbers.count == 2, (0...1).contains(numbers[0]) else {
+                throw LoadError("--dof expects APERTURE[,FOCUS]: the lens's radius from 0 to 1, and how far beyond the camera's target the focus lies, in scene radii")
+            }
+            depthOfField = DepthOfField(aperture: numbers[0], focus: numbers.count == 2 ? numbers[1] : 0)
         case "--no-lamp-shadows": lampShadows = false
         case "--flat-normals": smoothNormals = false
         case "--no-sheen": sheen = false
@@ -349,7 +363,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--kernel gaussian|linear|quadratic] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError|walk] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-light-cache] [--no-shadow-lod] [--rebuild-all] [--no-shadow-split] [--no-lod] [--lod-pixels SPACING] [--no-cluster-lod] [--splat-budget N] [--flat-normals] [--no-sheen] [--radial-sort] [--stable-order SHARE] [--ray-space] [--orthographic] [--perspective] [--no-pixel-art] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--sun-color R,G,B] [--sun-position AZIMUTH,ELEVATION] [--day-length SECONDS] [--shadows] [--lamp-shadows] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--kernel gaussian|linear|quadratic] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError|walk] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-light-cache] [--no-shadow-lod] [--rebuild-all] [--no-shadow-split] [--no-lod] [--lod-pixels SPACING] [--no-cluster-lod] [--splat-budget N] [--flat-normals] [--no-sheen] [--radial-sort] [--stable-order SHARE] [--ray-space] [--orthographic] [--perspective] [--no-pixel-art] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--sun-color R,G,B] [--sun-position AZIMUTH,ELEVATION] [--day-length SECONDS] [--shadows] [--lamp-shadows] [--dof APERTURE[,FOCUS]] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {

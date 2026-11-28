@@ -109,6 +109,12 @@ Each of these was built or measured, and lost. They are here so that the next go
   <Accordion title="Choosing each splat's palette colour in the cull pass" icon="palette">
     Deciding palette colours per splat, with a dither threshold of each splat's own, made flicker worse: pixels changing and changing straight back rose from 0.005% to 0.016% on the fox and from 0.028% to 0.076% on the castle. The per-pixel path with snapping and hysteresis is already steadier.
   </Accordion>
+  <Accordion title="A cheaper exponential in the blend loop" icon="superscript">
+    `exp(-r²)` replaced by four squarings, `max(0, 1 − r²/16)^16`, within 0.012 of it. Still frames were 5% faster on the galaxy framed, 4% slower on it close up and 17% slower on the T-Rex. The exponential is not what a blended splat costs here.
+  </Accordion>
+  <Accordion title="Depth of field by widening each splat" icon="camera">
+    The closed-form defocus of the splatting papers widens each projected splat by the lens disc at its depth. Against a 256-sample lens reference it was barely better than no blur on two scenes and worse on two. Surfaces here are overlapping opaque splats, and many widened faint splats blended front to back close up again, so blurred edges stay solid. [Depth of field](/art/light-and-colour#depth-of-field) gathers on the drawn image instead, 4 to 8 dB closer to the reference.
+  </Accordion>
   <Accordion title="Porting other papers' kernels as published" icon="file-lines">
     3D Convex Splatting renders 4.6 to 5.4 times slower than standard splatting in its own results. StopThePop's three-level queue depends on NVIDIA warp intrinsics. The 2D Gaussian Splatting ray-splat intersection runs at 40 to 60% of standard speed. None was ported as is; the ideas were taken instead.
   </Accordion>

@@ -68,6 +68,7 @@ The rasteriser runs every frame. Everything after it runs only on the art grid, 
 | 17 | [Bloom and halation](/art/light-and-colour#bloom-and-halation) | `bloomBright`, `bloomBlur` twice, `bloomAdd` | Spill light round bright colours. |
 | 18 | [Fog and sunbeams](/art/atmosphere#fog) | `fog` | Height fog, lamp halos, and sunlight scattered through the shadow map. |
 | 19 | [Contact shadows](/art/light-and-colour#contact-shadows) | `contactShadows` | March towards the sun through the depth buffer for small contact shadows. |
+| | [Depth of field](/art/light-and-colour#depth-of-field) | `depthOfFieldDiscs`, `depthOfField` | Work out every pixel's blur disc from its depth, then gather what neighbours spread onto each pixel. Only with `--dof`. |
 | 20 | [Stylise](/art/stylise) | `styliseArt`, optionally `diffuseErrors` | Outlines, creases and part lines; then the palette, with dithering, hysteresis and palette cycling. |
 | 21 | [Finished-pixel effects](/art/finishing) | `pixelSort`, `glitch`, `chromatic`, `frame`, `simulateVision` | Effects that should not be re-matched to the palette. |
 | 22 | [Present](/art/grid#presenting) | `presentArt`, `presentWithSky` or `presentASCII` | Enlarge the art grid onto the target without smoothing. |

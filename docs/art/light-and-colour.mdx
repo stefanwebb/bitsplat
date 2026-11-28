@@ -76,6 +76,41 @@ The named grades:
   <img src="/shows/film.png" alt="A scene graded in warm dusk tones with letterbox bars" />
 </Frame>
 
+## Depth of field
+
+`--dof APERTURE[,FOCUS]` draws the picture as a lens would: sharp at one depth and softer the further from it. APERTURE is the lens's radius in scene radii, and the focus is what the camera looks at, or FOCUS scene radii beyond it.
+
+<Frame caption="The miniature show: the market through a wide lens, the well in focus.">
+  <img src="/shows/miniature.png" alt="A market square with its well sharp and the stalls before and behind it blurred." />
+</Frame>
+
+Through a lens of radius R focused at depth f, a point at depth z lands not on one spot but over a disc of radius `focal x R x |1/z - 1/f|` pixels. The pass works on the drawn image and its depth:
+
+<Steps>
+  <Step title="depthOfFieldDiscs: every pixel's disc">
+    Each pixel's disc is worked out from its depth and kept beside its colour, signed: negative nearer than the focus, positive beyond, so that it also tells which of two pixels is in front. A soft splat's fringe never carries a pixel past half opacity, so it has no depth of its own and would be blurred as if it lay at the horizon; such a pixel takes the depth of the nearest surface within three pixels.
+  </Step>
+  <Step title="depthOfField: gather">
+    Each pixel gathers what its neighbours spread onto it. A neighbour counts if its disc reaches this far, with its light shared out over its disc's area. The 5 x 5 pixels round the pixel are all looked at, so that what is nearly sharp is exact; beyond them the taps are on up to six rings, out to the widest disc in the scene (capped at a twenty-fourth of the picture's height).
+  </Step>
+</Steps>
+
+A neighbour that lies behind the pixel's own surface is hidden by it in so far as that surface is sharp, so its disc is taken to be no wider than the pixel's own. That keeps a blurred background from bleeding over a sharp edge in front of it, while a blurred thing in front still spreads over what is behind.
+
+It is checked against what a lens really does. `--dof-reference N`, with `--snapshot`, draws the scene through a pinhole from N points spread over the lens's disc, each turned to keep the camera's target where it was, and averages the pictures. Against 256 such samples at 960 x 720:
+
+| Scene | Sharp picture | With `--dof` |
+| --- | --- | --- |
+| Castle, aperture 0.04 | 28.8 dB | 36.6 dB |
+| Nine graveyards, 0.08 | 24.5 dB | 32.0 dB |
+| Tavern show, 0.03 | 35.6 dB | 40.2 dB |
+| Market, 0.03 | 21.5 dB | 26.0 dB |
+| T-Rex, 0.2 | 27.7 dB | 33.2 dB |
+
+What it cannot do is show what a blurred thing in front hides: a lens sees round it, and the image has nothing there. The pass costs about 4 ms at 1920 x 1200 and 0.5 ms on the pixel-art preset's grid. It runs last of the scene effects, before the palette, so in pixel art the blur is matched to the palette and comes out dithered.
+
+Blurring each splat's footprint by its own disc in the projection, which is the closed-form defocus of the splatting literature, was tried first and lost: see [the performance notes](/reference/performance#what-was-ruled-out).
+
 ## Order
 
 These four sit at different points among the scene effects, and the order is fixed:
@@ -86,6 +121,7 @@ These four sit at different points among the scene effects, and the order is fix
 4. **Bloom**, on the graded picture, so the threshold applies to graded brightness.
 5. [Fog and sunbeams](/art/atmosphere#fog).
 6. **Contact shadows**.
+7. **Depth of field**, on everything before it.
 
 ## Options
 
@@ -93,6 +129,7 @@ These four sit at different points among the scene effects, and the order is fix
 | --- | --- | --- |
 | `--ao S`, `--ao-radius R` | off, 3 | Ambient occlusion and its ring's size in art pixels. |
 | `--contact-shadows S`, `--contact-reach R` | off, 0.05 | Contact shadows and how far they march, as a share of depth. |
+| `--dof APERTURE[,FOCUS]` | off | Depth of field: the lens's radius, and how far beyond the camera's target the focus lies, in scene radii. |
 | `--bloom S` | off | Bloom strength, with `--bloom-threshold` (0.75) and `--bloom-radius` (6). |
 | `--halation S` | off | A redder glow round bright edges. |
 

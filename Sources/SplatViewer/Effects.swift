@@ -192,7 +192,9 @@ struct FinishUniforms {
     var lampCount: UInt32 = 0
     var stretch: Float = 1
     var ortho: Float = 0
-    var padA: Float = 0, padB: Float = 0, padC: Float = 0
+    var dofLens: Float = 0
+    var dofFocus: Float = 1
+    var dofMost: Float = 0
 }
 
 /// A procedural sky behind the scene: a gradient from horizon to zenith,

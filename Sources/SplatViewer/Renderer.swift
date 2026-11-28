@@ -1193,7 +1193,7 @@ final class Renderer {
         // put on the target at the end. A caller that wants a G-buffer gets
         // the plain image at full resolution instead.
         let pixel = options.pixel
-        let onArtGrid = (pixel.usesArtGrid || options.effects.active) && gBuffer == nil
+        let onArtGrid = (pixel.usesArtGrid || options.effects.active || options.depthOfField.aperture > 0) && gBuffer == nil
         var target = finalTarget
         var focal: Float?
         var scale: Float = 1
@@ -1335,7 +1335,7 @@ final class Renderer {
         // Outlines are found from the depth and normal of each art pixel, and
         // dither patterns fixed to the scene from where each pixel's surface is.
         let ditherFixed = pixel.palette != .none && pixel.dither > 0 && pixel.ditherSpace != .screen
-        let artSurface = onArtGrid && (pixel.outlines || pixel.creases || pixel.partLines || pixel.ditherPattern == .engraving || ditherFixed || pixel.fillHoles || options.effects.needsSurface) ? art?.surface : nil
+        let artSurface = onArtGrid && (pixel.outlines || pixel.creases || pixel.partLines || pixel.ditherPattern == .engraving || ditherFixed || pixel.fillHoles || options.effects.needsSurface || options.depthOfField.aperture > 0) ? art?.surface : nil
         if gBuffer != nil || artSurface != nil || supersampling { uniforms.flags |= 16 }      // FLAG_GBUFFER
         // Which splat each art pixel shows, for what needs to know which object it belongs to.
         let wantsIDs = onArtGrid && (ditherFixed && pixel.ditherSpace == .object || pixel.surfaceHistory && pixel.palette != .none)
@@ -1546,6 +1546,31 @@ final class Renderer {
             runEffect(kernel)
         }
         if onArtGrid, effects.contactShadows > 0, let kernel = contactShadowsKernel { runEffect(kernel) }
+        if onArtGrid, options.depthOfField.aperture > 0, let kernel = depthOfFieldKernel {
+            let (center, radius) = sceneBounds()
+            finish.dofLens = options.depthOfField.aperture * radius
+            finish.dofFocus = max(camera.distance + options.depthOfField.focus * radius, uniforms.near)
+            // No point is blurred wider than the nearest and farthest of the
+            // scene are, nor than a twenty-fourth of the picture's height:
+            // the taps reach that far and no farther.
+            let centreDepth = -(view * SIMD4(center, 1)).z
+            let nearest = max(centreDepth - radius, uniforms.near), farthest = centreDepth + radius
+            let widest = uniforms.ortho > 0
+                ? nativeFocal / uniforms.ortho * max(abs(nearest - finish.dofFocus), abs(farthest - finish.dofFocus)) / finish.dofFocus
+                : nativeFocal * max(abs(1 / nearest - 1 / finish.dofFocus), 1 / finish.dofFocus)
+            finish.dofMost = max(min(finish.dofLens * widest, Float(drawHeight) / 24), 1)
+            if let current = sceneColor, let surface = sceneSurface, let spare = spareColor, let discs = depthOfFieldDiscsKernel {
+                encoder.setTexture(current, index: 0)
+                encoder.setTexture(surface.depth, index: 1)
+                encoder.setTexture(spare, index: 2)
+                encoder.setBytes(&finish, length: MemoryLayout<FinishUniforms>.stride, index: 0)
+                runOnGrid(discs)
+                // The picture is read once per pixel, for its alpha, and written at that same pixel.
+                encoder.setTexture(spare, index: 0)
+                encoder.setTexture(current, index: 1)
+                runOnGrid(kernel)
+            }
+        }
         if onArtGrid, !pixel.stylises, let sceneColor { target = sceneColor }
         if onArtGrid, pixel.stylises, let art, let sceneColor, let sceneSurface {
             updatePalette()
@@ -1944,6 +1969,8 @@ final class Renderer {
     }
     private lazy var shadowClearKernel = try? makeKernel("shadowClear")
     private lazy var contactShadowsKernel = try? makeKernel("contactShadows")
+    private lazy var depthOfFieldKernel = try? makeKernel("depthOfField")
+    private lazy var depthOfFieldDiscsKernel = try? makeKernel("depthOfFieldDiscs")
     private lazy var drawSkyKernel = try? makeKernel("drawSky")
     private lazy var fogKernel = try? makeKernel("fog")
     private lazy var waterKernel = try? makeKernel("water")
