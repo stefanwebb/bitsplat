@@ -91,7 +91,36 @@ A lamp's light falls off as `(1 - d²/range²)²`, reaching exactly zero at its 
 
 A scene can carry [lamps of its own](/scene/splats#what-a-scene-can-carry-besides-its-model), placed in world units so that they ride on its bones: a lantern in a hand, a flickering hearth. Each instance of the model has them, up to 64 in all.
 
-Lamps cast no shadows. They do glow in fog: see [Fog](/art/atmosphere#fog).
+Lamps glow in fog: see [Fog](/art/atmosphere#fog).
+
+### Lamp shadows
+
+`--lamp-shadows` gives the first eight lamps shadows of their own.
+
+<Frame caption="The torchlight show: the crypt's torches and candles cast the arches' and columns' shadows.">
+  <img src="/shows/torchlight.png" alt="A crypt in pixel art, lit by torches whose light is cut off by columns and arches." />
+</Frame>
+
+<Steps>
+  <Step title="A map of every direction">
+    A lamp shines every way, so its map covers the whole sphere of directions round it, unfolded onto a 128 x 128 square (an octahedral map). Straight down is the middle of the square and straight up its corners, where the folds meet.
+  </Step>
+  <Step title="Stamp the casters">
+    `lampShadowSplats` stamps every mostly opaque splat into the map of every lamp whose light reaches it. Each texel the splat's disc covers keeps, by an atomic minimum, the distance at which that texel's own direction meets the disc's plane. Stamping the centre's distance instead, as the sun's map does, shadowed floors with themselves wherever a lamp's light grazed them.
+  </Step>
+  <Step title="Blur into two moments">
+    `lampShadowBlur` replaces each texel by the mean distance and the mean squared distance over the 5 x 5 texels round it. An empty texel counts as the lamp's range.
+  </Step>
+  <Step title="One look-up per lamp">
+    In the cull pass a splat lit by a lamp finds its direction's texel. If it lies beyond the mean distance there, Chebyshev's inequality bounds the share of that neighbourhood that can be as far as it is by `variance / (variance + d²)`, and that share is the light it gets: a variance shadow map. The edge is soft with one read where the sun's map takes nine.
+  </Step>
+</Steps>
+
+Two kinds of splat cast nothing: those that glow (`mesh.glow`), which are the light itself, a flame or a lantern's panes; and those within 6% of a lamp's range of it, its wick, bracket or logs. Otherwise a lamp would be shut in by its own fitting.
+
+The maps are kept and remade as the sun's is: they hold nothing of the camera, and when the scene moves, a copy of the still casters' maps has only the moving casters stamped over it. A lamp that moves has its maps made afresh. On animated frames at 1920 x 1200 the shadows cost 3 to 4% (tavern 4.69 to 4.84 ms, crypt 2.72 to 2.84 ms, adventurer 3.05 to 3.16 ms); on camera moves in a still scene, nothing measurable.
+
+The bound is loose where two occluders at different distances overlap in one neighbourhood, which lets a little light through; the look-up cuts off its low end to hide most of that. Area lamps are shadowed from their centres.
 
 ## Bounce light
 

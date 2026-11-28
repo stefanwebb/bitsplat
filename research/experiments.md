@@ -48,6 +48,14 @@ Each entry names the papers the idea came from by their citation keys in `index.
 - **Measured:** `--shimmer` at 960x600 on a slow pan, pixels changing in frames between whole-pixel steps: fox 0.24% to 0.00%, castle 0.86% to 0.01%, meadow 1.32% to 0.08%, market 10.1% to 0.20%, desert 12.8% to 0.02%. Over all frames: fox 0.24% to 0.20%, market 14.6% to 12.4%, desert 16.3% to 14.0%, castle and meadow level. The tool gained the second figure for this.
 - **Verdict:** kept, on by default with `--snap`. The picture now holds still between steps and re-samples on them; parallax is stepped. Turning the camera is untouched.
 
+### Shadows from lamps (`--lamp-shadows`)
+
+- **From:** `mir2026a` (deep shadow maps for splats, tabulated in octahedral atlases round each light and sampled per splat), `du2026b` (variance soft shadows from light-space depth moments, with no ray marching).
+- **Built:** an octahedral map of nearest distances per lamp, for the first eight; blurred into the mean and mean square; each lit splat reads one texel and applies Chebyshev's bound. Transmittance through translucent casters (the "deep" part) was not built: casters are opaque or not there.
+- **Found on the way:** stamping each splat's centre distance, as the sun's map does, covered grazed floors in self-shadow; each texel now takes the distance at which its own direction meets the splat's plane. Glowing splats and anything within 6% of a lamp's range must not cast, or lamps are shut in by their own flames and fittings.
+- **Measured:** animated frames at 1920x1200 with the still and moving casters split as for the sun: tavern 4.69 to 4.84 ms, crypt 2.72 to 2.84 ms, adventurer (whose lantern moves, so everything is stamped again) 3.05 to 3.16 ms. Without the split the crypt's went to 4.51 ms. Camera moves in a still scene cost nothing measurable.
+- **Verdict:** kept, as an option; the `torchlight` show uses it.
+
 ## Not kept
 
 ### A cheaper exponential in the blend loop

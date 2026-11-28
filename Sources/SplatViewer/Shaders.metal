@@ -120,7 +120,9 @@ struct Uniforms {
     float glassBelow;         // splats less opaque than this are glass, 0 for none
     float glassDepthScale;    // glass map: depth from the sun to 16-bit units
     float stableOrder;        // depth, in world units, within which a splat keeps last frame's sort depth; 0 for off
-    float pad10, pad11, pad12;
+    uint lampShadows;         // how many of the lamps, counting from the first, have a shadow map
+    uint lampShadowSize;      // a lamp's shadow map's side in texels
+    float pad12;
     float4 sunColor;          // the colour of the sun's light: white by day, pale blue for a moon
 };
 
@@ -261,6 +263,57 @@ static inline float3 lampLight(const device Lamp &lamp, float3 v, float3 n, thre
         }
     }
     return lamp.color.rgb * amount;
+}
+
+// MARK: Lamp shadows
+//
+// A lamp shines every way, so its shadow map covers the whole sphere of
+// directions round it, unfolded onto a square (an octahedral map): each texel
+// keeps how far off the nearest splat in its direction is. The map is then
+// blurred into the mean distance and the mean squared distance over a few
+// texels, and a splat reads its shadow from those two moments with one
+// look-up: by Chebyshev's inequality, at most variance / (variance + d^2) of
+// the texels it averaged over can be as far as the splat when it lies d
+// beyond their mean (a variance shadow map), which gives a soft edge without
+// several look-ups per lamp.
+
+// A direction's place on the unfolded octahedron, 0 to 1 each way. Straight
+// down is the middle of the square and straight up its corners, where the
+// folds meet: lamps light floors and walls more than ceilings.
+static inline float2 octahedral(float3 d) {
+    float3 n = float3(d.x, d.z, -d.y);
+    n /= abs(n.x) + abs(n.y) + abs(n.z);
+    float2 folded = (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    return (n.z >= 0.0 ? n.xy : folded) * 0.5 + 0.5;
+}
+
+// And back: the direction a place on the square stands for.
+static inline float3 octahedralDirection(float2 at) {
+    float2 o = at * 2.0 - 1.0;
+    float3 n = float3(o, 1.0 - abs(o.x) - abs(o.y));
+    float fold = max(-n.z, 0.0);
+    n.x += n.x >= 0.0 ? -fold : fold;
+    n.y += n.y >= 0.0 ? -fold : fold;
+    n = normalize(n);
+    return float3(n.x, -n.z, n.y);
+}
+
+// How much of lamp `index`'s light reaches a point `off` from it (in world
+// space), 0 to 1.
+static inline float lampVisibility(uint index, float3 off, uint size, const device float2 *moments) {
+    float distance = length(off);
+    if (distance < 1e-5) return 1.0;
+    uint2 texel = min(uint2(octahedral(off / distance) * float(size)), uint2(size - 1));
+    float2 m = moments[(index * size + texel.y) * size + texel.x];
+    // A surface is as far as its own stamp, give or take the texel's width
+    // across it: that much nearer does not count as shadow.
+    float beyond = distance * 0.98 - m.x;
+    if (beyond <= 0.0) return 1.0;
+    float variance = max(m.y - m.x * m.x, 2e-4 * distance * distance);
+    float lit = variance / (variance + beyond * beyond);
+    // The bound is loose where two occluders overlap, which lets light
+    // leak through; cutting off its low end takes most of that away.
+    return saturate((lit - 0.25) / 0.75);
 }
 
 // Detail tiles: 4 x 4 marks laid on a splat along its own axes, so that a
@@ -716,7 +769,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
                                 thread float &viewDepth, thread RayGaussian &ray,
                                 const device Harmonics *harmonics, uint splatIndex, const device Lamp *lamps,
                                 const device uint *shadow, const device float4 *probes, constant Sky &sky,
-                                const device uint *glassMap) {
+                                const device uint *glassMap, const device float2 *lampMoments) {
     float3 position = float3(s.position);
     float3x3 R = unpackRotation(s.rotation);
     float motionFade = 1.0, motionGlow = 1.0;
@@ -917,6 +970,12 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     for (uint i = 0; i < u.lampCount; i++) {
         float3 towards;
         float3 light = lampLight(lamps[i], v, normal, towards);
+        // What stands between the lamp and the splat, from the lamp's map;
+        // looked up a little way out along the normal, as for the sun.
+        if (i < u.lampShadows && any(light > 0.0)) {
+            float3 off = v + normal * (0.02 * length(v - lamps[i].position.xyz)) - lamps[i].position.xyz;
+            light *= lampVisibility(i, (u.viewToWorld * float4(off, 0)).xyz, u.lampShadowSize, lampMoments);
+        }
         lamped += light;
         float ndl = max(dot(normal, towards), 1e-3);
         if (u.specular > 0.0) shine += microfacet(normal, toEyeView, towards, tangent, f0, u.roughness, u.anisotropy, light / ndl * 2.5);
@@ -1137,6 +1196,103 @@ kernel void shadowSplats(uint id [[thread_position_in_grid]],
     }
 }
 
+// MARK: Lamp shadow maps
+//
+// Every caster is stamped into the map of every lamp whose light reaches it:
+// the texels round its direction from the lamp keep the least distance, by
+// an atomic minimum as in the sun's map. The nearer a splat is to the lamp
+// the more texels it covers.
+
+kernel void lampShadowSplats(uint id [[thread_position_in_grid]],
+                             const device Splat *splats [[buffer(0)]],
+                             device atomic_uint *maps [[buffer(1)]],
+                             constant Uniforms &u [[buffer(2)]],
+                             const device Instance *instances [[buffer(3)]],
+                             constant uint &instanceCount [[buffer(4)]],
+                             constant uint &total [[buffer(5)]],
+                             const device float4 *lampPlaces [[buffer(6)]]) {     // world position; w: range
+    if (id >= total) return;
+    uint low = 0, high = instanceCount;
+    while (high - low > 1) {
+        uint middle = (low + high) / 2;
+        if (instances[middle].first <= id) low = middle; else high = middle;
+    }
+    const device Instance &instance = instances[low];
+    uint splatIndex = instance.splat + (id - instance.first);
+    Splat s = splats[splatIndex];
+    float4 authored = unpack_unorm4x8_to_float(s.color);
+    if (authored.a < max(u.glassBelow, 0.4)) return;
+    // What glows is the light itself, a flame or a lantern's panes, and
+    // would shut its own lamp in.
+    if ((uint(fract(float(half4(s.scale).w)) / 0.9 * 255.0 + 0.5) >> 4) != 0) return;
+    float3 position = float3(s.position);
+    float3x3 R = unpackRotation(s.rotation);
+    float fade = 1.0, glow = 1.0;
+    if (u.motion != 0) applyMotion(position, R, fade, glow, splatIndex, instance, u);
+    // Here modelView takes the model to the world.
+    float3 at = (instance.modelView * float4(position, 1)).xyz;
+    float3 extent = float3(half4(s.scale).xyz);
+    float reach = 1.5 * max(extent.x, max(extent.y, extent.z)) * length(instance.modelView[0].xyz);
+    float3 thinnest = extent.x <= extent.y ? (extent.x <= extent.z ? R[0] : R[2]) : (extent.y <= extent.z ? R[1] : R[2]);
+    float3x3 W = float3x3(instance.modelView[0].xyz, instance.modelView[1].xyz, instance.modelView[2].xyz);
+    float3 normal = normalize(W * thinnest);        // near enough, for a transform that does not shear
+    int size = int(u.lampShadowSize);
+    for (uint lamp = 0; lamp < u.lampShadows; lamp++) {
+        float3 off = at - lampPlaces[lamp].xyz;
+        float distance = length(off);
+        // So would a lamp's own fitting, right on top of it: the wick, the
+        // frame of a lantern, the logs of a fire.
+        if (distance > lampPlaces[lamp].w || distance < max(2.0 * reach, 0.06 * lampPlaces[lamp].w)) continue;
+        // Half the map's side spans about a radian of directions. Each
+        // texel the splat's disc reaches keeps the distance at which its own
+        // direction meets the disc's plane, not the centre's distance: on a
+        // floor that the light grazes, neighbouring texels are at very
+        // different distances, and the centre's would shadow the floor with
+        // itself.
+        int spread = clamp(int(ceil(reach / distance * 0.5 * float(size))), 1, 4);
+        int2 texel = int2(octahedral(off / distance) * float(size));
+        float planeOffset = dot(off, normal);
+        for (int y = -spread; y <= spread; y++) {
+            for (int x = -spread; x <= spread; x++) {
+                int2 t = texel + int2(x, y);
+                if (any(t < 0) || any(t >= size)) continue;
+                float3 direction = octahedralDirection((float2(t) + 0.5) / float(size));
+                float facing = dot(direction, normal);
+                float along = abs(facing) > 1e-3 ? planeOffset / facing : distance;
+                if (along <= 0.0 || distance_squared(direction * along, off) > reach * reach) {
+                    if (x != 0 || y != 0) continue;
+                    along = distance;       // its own texel it always marks
+                }
+                atomic_fetch_min_explicit(&maps[(lamp * uint(size) + uint(t.y)) * uint(size) + uint(t.x)], as_type<uint>(along), memory_order_relaxed);
+            }
+        }
+    }
+}
+
+// Per texel of every lamp's map: the mean distance and mean squared distance
+// over the 5 x 5 texels round it. A texel nothing was stamped into counts as
+// the lamp's range, beyond which it gives no light anyway.
+kernel void lampShadowBlur(uint id [[thread_position_in_grid]],
+                           const device uint *maps [[buffer(0)]],
+                           device float2 *moments [[buffer(1)]],
+                           constant Uniforms &u [[buffer(2)]],
+                           const device float4 *lampPlaces [[buffer(3)]]) {
+    uint size = u.lampShadowSize, area = size * size;
+    if (id >= u.lampShadows * area) return;
+    uint lamp = id / area;
+    int2 texel = int2(int((id % area) % size), int((id % area) / size));
+    float range = lampPlaces[lamp].w;
+    float2 sum = float2(0);
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            int2 t = clamp(texel + int2(x, y), int2(0), int2(size) - 1);
+            float distance = min(as_type<float>(maps[lamp * area + uint(t.y) * size + uint(t.x)]), range);
+            sum += float2(distance, distance * distance);
+        }
+    }
+    moments[id] = sum / 25.0;
+}
+
 // MARK: Bounce light
 //
 // A grid of probes over the scene, each gathering the light arriving from
@@ -1259,6 +1415,7 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
                        device RayGaussian *rays [[buffer(11)]],
                        const device Harmonics *harmonics [[buffer(12)]],
                        const device Lamp *lamps [[buffer(13)]],
+                       const device float2 *lampMoments [[buffer(18)]],
                        const device uint *shadow [[buffer(14)]],
                        const device float4 *probes [[buffer(15)]],
                        constant Sky &sky [[buffer(16)]],
@@ -1283,7 +1440,7 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
         const device Instance &instance = instances[low];
         uint splatIndex = instance.splat + (id - instance.first);
         Splat s = splats[splatIndex];
-        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray, harmonics, splatIndex, lamps, shadow, probes, sky, glassMap)) {
+        if (projectSplat(s, instance, u, occlusion, ramps, p, box, surface, depth, ray, harmonics, splatIndex, lamps, shadow, probes, sky, glassMap, lampMoments)) {
             surface.splat = instance.splat + (id - instance.first);
             surface.instance = instance.index;
             // The tile follows the splat's colour, so a material keeps one texture.

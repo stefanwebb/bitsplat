@@ -79,7 +79,7 @@ Outside the target, `tools/make_sample.py` generates the sample model in all thr
 | Pass | Kernels | File |
 | --- | --- | --- |
 | Pose | `skinVertices`, `rebuildSplats` | `Shaders.metal` |
-| Shadow map, bounce | `shadowClear`, `shadowCopy`, `shadowSplats`, `gatherBounce` | `Shaders.metal` |
+| Shadow maps, bounce | `shadowClear`, `shadowCopy`, `shadowSplats`, `lampShadowSplats`, `lampShadowBlur`, `gatherBounce` | `Shaders.metal` |
 | Project and cull | `gridReset`, `cullSplats` | `Shaders.metal` |
 | Tile size | `gridChoose` | `Shaders.metal` |
 | Sort | `splitSeed`, `sortHistogram`, `sortBlockOffsets`, `sortSuperOffsets`, `sortDigitOffsets`, `sortScatter` | `Shaders.metal` |

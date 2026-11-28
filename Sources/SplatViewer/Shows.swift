@@ -102,6 +102,8 @@ struct Show {
              "--demo airship --time 1"),
         Show("crypt", "A crypt by torchlight: pointed arches, sarcophagi, and niches of skulls",
              "--demo crypt --time 2.3 --yaw 0.9 --pitch 0.3 --zoom 0.6"),
+        Show("torchlight", "The crypt as pixel art with shadows from its torches and candles: each lamp keeps a map of what stands round it",
+             "--demo crypt --pixel-art --palette model --palette-size 24 --lamp-shadows --time 2.3 --yaw 0.9 --pitch 0.3 --zoom 0.6"),
         Show("cavern", "A crystal cavern: glass crystals whose coloured lamps swell and fade round a still pool",
              "--demo cavern --time 3.5 --zoom 0.6"),
         Show("study", "A wizard's study: an orrery turning, potions on the shelves, and an orb whose light changes colour",

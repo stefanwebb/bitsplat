@@ -106,6 +106,7 @@ The entry budget is generous on purpose. When a frame's entries do not fit, the 
 | --- | --- | --- | --- |
 | Shadow map | 1024 x 1024 depths | `shadowSplats` | `cullSplats`, `fog` (sunbeams) |
 | Glass map | 1024 x 1024 words: nearest glass depth and colour | `shadowSplats` | `cullSplats`, `fog` |
+| Lamp shadow maps | 8 lamps x 128 x 128: nearest distances, and their blurred mean and mean square | `lampShadowSplats`, `lampShadowBlur` | `cullSplats` |
 | Bounce probes | 64 probes, nine colours each | `gatherBounce` | `cullSplats` |
 | Lamps | One record per lamp, in view space | CPU, each prepare | `cullSplats`, `fog` |
 | Colour ramps | One colour per ramp and shade | CPU, when options change | `cullSplats` |

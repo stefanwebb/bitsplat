@@ -62,7 +62,8 @@ struct Uniforms {
     var glassBelow: Float = 0
     var glassDepthScale: Float = 0
     var stableOrder: Float = 0
-    var pad10: Float = 0, pad11: Float = 0, pad12: Float = 0
+    var lampShadows: UInt32 = 0, lampShadowSize: UInt32 = 0
+    var pad12: Float = 0
     var sunColor = SIMD4<Float>(1, 1, 1, 1)
 }
 
@@ -1777,6 +1778,9 @@ final class Renderer {
         // 0. The sun's shadow map, from every instance whether in view or not.
         if options.shadows || options.subsurface > 0 || options.effects.needsShadowMap { encodeShadowMap(encoder, uniforms: &uniforms, view: view) }
         if options.bounce > 0 { encodeBounce(encoder, uniforms: &uniforms, view: view) }
+        let framing = sceneBounds()
+        let lamps = gpuLamps(view: view, center: framing.center, radius: framing.radius)
+        if options.lampShadows && !lamps.isEmpty { encodeLampShadows(encoder, uniforms: &uniforms, view: view, lamps: lamps) }
         if profileStage == 1 { return true }
 
         // 1. Project and cull into a compact list of footprints, totalling
@@ -1803,8 +1807,7 @@ final class Renderer {
         var sky = skyUniforms(view: view)
         encoder.setBytes(&sky, length: MemoryLayout<SkyUniforms>.stride, index: 16)
         encoder.setBuffer(uniforms.shadowSize > 0 ? glassMap : rangeBuffer, offset: 0, index: 17)
-        let framing = sceneBounds()
-        let lamps = gpuLamps(view: view, center: framing.center, radius: framing.radius)
+        encoder.setBuffer(uniforms.lampShadows > 0 ? lampMoments : rangeBuffer, offset: 0, index: 18)
         if !lamps.isEmpty, let buffer = lamps.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {
             encoder.setBuffer(buffer, offset: 0, index: 13)
         } else {
@@ -2066,74 +2069,22 @@ final class Renderer {
         // nothing to keep.
         let split = options.shadowSplit && options.motion == .none && options.sunPosition.dayLength <= 0
         var remake = false
-        if !split { shadowBase = nil }
         if split {
             made.scene = structureVersion
-            let poses = Dictionary(uniqueKeysWithValues: skinned.map { ($0.model, $0.pose) })
-            if var base = shadowBase, base.key == made, base.transforms.count == instances.count {
-                for (index, instance) in instances.enumerated() where instance.transform != base.transforms[index] && !base.movingInstances.contains(index) {
-                    base.movingInstances.insert(index)
-                    remake = true
-                }
-                for item in skinned where !base.movingModels.contains(item.model) {
-                    let model = models[item.model]
-                    guard let was = base.poses[item.model], was.count == item.pose.count else { continue }
-                    let moved = Set(item.pose.indices.filter { item.pose[$0] != was[$0] }.map { UInt32($0) })
-                    if moved.isEmpty { continue }
-                    guard !model.clusters.isEmpty, model.clusterStarts.count == model.levels.count else {
-                        base.movingModels.insert(item.model)
-                        remake = true
-                        continue
-                    }
-                    let dirty = Set(model.clusters.indices.filter { model.clusters[$0].bones.contains(where: moved.contains) })
-                    if !dirty.isSubset(of: base.movingClusters[item.model] ?? []) {
-                        base.movingClusters[item.model, default: []].formUnion(dirty)
-                        remake = true
-                    }
-                }
-                if remake { (base.poses, base.transforms) = (poses, instances.map(\.transform)) }
-                shadowBase = base
-            } else {
-                shadowBase = ShadowBase(key: made, poses: poses, transforms: instances.map(\.transform))
-                remake = true
-            }
+            remake = follow(&shadowBase, key: made)
+        } else {
+            shadowBase = nil
         }
-
-        var still: [GPUInstance] = [], moving: [GPUInstance] = []
-        for (index, instance) in instances.enumerated() {
-            let model = models[instance.model]
-            // A level of detail whose splats are about a texel apart covers
-            // the map as well as the finest does, with far fewer to stamp.
+        // A level of detail whose splats are about a texel apart covers
+        // the map as well as the finest does, with far fewer to stamp.
+        let (still, moving) = casters(shadowBase, transform: { rotation * $0.transform }, level: { instance, model in
             var level = 0
             if options.shadowLOD && options.levelOfDetail {
                 let texelsPerUnit = texels * instance.transform.linear.largestStretch
                 for coarser in model.levels.indices.dropFirst() where model.levels[coarser].spacing * texelsPerUnit <= Renderer.shadowLODSpacing { level = coarser }
             }
-            func place(_ list: inout [GPUInstance], splat: Int, count: Int) {
-                guard count > 0 else { return }
-                list.append(GPUInstance(modelView: rotation * instance.transform, normal0: .zero, normal1: .zero, normal2: .zero, eye: .zero,
-                                        first: UInt32(list.last.map { Int($0.first + $0.count) } ?? 0), splat: UInt32(splat), count: UInt32(count),
-                                        index: UInt32(index), bounds: SIMD4(model.center, model.radius)))
-            }
-            let whole = model.levels[level]
-            if let base = shadowBase, base.movingInstances.contains(index) || base.movingModels.contains(instance.model) {
-                place(&moving, splat: whole.first, count: whole.count)
-            } else if let base = shadowBase, let clusters = base.movingClusters[instance.model], !clusters.isEmpty {
-                // Runs of clusters that are all moving or all still.
-                let starts = model.clusterStarts[level]
-                var from = 0
-                while from < model.clusters.count {
-                    let isMoving = clusters.contains(from)
-                    var to = from + 1
-                    while to < model.clusters.count, clusters.contains(to) == isMoving { to += 1 }
-                    if isMoving { place(&moving, splat: starts[from], count: starts[to] - starts[from]) }
-                    else { place(&still, splat: starts[from], count: starts[to] - starts[from]) }
-                    from = to
-                }
-            } else {
-                place(&still, splat: whole.first, count: whole.count)
-            }
-        }
+            return level
+        })
 
         var count = UInt32(side * side)
         func fill(_ buffer: MTLBuffer, with value: UInt32) {
@@ -2197,6 +2148,193 @@ final class Renderer {
             encoder.dispatchThreads(MTLSize(width: side * side, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
         }
         stampCasters(moving, shadow: shadowBuffer, glass: glassMap)
+    }
+
+    // Lamp shadows: an octahedral map of distances per lamp, and its blurred moments.
+    private static let lampShadowSize = 128
+    private static let mostLampShadows = 8
+    private var lampDepths: MTLBuffer?
+    private var lampMoments: MTLBuffer?
+    private var lampShadowsMadeFor: (key: LightKey, places: [SIMD4<Float>])?
+    private var stillLampDepths: MTLBuffer?     // the maps of the casters that stand still,
+    private var lampBase: ShadowBase?           // what they were stamped as,
+    private var lampBasePlaces: [SIMD4<Float>] = []     // and where the lamps were then
+    private lazy var lampShadowSplatsKernel = try? makeKernel("lampShadowSplats")
+    private lazy var lampShadowBlurKernel = try? makeKernel("lampShadowBlur")
+
+    /// Encodes the passes that fill the lamps' shadow maps, for the first
+    /// few lamps, and sets the uniforms that let the cull pass read them.
+    private func encodeLampShadows(_ encoder: MTLComputeCommandEncoder, uniforms: inout Uniforms, view: simd_float4x4, lamps: [GPULamp]) {
+        guard let clear = shadowClearKernel, let stamp = lampShadowSplatsKernel, let blur = lampShadowBlurKernel, let splatBuffer, !instances.isEmpty else { return }
+        let side = Renderer.lampShadowSize, casting = min(lamps.count, Renderer.mostLampShadows)
+        let texels = Renderer.mostLampShadows * side * side
+        if lampDepths == nil { lampDepths = device.makeBuffer(length: texels * 4, options: .storageModePrivate) }
+        if lampMoments == nil { lampMoments = device.makeBuffer(length: texels * 8, options: .storageModePrivate) }
+        guard let lampDepths, let lampMoments else { return }
+        uniforms.lampShadows = UInt32(casting)
+        uniforms.lampShadowSize = UInt32(side)
+        // Where each lamp is in the world, and how far its light goes.
+        let toWorld = view.inverse
+        let places = lamps.prefix(casting).map { lamp -> SIMD4<Float> in
+            let p = toWorld * SIMD4(lamp.position.x, lamp.position.y, lamp.position.z, 1)
+            return SIMD4(p.x, p.y, p.z, lamp.color.w)
+        }
+        // The maps hold nothing of the camera: they last until the scene or a lamp moves.
+        let made = LightKey(scene: sceneVersion, light: .zero, clock: options.motion != .none ? time : 0,
+                            motion: SIMD3(Float(options.motion.code), options.motionSpeed, options.motionAmount),
+                            glassBelow: options.effects.glassBelow, coarse: options.levelOfDetail)
+        // (Places come back from view space, so they are compared with a little slack.)
+        func same(_ a: [SIMD4<Float>], _ b: [SIMD4<Float>]) -> Bool {
+            a.count == b.count && zip(a, b).allSatisfy { simd_distance($0, $1) <= 1e-4 * max($1.w, 1e-6) }
+        }
+        if options.cacheLightMaps, let was = lampShadowsMadeFor, was.key == made, same(was.places, places) { return }
+        lampShadowsMadeFor = (made, places)
+        guard let placeBuffer = places.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
+
+        // As for the sun: the casters that stand still are stamped once into
+        // maps of their own, which are copied before the moving ones are
+        // stamped. A lamp that moves takes its still map with it.
+        let split = options.shadowSplit && options.motion == .none
+        var remake = false
+        if split {
+            var key = made
+            key.scene = structureVersion
+            remake = follow(&lampBase, key: key) || !same(lampBasePlaces, places)
+            if remake { lampBasePlaces = places }
+        } else {
+            lampBase = nil
+        }
+        // A texel of a lamp's map spans 2 / side of the distance to what it
+        // shows. Casters are stamped from the level of detail whose splats
+        // are about a texel apart a third of the way out along the shortest
+        // range, which is nearer than most of what a lamp lights.
+        let unitsPerTexel = (places.map(\.w).min() ?? 1) / 3 * 2 / Float(side)
+        let (still, moving) = casters(lampBase, transform: { $0.transform }, level: { instance, model in
+            var level = 0
+            if options.levelOfDetail {
+                let stretch = instance.transform.linear.largestStretch
+                for coarser in model.levels.indices.dropFirst() where model.levels[coarser].spacing * stretch <= 1.5 * unitsPerTexel { level = coarser }
+            }
+            return level
+        })
+        var count = UInt32(casting * side * side)
+        func stampCasters(_ placed: [GPUInstance], into maps: MTLBuffer) {
+            guard let last = placed.last, let instanceBuffer = placed.withUnsafeBytes({
+                device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+            }) else { return }
+            var instanceCount = UInt32(placed.count), total = last.first + last.count
+            encoder.setComputePipelineState(stamp)
+            encoder.setBuffer(splatBuffer, offset: 0, index: 0)
+            encoder.setBuffer(maps, offset: 0, index: 1)
+            encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 2)
+            encoder.setBuffer(instanceBuffer, offset: 0, index: 3)
+            encoder.setBytes(&instanceCount, length: 4, index: 4)
+            encoder.setBytes(&total, length: 4, index: 5)
+            encoder.setBuffer(placeBuffer, offset: 0, index: 6)
+            encoder.dispatchThreads(MTLSize(width: Int(total), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        }
+        func clearMaps(_ maps: MTLBuffer) {
+            var far = Float.infinity.bitPattern
+            encoder.setComputePipelineState(clear)
+            encoder.setBuffer(maps, offset: 0, index: 0)
+            encoder.setBytes(&count, length: 4, index: 1)
+            encoder.setBytes(&far, length: 4, index: 2)
+            encoder.dispatchThreads(MTLSize(width: Int(count), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        }
+        if stillLampDepths == nil { stillLampDepths = device.makeBuffer(length: texels * 4, options: .storageModePrivate) }
+        if split, let copy = shadowCopyKernel, let stillLampDepths {
+            if remake {
+                clearMaps(stillLampDepths)
+                stampCasters(still, into: stillLampDepths)
+            }
+            encoder.setComputePipelineState(copy)
+            encoder.setBuffer(stillLampDepths, offset: 0, index: 0)
+            encoder.setBuffer(lampDepths, offset: 0, index: 1)
+            encoder.setBytes(&count, length: 4, index: 2)
+            encoder.dispatchThreads(MTLSize(width: Int(count), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+            stampCasters(moving, into: lampDepths)
+        } else {
+            clearMaps(lampDepths)
+            stampCasters(still + moving.map { var run = $0; run.first += still.last.map { $0.first + $0.count } ?? 0; return run }, into: lampDepths)
+        }
+        encoder.setComputePipelineState(blur)
+        encoder.setBuffer(lampDepths, offset: 0, index: 0)
+        encoder.setBuffer(lampMoments, offset: 0, index: 1)
+        encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 2)
+        encoder.setBuffer(placeBuffer, offset: 0, index: 3)
+        encoder.dispatchThreads(MTLSize(width: Int(count), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+    }
+
+    /// Brings a record of the still casters up to date with the scene: what
+    /// has moved since it was made joins its moving sets. Returns whether
+    /// the still casters' map has to be made again, because the record is
+    /// new or something not known to move has moved.
+    private func follow(_ record: inout ShadowBase?, key: LightKey) -> Bool {
+        let poses = Dictionary(uniqueKeysWithValues: skinned.map { ($0.model, $0.pose) })
+        guard var base = record, base.key == key, base.transforms.count == instances.count else {
+            record = ShadowBase(key: key, poses: poses, transforms: instances.map(\.transform))
+            return true
+        }
+        var remake = false
+        for (index, instance) in instances.enumerated() where instance.transform != base.transforms[index] && !base.movingInstances.contains(index) {
+            base.movingInstances.insert(index)
+            remake = true
+        }
+        for item in skinned where !base.movingModels.contains(item.model) {
+            let model = models[item.model]
+            guard let was = base.poses[item.model], was.count == item.pose.count else { continue }
+            let moved = Set(item.pose.indices.filter { item.pose[$0] != was[$0] }.map { UInt32($0) })
+            if moved.isEmpty { continue }
+            guard !model.clusters.isEmpty, model.clusterStarts.count == model.levels.count else {
+                base.movingModels.insert(item.model)
+                remake = true
+                continue
+            }
+            let dirty = Set(model.clusters.indices.filter { model.clusters[$0].bones.contains(where: moved.contains) })
+            if !dirty.isSubset(of: base.movingClusters[item.model] ?? []) {
+                base.movingClusters[item.model, default: []].formUnion(dirty)
+                remake = true
+            }
+        }
+        if remake { (base.poses, base.transforms) = (poses, instances.map(\.transform)) }
+        record = base
+        return remake
+    }
+
+    /// Every instance's splats at a level of detail, as runs for a stamping
+    /// kernel, divided into those a record says stand still and those it
+    /// says move. Without a record all count as still.
+    private func casters(_ base: ShadowBase?, transform: (SplatInstance) -> simd_float4x4,
+                         level choose: (SplatInstance, Model) -> Int) -> (still: [GPUInstance], moving: [GPUInstance]) {
+        var still: [GPUInstance] = [], moving: [GPUInstance] = []
+        for (index, instance) in instances.enumerated() {
+            let model = models[instance.model], level = choose(instance, model)
+            func place(_ list: inout [GPUInstance], splat: Int, count: Int) {
+                guard count > 0 else { return }
+                list.append(GPUInstance(modelView: transform(instance), normal0: .zero, normal1: .zero, normal2: .zero, eye: .zero,
+                                        first: UInt32(list.last.map { Int($0.first + $0.count) } ?? 0), splat: UInt32(splat), count: UInt32(count),
+                                        index: UInt32(index), bounds: SIMD4(model.center, model.radius)))
+            }
+            let whole = model.levels[level]
+            if let base, base.movingInstances.contains(index) || base.movingModels.contains(instance.model) {
+                place(&moving, splat: whole.first, count: whole.count)
+            } else if let base, let clusters = base.movingClusters[instance.model], !clusters.isEmpty {
+                // Runs of clusters that are all moving or all still.
+                let starts = model.clusterStarts[level]
+                var from = 0
+                while from < model.clusters.count {
+                    let isMoving = clusters.contains(from)
+                    var to = from + 1
+                    while to < model.clusters.count, clusters.contains(to) == isMoving { to += 1 }
+                    if isMoving { place(&moving, splat: starts[from], count: starts[to] - starts[from]) }
+                    else { place(&still, splat: starts[from], count: starts[to] - starts[from]) }
+                    from = to
+                }
+            } else {
+                place(&still, splat: whole.first, count: whole.count)
+            }
+        }
+        return (still, moving)
     }
 
     /// Every lamp as the shaders read it. The command line's lamps are placed
