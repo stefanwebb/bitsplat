@@ -1904,6 +1904,8 @@ final class Renderer {
     private var shadowBase: ShadowBase?
     private var stillShadow: MTLBuffer?
     private var stillGlass: MTLBuffer?
+    private var glassMapEmpty = false           // the glass map is known to hold no glass, and
+    private var stillGlassEmpty = false         // so is the still casters' one
     private lazy var shadowCopyKernel = try? makeKernel("shadowCopy")
     private var bounceMadeFor: LightKey?
     private var glassMap: MTLBuffer?            // per shadow-map texel: the nearest glass's depth and colour
@@ -2139,9 +2141,15 @@ final class Renderer {
             encoder.dispatchThreads(MTLSize(width: Int(total), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
         }
         let far = Float.infinity.bitPattern, none = UInt32.max        // nothing nearer; all ones, no glass
+        // With no glass in the scene nothing is ever stamped into a glass
+        // map, so one that is known to be empty is left alone.
+        let glassy = options.effects.glassBelow > 0
         guard split, let copy = shadowCopyKernel else {
             fill(shadowBuffer, with: far)
-            fill(glassMap, with: none)
+            if glassy || !glassMapEmpty {
+                fill(glassMap, with: none)
+                glassMapEmpty = !glassy
+            }
             stampCasters(still + moving.map { var run = $0; run.first += still.last.map { $0.first + $0.count } ?? 0; return run },
                          shadow: shadowBuffer, glass: glassMap)
             return
@@ -2151,10 +2159,18 @@ final class Renderer {
         guard let stillShadow, let stillGlass else { return }
         if remake {
             fill(stillShadow, with: far)
-            fill(stillGlass, with: none)
+            if glassy || !stillGlassEmpty {
+                fill(stillGlass, with: none)
+                stillGlassEmpty = !glassy
+            }
             stampCasters(still, shadow: stillShadow, glass: stillGlass)
         }
-        for (from, to) in [(stillShadow, shadowBuffer), (stillGlass, glassMap)] {
+        var copies = [(stillShadow, shadowBuffer)]
+        if glassy || !glassMapEmpty {
+            copies.append((stillGlass, glassMap))
+            glassMapEmpty = !glassy
+        }
+        for (from, to) in copies {
             encoder.setComputePipelineState(copy)
             encoder.setBuffer(from, offset: 0, index: 0)
             encoder.setBuffer(to, offset: 0, index: 1)
