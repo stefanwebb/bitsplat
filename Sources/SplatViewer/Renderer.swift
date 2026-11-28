@@ -2588,10 +2588,14 @@ final class Renderer {
             for index in 0..<Int(instance.count) {
                 let splat = splats[Int(instance.splat) + index]
                 let v = instance.modelView * SIMD4(splat.center, 1)
-                guard -v.z > uniforms.near * 1.001, wellInside(uniforms.focal * SIMD2(v.x, v.y) / -v.z) else { continue }
+                // As the cull pass projects: through the eye, or with the
+                // orthographic camera straight down the view axis.
+                let orthographic = uniforms.ortho > 0
+                let centre = uniforms.focal * SIMD2(v.x * uniforms.stretch, v.y) / (orthographic ? uniforms.ortho : -v.z) + uniforms.shift
+                guard -v.z > uniforms.near * 1.001, wellInside(centre) else { continue }
                 if instance.flags & 1 != 0 {
                     let normal = simd_normalize(normalMatrix * splat.normal)
-                    let away = simd_dot(normal, simd_normalize(v.xyz))
+                    let away = simd_dot(normal, orthographic ? SIMD3(0, 0, -1) : simd_normalize(v.xyz))
                     if away > 0.21 { continue }
                     if away > 0.19 { doubtful += 1; continue }
                 }

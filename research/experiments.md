@@ -87,6 +87,13 @@ Each entry names the papers the idea came from by their citation keys in `index.
 - **Measured:** `--flicker` on the pixel-art preset at 960x600, pixels changing and changing straight back, without and with a radius of 1: fox 0.005% to 0.013%, castle 0.028% to 0.063%, meadow 0.090% to 0.183%, market 0.54% to 1.12%. A radius of 2 was no better.
 - **Verdict:** not kept. Which region varies least is a choice, and it flips from frame to frame as the picture moves, taking a whole patch's colour with it. The existing clean-up (`--clean-pixels`) and hysteresis do the steadying without that.
 
+### A minification fade for detail tiles
+
+- **From:** the textured-splat papers that choose a coarser texture level as a splat shrinks on screen: `wang2026ba`, `tang2026v`, `song2024f`, `papantonakis2025`, `gavane2025` (found by the read of the medium and low papers).
+- **Built:** a detail tile's marks fade out as its cells shrink below a pixel along the splat's narrower axis.
+- **Measured:** `--detail-tiles 0.3` raises flicker on the pixel-art preset (castle 0.028% to 0.098% of pixels flipping and flipping back, fox 0.005% to 0.063%). Fading between 1.5 and 0.75 pixels brought both back to their figures without tiles, by removing the tiles: the `detail-tiles` show, a close-up, lost nearly all its marks. Fading between 0.7 and 0.35 pixels kept the show and left the flicker (castle 0.088%, fox 0.062%).
+- **Verdict:** not kept. The tiles' cells are about a pixel across at every scale the feature is used at, so there is no size at which they are both drawn and steady.
+
 ### Depth of field by widening each splat's footprint
 
 - **From:** `dai2026j`.
@@ -101,4 +108,29 @@ Each entry names the papers the idea came from by their citation keys in `index.
 - **Measured:** still frames at 3024x1890. Galaxy 2.93, 6.04, 5.86, 6.11 ms became 2.79, 5.80, 6.06, 6.43 (faster framed, slower close up); the T-Rex's 0.69, 2.04, 3.86, 3.77 ms became 0.79, 2.44, 4.51, 4.41, 17% slower.
 - **Verdict:** not kept. The exponential is not what a blended splat costs on this GPU; the earlier kernel result (the gain is the smaller footprint, not the cheaper function) holds. Forward differencing needs a thread to walk a row of pixels, and here every pixel is its own thread.
 
+## Already in place
+
+Ideas the abstracts suggested that turned out to be what the renderer does.
+
+- **Merging covariances by matching moments** (`hong2026e` finds the forward-KL rule, which is moment matching, the best of five; `xiong2026e` NanoGS and `wang2026fy` Budgeted-GS merge the same way). `SplatCloud.merge` already takes the weighted mean of the covariances plus the spread of the centres. No change.
+- **A palette fitted with weights** (`celebi2010`, `celebi2011`, `maitra2026`). The fit already samples every splat's colour evenly, so a colour counts by how many splats carry it, which on a lattice of splats is its area. Weighting by what is on screen would make the palette change as the camera moves.
+- **A better packing of the rotation** (`faber2026`). The 32-byte splat keeps its quaternion in four 16-bit numbers, an error below a hundredth of a degree; there is nothing visible to win, and no spare bytes are wanted.
+- **Back-face culling and an analytic tile test for flat discs** (`li2026fj`), **opacity-aware bounds** (`diels2024`, `wang2024aj`, `han2026d`), **zero-at-edge kernels** (`mueller2026`, `chen2024az`, `liu2025h`, `franke2026`), **per-cluster level of detail and a splat budget** (`yang2025w`, `kerbl2024`, `wang2026bf`, `p2026a`): built before this round; see the README.
+
 ## Not tried, and why
+
+Grouped by the reason. Keys are the high-graded papers unless marked; the read of the 1,256 medium and low notes added the last group.
+
+**Measured before and found not to pay here** (see `docs/performance-notes.md`): chunked or rescheduled blending of dense tiles (`pajak2026a`, `pajak2026b`, `zhang2026dl`'s tile kernel, `luo2026q`, `wang2024aj`'s load balancing); sub-tile masks and culling inside the blend loop (`yang2026be`, `ding2026j`, `jo2025b`, `lee2024c`); cheaper tile tests (`li2026by`, `courteaux2025`), since the test's cost is its fetch, not its arithmetic; sorting each tile's list or depth-local ranges (`tan2026i`, `radl2024`'s hierarchical resort); previous-frame occlusion culling (`giannone2026`, `gao2025v`, `zoomers2025`, `zhou2026am`), which is built, optional and gains 6%; a wider or per-splat tile cut-off (`jo2026`, `li2026fn`), which is the existing `--cutoff` dial with a calibration step.
+
+**Sort-free and stochastic blending** (`kheradmand2025`, `windisch2026`, `huang2026bc`, `rijsdijk2026`, `hou2024a`, `du2026e`, `liu2025bk`, `muller2025b`, `sun2025i`, `speierer2026`, `ziwen2026`, `ding2026s`, `wang2026dx`, `wang2026g`, `ye2025c`, `ye2026g`, `oh2025e`): the profile puts the depth sort at about a tenth of a moving frame, and `--popping` finds plain blending already jumps on fewer than 0.05% of pixels, so there is little for them to win; the noise of the stochastic ones would have to pass through a palette, where every change is a jump; several need retrained or fine-tuned models.
+
+**They need training, or a model made for them**: `chao2026b`, `chao2026c` (palette weights learnt per splat), `huang2025bn` (voxel art by optimisation), `held2025a`, `hamdi2024`, `huang2024w`, `svitov2024b`, `chao2024`, `kelkar2026b` (primitives fitted by training), `lv2026a`, `rajeh2025`, `kulhanek2025`, `song2026i` (level-of-detail hierarchies built while training), `yu2023a`'s 3D filter and `younes2025a` (bounds taken from the training views), `huang2025j`, `liu2025av`.
+
+**A second renderer**: ray tracing of the splats (`moenneloccoz2024`, `hu2026a`, `zhang2026ew`, `huang2025x`, `bulo2025`, `hahlbohm2024`, `steiner2025`), a hardware-rasteriser or mixed mesh pass (`xiao2026c`, `sannholm2024`, `schutz2019`), and radiosity between surfels (`jiang2025v`). Each is a design of its own, not a change to this one.
+
+**The rest of Texel Splatting** (`ebert2026`): rendering into a cube map and drawing each texel as a world-space quad gives up the grid of screen pixels, which this project keeps on purpose. Its snapped origin was kept (above).
+
+**Authoring tools more than rendering**: Wang tiles of splats (`zeng2026l`, `zeng2025p`), material patches moved between meshes (`rascazzi2026`), triangle-to-splat rules (`zhu2026r`, `zhu2026ac`, `wang2025bo`), mesh-free skinning for file models (`vesseron2026`), progressive blue-noise orderings (`jahn2013`, `brandt2019`). Each would be a feature of the scene kit, and none has a measurement here that it would move.
+
+**Kept for later, from the medium and low papers** (in the order the reader ranked them): reusing the shifted picture for snapped orthographic pans and drawing only the strip that comes into view (`zhu2026as`, `wei2025i`, `feng2025h`, `kim2026al`); a sort-free depth-tested path for winner-takes-all (`tojo2026a`, `ruckert2021`, `franke2024a`); per-instance sprites under the orthographic camera (`shiu2026`, `jahangir2026b`); lighting deferred to the art grid (`huang2026o`, `kouros2025a`, `ye2024e`); ambient occlusion baked per splat from the mesh (`liang2023b`, `zhou2025at`, `guo2024h`); an environment probe stamped from the splats for reflections (`fan2026e`, `azzarelli2026`); planar reflections by a masked mirrored pass (`liu2024l`, `meng2024a`, `liu2026co`); lit-sphere shading (`sykora2018`); cutaways by exact plane clipping (`gao2026t`, `gao2026am`); motion blur (`jung2026d`, `hu2026aa`), which shares the lesson of depth of field and would be done on the image; fog blobs and an underwater medium (`jun2026b`, `chhetri2026`); glass that writes depth and normals (`lee2026an`, `liang2026j`); content-aware level-of-detail thresholds (`zhang2025dq`, `yoshii2026`); Morton order and cluster culling for file models (`liao2025a`, `song2025c`); lighting for trained files (`lv2026h`, `yu2025o`). The first of these looks the most valuable: under the pixel-art default a pan is an exact shift of the picture.

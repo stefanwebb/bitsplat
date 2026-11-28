@@ -129,6 +129,10 @@ Two 2026 papers (3DSS, Gala) group the splats that meet a pixel's ray at one dep
 
 The same measure says the existing reorder window makes most models jump more as well (see the README's `--window` row): its hard lines where planes cross move with the camera.
 
+### Fading detail tiles out as they shrink
+
+Detail tiles raise flicker on the pixel-art preset (castle 0.028% to 0.098%, fox 0.005% to 0.063%). Textured-splat papers choose a coarser texture level as a splat shrinks, so the tiles were faded out as their cells fell below a pixel. A fade strict enough to bring the flicker back down (cells under 1.5 pixels) removed the tiles at every scale they are used at, the close-up show included; a looser one (under 0.7) kept them and the flicker. Their cells are about a pixel across wherever the feature is on. Not kept.
+
 ### Choosing each splat's palette colour in the cull pass
 
 The 2026 pixel-art material suggests deciding palette colours per splat, with a dither threshold of each splat's own, so that colour decisions ride on the surface and cannot crawl per pixel. Implemented (each splat took its nearest entry, or its second nearest by a hashed threshold, before rasterising) and measured with `--flicker` on the pixel-art preset at 960x600: it made pixels that change and change straight back more common, not less (fox 0.005% to 0.016%, castle 0.028% to 0.076%, tavern 0.208% to 0.259%, meadow 0.091% to 0.128%), and with dithering off it was neutral on the fox and still worse on the castle (0.004% to 0.008%). The splat-sized dither patches change with coverage, and the per-pixel path, with the orthographic camera, snapping and hysteresis, is already very stable. Not kept.
