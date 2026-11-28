@@ -40,7 +40,7 @@ These run in `Renderer.encodePrepare`, after any models have been posed. Togethe
 | Step | Pass | Kernels | What it does |
 | --- | --- | --- | --- |
 | 1 | [Pose](/scene/mesh-bound-models) | `skinVertices`, `rebuildSplats` | For each mesh-bound model whose pose changed: move the mesh's vertices with their bones, then rebuild from their triangles the splats of every cluster a moved bone carries. |
-| 2 | [Shadow map](/geometry/lighting#shadows) | `shadowClear`, `shadowSplats` | Stamp every mostly opaque splat into a depth map seen from the sun. Only with `--shadows`, `--subsurface` or `--sunbeams`, and only when the scene or the sun has changed since the map was made. |
+| 2 | [Shadow map](/geometry/lighting#shadows) | `shadowClear`, `shadowCopy`, `shadowSplats` | Stamp every mostly opaque splat into a depth map seen from the sun. Only with `--shadows`, `--subsurface` or `--sunbeams`, and only when the scene or the sun has changed since the map was made; then only the casters that move are stamped, over a copy of a map of the rest. |
 | 3 | [Bounce probes](/geometry/lighting#bounce-light) | `gatherBounce` | Gather the light arriving at a 4 x 4 x 4 grid of probes. Only with `--bounce`, and only when the scene or the sun has changed. |
 | 4 | [Project, light and cull](/geometry/projection) | `gridReset`, `cullSplats` | Project each splat to a screen ellipse, light it, and append it to the visible list if it can be seen. Totals the tile entries each tile size would need. |
 | 5 | [Choose the tile size](/geometry/tile-lists#choosing-the-tile-size) | `gridChoose` | Pick the smallest tile whose lists fit the entry buffers, and decide whether the exact tile test is worth running. |

@@ -189,6 +189,7 @@ final class Renderer {
     private var instances: [SplatInstance] = []
     private var count = 0                       // splats over all instances
     private var sceneVersion = 0                // bumped whenever the scene changes
+    private var structureVersion = 0            // bumped when the scene is set up or recoloured, but not when it is posed or its instances moved
 
     // Models bound to a skinned mesh, whose splats are rebuilt on the GPU.
     private var skinned: [Skinned] = []
@@ -391,6 +392,7 @@ final class Renderer {
         }
         rampsFor = (pixel.rampColors, pixel.rampSteps, pixel.hueShift, sceneColorsVersion)
         sceneVersion += 1
+        structureVersion += 1
     }
 
     /// The colours of the palette in use, dark to light; empty with none.
@@ -837,6 +839,7 @@ final class Renderer {
         self.instances = instances
         count = total
         sceneVersion += 1
+        structureVersion += 1
     }
 
     /// Moves the instances. They must name the same models, in the same
@@ -1886,6 +1889,22 @@ final class Renderer {
         var coarse = false          // stamped from coarser levels of detail
     }
     private var shadowMadeFor: LightKey?
+    /// The casters that have stood still, stamped into a shadow map and a
+    /// glass map of their own, and what they were stamped as: the poses and
+    /// placings then, and which clusters, models and instances have since
+    /// been found to move and are left out of it.
+    private struct ShadowBase {
+        var key: LightKey
+        var poses: [Int: [simd_float4x4]]               // by model
+        var transforms: [simd_float4x4]                 // by instance
+        var movingClusters: [Int: Set<Int>] = [:]       // by model
+        var movingModels: Set<Int> = []
+        var movingInstances: Set<Int> = []
+    }
+    private var shadowBase: ShadowBase?
+    private var stillShadow: MTLBuffer?
+    private var stillGlass: MTLBuffer?
+    private lazy var shadowCopyKernel = try? makeKernel("shadowCopy")
     private var bounceMadeFor: LightKey?
     private var glassMap: MTLBuffer?            // per shadow-map texel: the nearest glass's depth and colour
     private var glass: MTLTexture?              // per pixel: the tint and thickness of glass in front
@@ -1993,23 +2012,6 @@ final class Renderer {
                                             SIMD4(up * texels, -simd_dot(up, center) * texels + Float(side) / 2),
                                             SIMD4(-towards, simd_dot(towards, center) + radius),
                                             SIMD4(0, 0, 0, 1)])
-        var placed: [GPUInstance] = []
-        var first = 0
-        for (index, instance) in instances.enumerated() {
-            let model = models[instance.model]
-            // A level of detail whose splats are about a texel apart covers
-            // the map as well as the finest does, with far fewer to stamp.
-            var level = model.levels[0]
-            if options.shadowLOD && options.levelOfDetail {
-                let texelsPerUnit = texels * instance.transform.linear.largestStretch
-                for coarser in model.levels.dropFirst() where coarser.spacing * texelsPerUnit <= Renderer.shadowLODSpacing { level = coarser }
-            }
-            placed.append(GPUInstance(modelView: rotation * instance.transform, normal0: .zero, normal1: .zero, normal2: .zero, eye: .zero,
-                                      first: UInt32(first), splat: UInt32(level.first), count: UInt32(level.count),
-                                      index: UInt32(index), bounds: SIMD4(model.center, model.radius)))
-            first += level.count
-        }
-        guard let instanceBuffer = placed.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
         uniforms.viewToLight = rotation * view.inverse
         uniforms.shadowSize = UInt32(side)
         uniforms.shadowBias = 3 / texels
@@ -2025,30 +2027,141 @@ final class Renderer {
         // part in: while neither the scene nor the sun has changed, the one
         // made for an earlier frame is still right, and a camera move need
         // not stamp every splat again.
-        let made = LightKey(scene: sceneVersion, light: towards, clock: options.motion != .none ? time : 0,
+        var made = LightKey(scene: sceneVersion, light: towards, clock: options.motion != .none ? time : 0,
                             motion: SIMD3(Float(options.motion.code), options.motionSpeed, options.motionAmount),
                             glassBelow: options.effects.glassBelow, coarse: options.shadowLOD && options.levelOfDetail)
         if options.cacheLightMaps, shadowMadeFor == made { return }
         shadowMadeFor = made
-        var count = UInt32(side * side), instanceCount = UInt32(placed.count), total = UInt32(first)
-        var far = Float.infinity.bitPattern, none = UInt32.max
-        encoder.setComputePipelineState(clear)
-        encoder.setBuffer(shadowBuffer, offset: 0, index: 0)
-        encoder.setBytes(&count, length: 4, index: 1)
-        encoder.setBytes(&far, length: 4, index: 2)
-        encoder.dispatchThreads(MTLSize(width: side * side, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-        encoder.setBuffer(glassMap, offset: 0, index: 0)        // all ones: no glass
-        encoder.setBytes(&none, length: 4, index: 2)
-        encoder.dispatchThreads(MTLSize(width: side * side, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-        encoder.setComputePipelineState(stamp)
-        encoder.setBuffer(glassMap, offset: 0, index: 6)
-        encoder.setBuffer(splatBuffer, offset: 0, index: 0)
-        encoder.setBuffer(shadowBuffer, offset: 0, index: 1)
-        encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 2)
-        encoder.setBuffer(instanceBuffer, offset: 0, index: 3)
-        encoder.setBytes(&instanceCount, length: 4, index: 4)
-        encoder.setBytes(&total, length: 4, index: 5)
-        encoder.dispatchThreads(MTLSize(width: first, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+
+        // When the scene has changed, most of it usually has not: a flame
+        // dances and the room stands still. The casters that have never
+        // moved are stamped once into a map of their own; each frame that map
+        // is copied and only the moving casters are stamped over it. What
+        // counts as moving is found out as it happens: a cluster whose bones
+        // differ from the pose the static map was made for, or an instance
+        // that has been moved, joins the moving set, and the static map is
+        // made once more without it. Procedural motion moves every splat and
+        // a sun on its daily track moves every shadow, so then there is
+        // nothing to keep.
+        let split = options.shadowSplit && options.motion == .none && options.sunPosition.dayLength <= 0
+        var remake = false
+        if !split { shadowBase = nil }
+        if split {
+            made.scene = structureVersion
+            let poses = Dictionary(uniqueKeysWithValues: skinned.map { ($0.model, $0.pose) })
+            if var base = shadowBase, base.key == made, base.transforms.count == instances.count {
+                for (index, instance) in instances.enumerated() where instance.transform != base.transforms[index] && !base.movingInstances.contains(index) {
+                    base.movingInstances.insert(index)
+                    remake = true
+                }
+                for item in skinned where !base.movingModels.contains(item.model) {
+                    let model = models[item.model]
+                    guard let was = base.poses[item.model], was.count == item.pose.count else { continue }
+                    let moved = Set(item.pose.indices.filter { item.pose[$0] != was[$0] }.map { UInt32($0) })
+                    if moved.isEmpty { continue }
+                    guard !model.clusters.isEmpty, model.clusterStarts.count == model.levels.count else {
+                        base.movingModels.insert(item.model)
+                        remake = true
+                        continue
+                    }
+                    let dirty = Set(model.clusters.indices.filter { model.clusters[$0].bones.contains(where: moved.contains) })
+                    if !dirty.isSubset(of: base.movingClusters[item.model] ?? []) {
+                        base.movingClusters[item.model, default: []].formUnion(dirty)
+                        remake = true
+                    }
+                }
+                if remake { (base.poses, base.transforms) = (poses, instances.map(\.transform)) }
+                shadowBase = base
+            } else {
+                shadowBase = ShadowBase(key: made, poses: poses, transforms: instances.map(\.transform))
+                remake = true
+            }
+        }
+
+        var still: [GPUInstance] = [], moving: [GPUInstance] = []
+        for (index, instance) in instances.enumerated() {
+            let model = models[instance.model]
+            // A level of detail whose splats are about a texel apart covers
+            // the map as well as the finest does, with far fewer to stamp.
+            var level = 0
+            if options.shadowLOD && options.levelOfDetail {
+                let texelsPerUnit = texels * instance.transform.linear.largestStretch
+                for coarser in model.levels.indices.dropFirst() where model.levels[coarser].spacing * texelsPerUnit <= Renderer.shadowLODSpacing { level = coarser }
+            }
+            func place(_ list: inout [GPUInstance], splat: Int, count: Int) {
+                guard count > 0 else { return }
+                list.append(GPUInstance(modelView: rotation * instance.transform, normal0: .zero, normal1: .zero, normal2: .zero, eye: .zero,
+                                        first: UInt32(list.last.map { Int($0.first + $0.count) } ?? 0), splat: UInt32(splat), count: UInt32(count),
+                                        index: UInt32(index), bounds: SIMD4(model.center, model.radius)))
+            }
+            let whole = model.levels[level]
+            if let base = shadowBase, base.movingInstances.contains(index) || base.movingModels.contains(instance.model) {
+                place(&moving, splat: whole.first, count: whole.count)
+            } else if let base = shadowBase, let clusters = base.movingClusters[instance.model], !clusters.isEmpty {
+                // Runs of clusters that are all moving or all still.
+                let starts = model.clusterStarts[level]
+                var from = 0
+                while from < model.clusters.count {
+                    let isMoving = clusters.contains(from)
+                    var to = from + 1
+                    while to < model.clusters.count, clusters.contains(to) == isMoving { to += 1 }
+                    if isMoving { place(&moving, splat: starts[from], count: starts[to] - starts[from]) }
+                    else { place(&still, splat: starts[from], count: starts[to] - starts[from]) }
+                    from = to
+                }
+            } else {
+                place(&still, splat: whole.first, count: whole.count)
+            }
+        }
+
+        var count = UInt32(side * side)
+        func fill(_ buffer: MTLBuffer, with value: UInt32) {
+            var value = value
+            encoder.setComputePipelineState(clear)
+            encoder.setBuffer(buffer, offset: 0, index: 0)
+            encoder.setBytes(&count, length: 4, index: 1)
+            encoder.setBytes(&value, length: 4, index: 2)
+            encoder.dispatchThreads(MTLSize(width: side * side, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        }
+        func stampCasters(_ placed: [GPUInstance], shadow: MTLBuffer, glass: MTLBuffer) {
+            guard let last = placed.last, let instanceBuffer = placed.withUnsafeBytes({
+                device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+            }) else { return }
+            var instanceCount = UInt32(placed.count), total = last.first + last.count
+            encoder.setComputePipelineState(stamp)
+            encoder.setBuffer(glass, offset: 0, index: 6)
+            encoder.setBuffer(splatBuffer, offset: 0, index: 0)
+            encoder.setBuffer(shadow, offset: 0, index: 1)
+            encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 2)
+            encoder.setBuffer(instanceBuffer, offset: 0, index: 3)
+            encoder.setBytes(&instanceCount, length: 4, index: 4)
+            encoder.setBytes(&total, length: 4, index: 5)
+            encoder.dispatchThreads(MTLSize(width: Int(total), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        }
+        let far = Float.infinity.bitPattern, none = UInt32.max        // nothing nearer; all ones, no glass
+        guard split, let copy = shadowCopyKernel else {
+            fill(shadowBuffer, with: far)
+            fill(glassMap, with: none)
+            stampCasters(still + moving.map { var run = $0; run.first += still.last.map { $0.first + $0.count } ?? 0; return run },
+                         shadow: shadowBuffer, glass: glassMap)
+            return
+        }
+        if stillShadow == nil { stillShadow = device.makeBuffer(length: side * side * 4, options: .storageModePrivate) }
+        if stillGlass == nil { stillGlass = device.makeBuffer(length: side * side * 4, options: .storageModePrivate) }
+        guard let stillShadow, let stillGlass else { return }
+        if remake {
+            fill(stillShadow, with: far)
+            fill(stillGlass, with: none)
+            stampCasters(still, shadow: stillShadow, glass: stillGlass)
+        }
+        for (from, to) in [(stillShadow, shadowBuffer), (stillGlass, glassMap)] {
+            encoder.setComputePipelineState(copy)
+            encoder.setBuffer(from, offset: 0, index: 0)
+            encoder.setBuffer(to, offset: 0, index: 1)
+            encoder.setBytes(&count, length: 4, index: 2)
+            encoder.dispatchThreads(MTLSize(width: side * side, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        }
+        stampCasters(moving, shadow: shadowBuffer, glass: glassMap)
     }
 
     /// Every lamp as the shaders read it. The command line's lamps are placed

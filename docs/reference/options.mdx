@@ -80,6 +80,7 @@ Explained on [Projection](/geometry/projection) and [Culling](/geometry/culling)
 | `--occlusion-culling` | off | Drop splats the previous frame shows to be hidden. |
 | `--no-light-cache` | on | Make the shadow map and bounce probes afresh on every camera move, instead of keeping them while the scene and sun are unchanged. |
 | `--no-shadow-lod` | on | Stamp the shadow map from the finest level of detail always. |
+| `--no-shadow-split` | on | Stamp every caster into the shadow map whenever the scene changes, instead of only the ones that move. |
 | `--rebuild-all` | off | Rebuild every splat of a posed model, not only the clusters whose bones moved. |
 | `--motion KIND` | none | Procedural motion: `twinkle`, `shimmer`, `glow`, `bob`, `fall`, `rise`, `orbit`, `swell`, `writhe`, `wind`, `flutter` or `flap`. |
 | `--motion-amount A`, `--motion-speed S` | 0.05, 1 | How far, as a share of the model's radius, and how fast. |

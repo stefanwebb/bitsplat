@@ -34,6 +34,13 @@ Each entry names the papers the idea came from by their citation keys in `index.
 - **Measured:** the rebuild pass at 1920x1200: tavern 1.55 to 0.08 ms, market 1.9 to 0.6 ms, forge 1.0 to 0.19 ms; meadow and trireme unchanged (every cluster has a moving bone). Animated frames at zoom 1: market 6.23 to 4.88 ms, tavern 6.76 to 5.12 ms, forge 5.32 to 4.48 ms. Images match a full rebuild to within run-to-run noise on eight animated scenes posed over nine frames (`--animate 8`).
 - **Verdict:** kept, on by default.
 
+### A shadow map of the still casters (`--no-shadow-split` turns it off)
+
+- **From:** the same static and dynamic split, applied to shadows: `zhang2026dl` (CaT-GS inter-frame caching), `mir2026a` (shadow maps for animated splat avatars set in static scenes).
+- **Built:** casters that have not moved are stamped once into their own map; each frame it is copied and the moving clusters and instances stamped over it. The moving set is found as it happens and only grows.
+- **Measured:** the shadow stage at 1920x1200: market 1.23 to 0.84 ms, tavern 1.11 to 0.67 ms, forge 0.65 to 0.41 ms, throne 0.90 to 0.56 ms. Animated frames at zoom 1: market 4.81 to 4.45 ms, tavern 5.25 to 4.76 ms, forge 4.49 to 4.29 ms, throne 4.38 to 4.15 ms. Images match full stamping to within run-to-run noise on nine scenes.
+- **Verdict:** kept, on by default.
+
 ## Not kept
 
 ## Not tried, and why

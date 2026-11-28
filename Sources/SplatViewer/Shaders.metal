@@ -1076,6 +1076,15 @@ kernel void shadowClear(uint id [[thread_position_in_grid]],
     if (id < count) shadow[id] = fill;
 }
 
+// Copies one map over another: the map of casters that stand still, before
+// the moving ones are stamped over it.
+kernel void shadowCopy(uint id [[thread_position_in_grid]],
+                       const device uint *from [[buffer(0)]],
+                       device uint *to [[buffer(1)]],
+                       constant uint &count [[buffer(2)]]) {
+    if (id < count) to[id] = from[id];
+}
+
 kernel void shadowSplats(uint id [[thread_position_in_grid]],
                          const device Splat *splats [[buffer(0)]],
                          device atomic_uint *shadow [[buffer(1)]],

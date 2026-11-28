@@ -59,6 +59,8 @@ Which level that is depends on the map, not the camera: the coarsest whose splat
 
 Nothing in the map depends on the camera, so it is kept from frame to frame while the scene, the sun and any procedural motion stay as they were, and a camera move in a still scene does not make it again. The bounce-light probes are kept the same way. `--no-light-cache` makes both afresh on every camera move.
 
+When the scene does change, most of it usually has not: a flame dances and the room stands still. So the casters that have never moved are stamped once into a map of their own, and each frame that map is copied and only the moving casters stamped over it. What counts as moving is found as it happens. A [cluster](/scene/level-of-detail#per-cluster-selection) of triangles whose bones differ from the pose the still map was made for joins the moving set, as does an instance that has been moved, and the still map is made once more without them. After the first few frames of an animation the set has settled. The minimum of the two stampings is what a full stamping would give, so the picture is the same. Procedural motion moves every splat and a sun on its daily track every shadow, so neither uses it; `--no-shadow-split` turns it off.
+
 ### What else the shadow map gives
 
 <AccordionGroup>
