@@ -1,0 +1,254 @@
+{"key": "rong2025", "relevance": "medium", "topics": ["primitives", "compression"], "note": "Surfels carry geometry while a global neural field plus per-primitive colours textures a fixed number of primitives per pixel, cutting primitive counts sharply. The fixed per-pixel count resembles top-k blending; the neural field would not suit the existing per-splat texture tiles."}
+{"key": "goncharov2025", "relevance": "none"}
+{"key": "zou2025h", "relevance": "none"}
+{"key": "zhou2025at", "relevance": "low", "topics": ["lighting"], "note": "Stores normal and visibility as per-Gaussian attributes and relights through a deferred shading pipeline, with temporal stability for volumetric video. Reconstruction-centred; the deferred pass with baked visibility is the only piece near the existing lighting."}
+{"key": "zhou2025as", "relevance": "none"}
+{"key": "zhang2025dm", "relevance": "none"}
+{"key": "zeng2025p", "relevance": "high", "topics": ["mesh-authoring", "rasteriser", "lod"], "note": "Wang tiles each holding a local field of Gaussians with boundary constraints, tiled stochastically but seamlessly over surfaces for unbounded terrain, plus rendering optimisations for the tiles (not detailed in the abstract). Maps directly onto instanced, procedural scene building here."}
+{"key": "wang2025do", "relevance": "none"}
+{"key": "thomas2025b", "relevance": "medium", "topics": ["primitives"], "note": "Replaces the Gaussian kernel with compactly supported linear, quadratic and cubic B-spline bases evaluated piecewise. Overlaps the existing linear and quadratic kernels that reach zero at the cut-off; the cubic case and the fast evaluation strategies are what to compare."}
+{"key": "shin2025e", "relevance": "medium", "topics": ["rasteriser", "engine"], "note": "A Metal 3DGS renderer on Apple M4 devices that draws eight views at once using vertex amplification and subpixel mapping for light field displays. A hardware-rasteriser data point on the same GPUs, useful to measure the compute pipeline against."}
+{"key": "li2025ev", "relevance": "medium", "topics": ["primitives"], "note": "Swaps the 3DGS regression for Steered Mixtures-of-Experts, an edge-aware model that reproduces sharp edges with fewer kernels and renders faster. Worth reading for hard-edged splats; the abstract does not say how the blend changes."}
+{"key": "kim2025ad", "relevance": "none"}
+{"key": "jung2025f", "relevance": "low", "topics": ["lighting", "lod"], "note": "MCMC-based pruning with adaptive thresholds, learned surface normals for shading, and gradient-guided light sampling for relighting with fewer Gaussians. Training-side; only the light sampling idea touches the existing lamps."}
+{"key": "gao2025ac", "relevance": "low", "topics": ["lighting"], "note": "Inverse rendering under area lights, comparing Monte Carlo ray tracing with linearly transformed cosines plus shadow visibility weighting in mesh and splat pipelines. The LTC shading is a reference point for the existing area lamps."}
+{"key": "wu2025be", "relevance": "none"}
+{"key": "tao2025f", "relevance": "low", "topics": ["lighting"], "note": "Distils a photon map into anisotropic 3D Gaussians carrying spectrum, so global illumination and caustics are evaluated along camera rays without retracing photons. An alternative to the probe grid for baked bounce light, though trained per scene."}
+{"key": "chang2025e", "relevance": "medium", "topics": ["rasteriser", "engine"], "note": "Structures the pipeline per object, separates static from moving objects to skip recomputation, and reuses data between objects in the render stage; built as a hardware accelerator. The object-centric reuse could apply to instanced scenes here, though the abstract gives no detail."}
+{"key": "bing2025", "relevance": "none"}
+{"key": "yang2025be", "relevance": "low", "topics": ["compression"], "note": "Orders splats by a 3D Morton scan, maps them to blockwise 2D maps for a video codec, and reduces spherical harmonics by principal component analysis. Storage-centred; the SH reduction and Morton ordering are the parts that touch render-time memory."}
+{"key": "muller2025b", "relevance": "high", "topics": ["ordering", "rasteriser"], "note": "Computes analytic per-pixel moments of density along each ray from all contributing Gaussians, reconstructs a continuous transmittance function, and samples it per Gaussian, with no per-pixel sorting or ray tracing. A sort-free alternative to the reorder window against popping."}
+{"key": "dannecker2025", "relevance": "none"}
+{"key": "anon2025i", "relevance": "low", "topics": ["stylisation"], "note": "Title only: style transfer onto Gaussian splats that stays consistent across views. Would bear on keeping a style stable between viewpoints, but nothing about the method is recorded."}
+{"key": "zhou2025ar", "relevance": "medium", "topics": ["mesh-authoring", "animation"], "note": "Anchors 2D Gaussian splats to a deformable template mesh and extracts diffuse, normal and displacement maps, with editing through the shared parametric surface. Overlaps the existing mesh-bound splats; the map extraction and alternating 2D/3D rendering for concavities are new."}
+{"key": "xu2025an", "relevance": "none"}
+{"key": "qin2025h", "relevance": "none"}
+{"key": "kv2025", "relevance": "none"}
+{"key": "tao2025e", "relevance": "low", "topics": ["lighting"], "note": "Splits rendering into diffuse and specular parts, with 2D Gaussians carrying material and a dynamic environment Gaussian, combining rasterisation with ray tracing for reflections. Reconstruction-centred; relevant only if traced reflections are added."}
+{"key": "noras2025", "relevance": "none"}
+{"key": "kwak2025b", "relevance": "none"}
+{"key": "choi2025l", "relevance": "none"}
+{"key": "liu2025de", "relevance": "medium", "topics": ["lighting", "rasteriser"], "note": "Bakes view-dependent reflection into each Gaussian and renders reflections with tile-based splatting instead of ray tracing, merging reflective and base primitives in one splatting pass with pipeline-level acceleration. A route to reflections that fits a tile rasteriser."}
+{"key": "gong2025i", "relevance": "low", "topics": ["engine", "rasteriser"], "note": "A WebGPU viewer for splats and meshes with GPU-based primitive sorting and per-frame ONNX inference that can generate or update Gaussians each frame. A web-GPU reference point; the abstract gives no sorting detail."}
+{"key": "cao2025s", "relevance": "low", "topics": ["lod"], "note": "Scale-adaptive Gaussian surfels for real-time rendering of content spanning very different spatial scales as the viewer zooms in. Generation-centred; the abstract does not describe how scale adaptation works at render time."}
+{"key": "baert2025", "relevance": "low", "topics": ["mesh-authoring", "lighting"], "note": "Embeds each canonical 2D Gaussian's local frame into a patch of a template mesh's UV space so materials live in ordinary textures and can be edited and relit. An avatar paper, but the UV embedding relates to mesh-bound splats."}
+{"key": "zhu2025x", "relevance": "none"}
+{"key": "lee2025ak", "relevance": "none"}
+{"key": "huang2025bn", "relevance": "high", "topics": ["stylisation", "camera"], "note": "Turns meshes into voxel art under orthographic pixel-art supervision, which removes perspective distortion for exact voxel-pixel alignment, with palette-constrained Gumbel-Softmax quantisation down to 2-8 colours. Bears on the orthographic default and palette fitting, though as optimisation, not render time."}
+{"key": "he2025r", "relevance": "none"}
+{"key": "gallina2025", "relevance": "none"}
+{"key": "alface2025", "relevance": "none"}
+{"key": "held2025c", "relevance": "medium", "topics": ["primitives", "mesh-authoring"], "note": "Optimises opaque connected triangle meshes by differentiable rendering, with connectivity from restricted Delaunay triangulation, so results draw in ordinary engines. A reference for opaque, hard-surface primitives and for going between meshes and splats; reconstruction-centred."}
+{"key": "he2025q", "relevance": "none"}
+{"key": "luo2025g", "relevance": "none"}
+{"key": "zheng2025q", "relevance": "none"}
+{"key": "sun2025ai", "relevance": "none"}
+{"key": "liu2025dc", "relevance": "none"}
+{"key": "ho2025b", "relevance": "none"}
+{"key": "wu2025bb", "relevance": "low", "topics": ["lighting"], "note": "Approximates dense, spatially varying, even non-convex convolution kernels by a few optimised sparse kernel samples with kernel-space interpolation, aimed at mobile and real-time rendering. Could cheapen bloom or a shaped depth-of-field blur; not about splats."}
+{"key": "liu2025db", "relevance": "medium", "topics": ["primitives", "lighting"], "note": "Ray traces triangles directly as the rendering primitive, with no proxy geometry, and can render triangles optimised by Triangle Splatting, giving depth of field and refraction in real time. Relevant if triangle primitives or traced effects are explored."}
+{"key": "tan2025i", "relevance": "none"}
+{"key": "ocal2025", "relevance": "none"}
+{"key": "choi2025k", "relevance": "none"}
+{"key": "an2025c", "relevance": "none"}
+{"key": "zhang2025dk", "relevance": "low", "topics": ["primitives", "rasteriser"], "note": "A hybrid rasteriser drawing 2D and 3D Gaussians together, with primitives switching type during optimisation. The renderer already mixes flat discs with loaded 3D splats; the unified rasterisation is the only piece of interest and is not detailed."}
+{"key": "yokokubo2025", "relevance": "none"}
+{"key": "strobel2025", "relevance": "none"}
+{"key": "shan2025b", "relevance": "none"}
+{"key": "papantonakis2025", "relevance": "medium", "topics": ["primitives", "antialiasing"], "note": "Per-primitive texture maps on 2D Gaussians whose texel size is bounded by the image sampling frequency and rescaled to content during optimisation. Overlaps the existing per-splat texture tile; the sampling-frequency bound suggests how to size tiles against the art grid."}
+{"key": "orgun2025", "relevance": "low", "topics": ["lighting"], "note": "Two spherical-harmonic sets per splat, one indexed by view direction for diffuse and one by reflection direction for specular, for relighting. Reconstruction-centred; the reflection-direction lookup is a cheap specular model beside the existing GGX."}
+{"key": "nath2025", "relevance": "none"}
+{"key": "charisoudis2025", "relevance": "none"}
+{"key": "zubatov2025", "relevance": "medium", "topics": ["lighting", "lod"], "note": "Stores diffuse secondary lighting as a set of Gaussians fitted in preprocessing from images of the bounce light, with accuracy traded against rendering speed. An alternative to the spherical-harmonic probe grid for bounce light."}
+{"key": "zhang2025dj", "relevance": "none"}
+{"key": "yan2025p", "relevance": "medium", "topics": ["animation", "lighting"], "note": "Aerodynamic simulation directly on Gaussian surface patches, which supply both force computation and normals for lightweight shading, for swaying branches and flags. Fits flat surface-aligned splats with normals; could drive wind animation without a mesh."}
+{"key": "wang2025dj", "relevance": "none"}
+{"key": "talha2025", "relevance": "none"}
+{"key": "sim2025b", "relevance": "none"}
+{"key": "pan2025j", "relevance": "none"}
+{"key": "mohadikar2025", "relevance": "none"}
+{"key": "lyu2025b", "relevance": "none"}
+{"key": "li2025eo", "relevance": "none"}
+{"key": "hou2025k", "relevance": "none"}
+{"key": "han2025j", "relevance": "none"}
+{"key": "hall2025", "relevance": "low", "topics": ["engine", "lighting"], "note": "Implements Gaussian splatting in OpenGL and applies effects such as lighting normally used on triangle models, comparing frame rates with a triangle renderer. A student-level comparison; the abstract gives no technique beyond that."}
+{"key": "haley2025", "relevance": "medium", "topics": ["primitives", "mesh-authoring"], "note": "Trains a continuous procedural texture per splat in place of a texel grid. Neighbours the existing per-splat texture tile and the procedural content; the abstract does not say what form the procedural function takes."}
+{"key": "guo2025z", "relevance": "none"}
+{"key": "fan2025k", "relevance": "none"}
+{"key": "anon2025h", "relevance": "none"}
+{"key": "wang2025di", "relevance": "none"}
+{"key": "lee2025af", "relevance": "none"}
+{"key": "guo2025y", "relevance": "none"}
+{"key": "cho2025d", "relevance": "none"}
+{"key": "singh2025c", "relevance": "none"}
+{"key": "gan2025c", "relevance": "none"}
+{"key": "zhang2025di", "relevance": "none"}
+{"key": "yang2025bc", "relevance": "none"}
+{"key": "yan2025o", "relevance": "none"}
+{"key": "xie2025u", "relevance": "medium", "topics": ["primitives"], "note": "Keeps a fixed-resolution texture grid per 2D Gaussian but samples it non-uniformly through a learned deformation field whose Jacobian sets local sampling density. Overlaps the existing per-splat texture tile; warped lookups could put more texels where detail is."}
+{"key": "zhang2025dg", "relevance": "low", "topics": ["stylisation", "engine"], "note": "Style-transfers a 3DGS capture of the real surroundings so it matches a stylised VR game during interruptions. An application of stylised splats in VR; the abstract does not describe the transfer method."}
+{"key": "wang2025dg", "relevance": "low", "topics": ["lod", "compression"], "note": "Training-free pruning of visually redundant Gaussians using human visual system metrics, then a bitrate ladder and progressive streaming. The pruning criterion could inform the per-frame splat budget; the rest is network scheduling."}
+{"key": "nukapotula2025", "relevance": "none"}
+{"key": "nazarenus2025b", "relevance": "low", "topics": ["animation", "lighting"], "note": "Represents flames with Gaussians that each carry a lifetime and a linear velocity. Reconstruction-centred, but the lifetime-plus-velocity splat is a cheap particle model if fire effects are authored."}
+{"key": "liang2025i", "relevance": "none"}
+{"key": "genchev2025", "relevance": "none"}
+{"key": "bengtson2025", "relevance": "none"}
+{"key": "sinha2025b", "relevance": "none"}
+{"key": "liu2025cw", "relevance": "none"}
+{"key": "lee2025ae", "relevance": "none"}
+{"key": "jiang2025aa", "relevance": "none"}
+{"key": "derebotti2025", "relevance": "low", "topics": ["lod"], "note": "A variance-adaptive voxel grid in a flat spatial hash, rendered through a parallel quad-tree structure for Gaussian splatting that controls splat density. Reconstruction-centred; the GPU-built quad-tree for density control is the piece near the level-of-detail lattices."}
+{"key": "zeng2025n", "relevance": "none"}
+{"key": "huynh2025", "relevance": "none"}
+{"key": "abdelsalam2025", "relevance": "none"}
+{"key": "zoomers2025", "relevance": "high", "topics": ["rasteriser", "lod", "mesh-authoring"], "note": "Learns each asset's viewpoint-dependent splat visibility in a small MLP shared across its instances, queried before rasterisation to drop occluded splats, inside an instanced software rasteriser. Directly comparable with the existing instance and optional occlusion culling for composed scenes."}
+{"key": "wang2025dd", "relevance": "low", "topics": ["primitives"], "note": "A global tri-plane plus neural decoder predicts a local appearance and geometry field for every primitive, replacing stored per-splat textures and adding view and time dependence. A neural alternative to the per-splat texture tile; too heavy for this pipeline as described."}
+{"key": "lindstrom2025", "relevance": "none"}
+{"key": "li2025ek", "relevance": "none"}
+{"key": "kim2025ab", "relevance": "medium", "topics": ["animation"], "note": "Deforms splats without a cage or mesh using a Laplacian built on a graph whose neighbours are splats that intersect, not merely near centres, and adapts kernels to keep the surface closed afterwards. Would let loaded trained splats deform without mesh binding."}
+{"key": "huang2025bl", "relevance": "medium", "topics": ["rasteriser"], "note": "Renders only sparsely sampled pixels through a pixel-based pipeline with Gaussian-parallel rendering and pre-emptive alpha checks, tuned for mobile GPUs. Built for SLAM tracking, but a per-pixel pipeline for very few pixels is close to drawing a coarse art grid."}
+{"key": "dalal2025a", "relevance": "none"}
+{"key": "chen2025bw", "relevance": "none"}
+{"key": "rutayisire2025", "relevance": "low", "topics": ["engine", "stylisation"], "note": "An interactive tool for selecting regions of a trained splat scene and recolouring them in real time. An editing-tool reference; the abstract does not describe the selection or recolouring mechanism."}
+{"key": "okutuayiku2025", "relevance": "none"}
+{"key": "li2025ej", "relevance": "none"}
+{"key": "chen2025bv", "relevance": "low", "topics": ["antialiasing"], "note": "Derives a maximum sampling frequency for 4D Gaussians and adds a 4D scale-adaptive filter and scale loss so changing focal length or distance does not alias. Extends the idea behind the existing Mip-Splatting filter to time-varying splats."}
+{"key": "xu2025aj", "relevance": "none"}
+{"key": "song2025r", "relevance": "none"}
+{"key": "sonarghare2025", "relevance": "none"}
+{"key": "oh2025f", "relevance": "none"}
+{"key": "feijo2025", "relevance": "none"}
+{"key": "diwu2025b", "relevance": "none"}
+{"key": "deng2025p", "relevance": "none"}
+{"key": "wang2025cz", "relevance": "low", "topics": ["rasteriser"], "note": "A RISC-V GPU prototype with hardware 3DGS rasterisers, using z-tiling to raise parallelism and a hybrid Gaussian-centric and pixel-centric dataflow. Silicon, not software, but the z-tiling idea bears on how tile lists are split."}
+{"key": "seo2025b", "relevance": "none"}
+{"key": "sanim2025", "relevance": "medium", "topics": ["rasteriser"], "note": "Maps 3DGS to a mobile GPU around the 2D texture cache, with a sorting algorithm whose data movement and placement suit 2D memory, analysed by a cache cost model, plus variable layout changes. Bears on sort cost; would need adapting to Metal buffers."}
+{"key": "kwatra2025", "relevance": "none"}
+{"key": "zhan2025h", "relevance": "none"}
+{"key": "koo2025b", "relevance": "high", "topics": ["antialiasing", "ordering"], "note": "Replaces scalar per-pixel alpha and transmittance with distributions that vary across the pixel area, so nearby background splats still contribute; a drop-in blend at real-time speed with no extra memory. Targets zoom-in blur and zoom-out staircasing, which coarse art pixels magnify."}
+{"key": "nguyen2025j", "relevance": "none"}
+{"key": "miao2025i", "relevance": "none"}
+{"key": "zhang2025de", "relevance": "low", "topics": ["lighting", "compression"], "note": "Stores luminance and chromaticity as separate per-primitive parameters, one extra scalar, so HDR radiance fits without higher spherical-harmonic degrees and luminance can be edited per splat at inference. A possible colour layout if HDR splat files are loaded."}
+{"key": "ye2025k", "relevance": "none"}
+{"key": "quenzel2025", "relevance": "none"}
+{"key": "oh2025e", "relevance": "high", "topics": ["rasteriser", "ordering"], "note": "Reuse-and-update sorting: tracks and incrementally updates the previous frame's depth ordering instead of re-sorting, cutting memory traffic sharply; paired with a hardware accelerator. The algorithm targets exactly the per-frame sort cost here, though it must be weighed against the GPU radix sort."}
+{"key": "narasimhan2025b", "relevance": "none"}
+{"key": "liu2025ct", "relevance": "medium", "topics": ["lighting"], "note": "Models glass as explicit planes: transmission from ordinary Gaussians, reflection from Gaussians mirrored about the plane, blended by a Fresnel-based view-dependent weight, in real time. The mirrored-splat pass could serve the existing water plane and glass."}
+{"key": "li2025eh", "relevance": "none"}
+{"key": "hu2025af", "relevance": "none"}
+{"key": "gupta2025c", "relevance": "low", "topics": ["compression", "mesh-authoring"], "note": "Places learnable mirrors in a scene so one half of each locally or globally symmetric region is stored and the other reflected. A compression paper, but mirrored reuse is a form of instancing that authored, procedural models could exploit directly."}
+{"key": "cai2025c", "relevance": "low", "topics": ["camera"], "note": "Adds a differentiable orthographic projection to 3DGS to produce orthophotos from sparse aerial views. Overlaps the existing orthographic camera; the abstract gives no projection detail beyond its existence."}
+{"key": "shang2025a", "relevance": "none"}
+{"key": "shafian2025", "relevance": "none"}
+{"key": "galappaththige2025", "relevance": "none"}
+{"key": "yang2025ba", "relevance": "none"}
+{"key": "sattler2025", "relevance": "none"}
+{"key": "park2025k", "relevance": "none"}
+{"key": "panchalingam2025", "relevance": "none"}
+{"key": "lin2025s", "relevance": "low", "topics": ["antialiasing"], "note": "Combines a 2D Mip filter that emulates a box filter with depth regularisation for sparse-view training. The filter overlaps the existing Mip-Splatting 2D filter; nothing new on the rendering side is described."}
+{"key": "cao2025r", "relevance": "low", "topics": ["survey", "engine"], "note": "A book chapter on neural rendering for VR and AR headsets, covering NeRF and Gaussian splatting, foveated rendering and system-on-chip constraints. General background only."}
+{"key": "xu2025ah", "relevance": "low", "topics": ["lighting", "ordering"], "note": "Samples transmittance uniformly along each pixel to recover a multi-modal distribution of opacity and depth, separating outer and inner surfaces of semi-transparent objects. Could give a second depth layer behind glass for the depth-based outlines; aimed at reconstruction."}
+{"key": "lin2025r", "relevance": "none"}
+{"key": "deng2025o", "relevance": "none"}
+{"key": "liu2025cs", "relevance": "none"}
+{"key": "wen2025e", "relevance": "none"}
+{"key": "vasile2025", "relevance": "none"}
+{"key": "teng2025b", "relevance": "none"}
+{"key": "su2025d", "relevance": "none"}
+{"key": "lalle2025", "relevance": "none"}
+{"key": "baranowski2025", "relevance": "none"}
+{"key": "wang2025cs", "relevance": "none"}
+{"key": "hong2025g", "relevance": "none"}
+{"key": "qian2025e", "relevance": "none"}
+{"key": "ke2025d", "relevance": "none"}
+{"key": "sudha2025", "relevance": "low", "topics": ["engine", "lod"], "note": "A product-capture pipeline ending in a Three.js web renderer that relies on aggressive scene compression and dynamic level of detail. The abstract names these render-side measures without describing them."}
+{"key": "kahl2025", "relevance": "none"}
+{"key": "azzarelli2025", "relevance": "none"}
+{"key": "ren2025i", "relevance": "none"}
+{"key": "li2025ed", "relevance": "none"}
+{"key": "gavane2025", "relevance": "medium", "topics": ["mesh-authoring", "antialiasing", "rasteriser"], "note": "Point-renders triangle meshes in compute shaders: texture-based splatting avoids oversampling triangles that cover few texels, triangle sampling is matched to display sampling, and mipmapping is done by hand. Close to sizing mesh-bound splats and filtering splat textures in a compute-only pipeline."}
+{"key": "cai2025b", "relevance": "none"}
+{"key": "zhou2025an", "relevance": "none"}
+{"key": "zhang2025da", "relevance": "none"}
+{"key": "zhang2025cz", "relevance": "none"}
+{"key": "santos2025b", "relevance": "low", "topics": ["engine", "rasteriser"], "note": "A master's thesis that implements and measures several published optimisations in the UnityGaussianSplatting project, from data grouping to GPU processing and memory management. A comparative measurement on a real-time viewer; the abstract does not name the techniques."}
+{"key": "zhao2025ac", "relevance": "none"}
+{"key": "wuhrlin2025", "relevance": "low", "topics": ["lod"], "note": "Title only: a streaming framework for real-time adaptive Gaussian splatting under a fixed budget. Likely overlaps the existing per-frame splat budget; worth a look when working on budgets, but nothing about the method is recorded."}
+{"key": "li2025ea", "relevance": "low", "topics": ["lod"], "note": "A demo of layered splat scenes delivered progressively, most essential splats first, using viewport prediction and priority scheduling. Network-centred; the layering by importance is the only idea near level of detail."}
+{"key": "kim2025y", "relevance": "low", "topics": ["lod", "rasteriser"], "note": "Object-level selective computation on phones: rendering effort goes to visually important objects so each frame meets its deadline. Related to spreading the per-frame splat budget across instances; the abstract does not say how importance is measured."}
+{"key": "ke2025c", "relevance": "low", "topics": ["engine", "mesh-authoring"], "note": "Splits a scene into static parts drawn locally as textured meshes and dynamic parts rendered as 4D splats on an edge server. A mesh-plus-splat compositing example; the split is driven by networking, not rendering."}
+{"key": "hou2025j", "relevance": "none"}
+{"key": "cheng2025m", "relevance": "none"}
+{"key": "park2025j", "relevance": "low", "topics": ["rasteriser"], "note": "A training accelerator that notes tile duplication multiplies Gaussian count several times, and answers with pixel skipping and distance-dependent adaptive quantisation in the blend stage. The duplication figure and the bit-width observation bear on tile list cost."}
+{"key": "nian2025b", "relevance": "low", "topics": ["rasteriser"], "note": "An FPGA renderer whose abstract reports that blending dominates compute time and that bounding-box tile assignment misallocates a large share of Gaussians, motivating pre-culling and mixed precision. Supports the existing exact tile test; the remedy is hardware."}
+{"key": "zhang2025cy", "relevance": "none"}
+{"key": "zhang2025cx", "relevance": "low", "topics": ["rasteriser"], "note": "Shape-aware adaptive pruning in preprocessing: a smaller-radius square bound, refined by splat shape and opacity, discards primitives cheaply before rasterisation, built as hardware. Overlaps the existing opacity-aware cut-off and exact tile test."}
+{"key": "xiang2025f", "relevance": "none"}
+{"key": "ma2025p", "relevance": "low", "topics": ["antialiasing"], "note": "Title only: anti-aliased 3DGS through a frequency constraint and regularisation. Probably training-side and overlapping the existing Mip-Splatting filter; nothing about the method is recorded."}
+{"key": "tang2025t", "relevance": "none"}
+{"key": "liang2025g", "relevance": "none"}
+{"key": "kim2025x", "relevance": "low", "topics": ["survey", "mesh-authoring"], "note": "A trend review of methods converting splats to meshes (SuGaR, MeshSplats and others) and their use in content production. Covers the opposite direction to this project's mesh-to-splat path; background only."}
+{"key": "huang2025bh", "relevance": "none"}
+{"key": "liu2025cm", "relevance": "none"}
+{"key": "feng2025m", "relevance": "low", "topics": ["rasteriser"], "note": "A silicon 3DGS processor with an online shape-aware early-skipping controller for ineffective per-pixel work and a spatio-temporal cache of Gaussian parameters. Hardware, but the early-skip test and frame-to-frame reuse are ideas the blend loop could borrow."}
+{"key": "zhou2025al", "relevance": "none"}
+{"key": "zhang2025cw", "relevance": "none"}
+{"key": "vargas2025", "relevance": "none"}
+{"key": "suau2025", "relevance": "none"}
+{"key": "liao2025j", "relevance": "none"}
+{"key": "xiao2025j", "relevance": "none"}
+{"key": "yu2025ad", "relevance": "none"}
+{"key": "xie2025r", "relevance": "none"}
+{"key": "sun2025ac", "relevance": "none"}
+{"key": "sheng2025d", "relevance": "none"}
+{"key": "liu2025cl", "relevance": "medium", "topics": ["primitives", "rasteriser"], "note": "Truncates Gaussians to give sharp edges and more flexible shapes without stacking, with learnable parameters tailoring each primitive's receptive field, and reports faster rendering. Overlaps the existing hard-edged splats and cut-off kernels; the abstract does not say how truncation is parameterised."}
+{"key": "juttner2025", "relevance": "none"}
+{"key": "hu2025ac", "relevance": "none"}
+{"key": "honda2025b", "relevance": "none"}
+{"key": "feng2025l", "relevance": "none"}
+{"key": "fang2025j", "relevance": "none"}
+{"key": "ding2025g", "relevance": "none"}
+{"key": "xiong2025j", "relevance": "none"}
+{"key": "wan2025h", "relevance": "none"}
+{"key": "sridhara2025", "relevance": "none"}
+{"key": "lin2025q", "relevance": "medium", "topics": ["rasteriser"], "note": "Rasterises by pattern matching: tile coverage is flood-encoded against a k-means-compressed codebook, with early depth sorting and tile-group-wise rasterisation that fuses coverage testing with blending. A hardware co-design, but coverage patterns could cheapen per-tile tests during list building."}
+{"key": "li2025du", "relevance": "medium", "topics": ["animation", "mesh-authoring"], "note": "Animates trees by generating mesh motion from a compact sparse voxel spectrum and binding Gaussians to the mesh; the spectrum also supports fast modal analysis for real-time response to external forces. The modal basis could drive the existing mesh-bound splats for wind."}
+{"key": "fan2025j", "relevance": "none"}
+{"key": "sun2025aa", "relevance": "low", "topics": ["lod"], "note": "A perceptual study of crowd characters as meshes, impostors, NeRFs and 3D Gaussians at different levels of detail and viewing distances. Could inform where the level-of-detail lattices may coarsen unnoticed; the abstract reports no specific findings."}
+{"key": "mo2025b", "relevance": "low", "topics": ["rasteriser"], "note": "An FPGA renderer with two-stage screen-space culling that combines a conservative scalar radius with directional bounds from the projected 2D covariance, then radix sort and tile key-value pairs. The culling overlaps the existing exact tile test."}
+{"key": "hussain2025", "relevance": "none"}
+{"key": "yu2025ab", "relevance": "medium", "topics": ["mesh-authoring", "compression"], "note": "Builds splats from OBJ meshes without training: area-weighted sampling adapts to triangle density, and each covariance is set from local curvature; adds mipmapped textures and quantised spherical harmonics for WebGL. Comparable with the existing mesh-to-splat path; the curvature rule is not spelled out."}
+{"key": "kobayashi2025", "relevance": "none"}
+{"key": "huang2025be", "relevance": "none"}
+{"key": "matias2025", "relevance": "low", "topics": ["survey"], "note": "A tutorial that derives the 3DGS pipeline from volume rendering and reviews work on its memory footprint, baked lighting and missing secondary-ray effects. General background on the rendering formulation."}
+{"key": "zhao2025v", "relevance": "none"}
+{"key": "zhang2025ct", "relevance": "none"}
+{"key": "zhang2025cs", "relevance": "none"}
+{"key": "zeng2025k", "relevance": "none"}
+{"key": "ren2025h", "relevance": "low", "topics": ["lighting", "engine"], "note": "Inserts objects from one trained splat scene into another by recovering materials and environment light through inverse rendering, then relighting the insert to match. Relevant to mixing loaded assets under one lighting set-up; the method is training-side."}
+{"key": "ren2025g", "relevance": "none"}
+{"key": "li2025dt", "relevance": "none"}
+{"key": "kuwabara2025", "relevance": "none"}
+{"key": "kim2025u", "relevance": "none"}
+{"key": "fang2025i", "relevance": "low", "topics": ["stylisation"], "note": "Title only: transfers arbitrary artistic styles onto arbitrary 3D Gaussian splat scenes. A stylisation neighbour; nothing about the method or its view consistency is recorded."}
+{"key": "chandak2025", "relevance": "none"}
+{"key": "artykov2025", "relevance": "none"}
+{"key": "wang2025ci", "relevance": "none"}
+{"key": "liu2025cg", "relevance": "none"}
+{"key": "liu2025cf", "relevance": "none"}
+{"key": "li2025dp", "relevance": "none"}
+{"key": "li2025do", "relevance": "none"}
+{"key": "hakie2025", "relevance": "low", "topics": ["ordering", "rasteriser"], "note": "Identifies falsely transparent surfaces in trained object scans, proposes a transmittance-based metric for it, and fixes it in training with opaque noise Gaussians inside the object. Explains why loaded files may defeat early exit and show through under motion."}
+{"key": "fang2025h", "relevance": "low", "topics": ["stylisation"], "note": "Stylises splat scenes from text or image prompts by rendering embedded content features and fusing them with style maps through attention, then decoding view-consistent images. A neural 2D decoder, far from this renderer's palette-based stylisation."}
+{"key": "wu2025as", "relevance": "medium", "topics": ["rasteriser"], "note": "A training paper with two forward-pass pieces: similarity-based sampling and merging that lets threads handle variable numbers of Gaussians by local density instead of one thread per pixel, and reordered colour storage for batched loads. Bears on dense tiles."}
+{"key": "valverde2025", "relevance": "none"}
+{"key": "shin2025c", "relevance": "none"}
+{"key": "wilson2025b", "relevance": "none"}
+{"key": "li2025dm", "relevance": "none"}
+{"key": "lee2025ab", "relevance": "none"}
+{"key": "zhao2025t", "relevance": "none"}
+{"key": "xie2025q", "relevance": "low", "topics": ["rasteriser", "lighting"], "note": "Renders depth by ray-ellipsoid intersection instead of Gaussian centres, alongside normals, in one rasteriser. Overlaps the existing exact per-ray evaluation; intersection depth could sharpen the depth and normal buffers that the outlines read."}
+{"key": "turki2025", "relevance": "medium", "topics": ["camera", "rasteriser"], "note": "Extends the unscented-transform rasteriser 3DGUT, which supports distorted camera models, with automated tiling for spinning LiDAR and ray-based culling, in real time. A reference for non-pinhole projection and culling in a tile rasteriser."}
+{"key": "choudhary2025", "relevance": "none"}
+{"key": "cao2025q", "relevance": "none"}
+{"key": "a2025", "relevance": "medium", "topics": ["rasteriser", "lod"], "note": "A driving paper whose renderer runs a priority-based depth pre-pass to cull occluded primitives before shading, alongside semantic pruning. Overlaps the optional occlusion culling; the pre-pass design is worth comparing, though the abstract gives little detail."}
