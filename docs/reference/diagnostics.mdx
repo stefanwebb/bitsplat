@@ -153,10 +153,10 @@ Two measurements of how steady the picture is in motion. They are for the [pixel
     ```
 
     ```text
-    fox demo: panning 0.43 art pixels a frame for 40 frames, 0.00% of the drawn pixels changed per frame other than by moving
+    fox demo: panning 0.43 art pixels a frame for 40 frames, 0.00% of the drawn pixels changed per frame other than by moving, 0.00% in frames between steps
     ```
 
-    Pans the camera a fraction of an art pixel per frame. Each frame is compared with the one before, slid by the whole number of screen pixels the scene's centre moved. What still differs is edges crawling and pixels flickering.
+    Pans the camera a fraction of an art pixel per frame. Each frame is compared with the one before, slid by the whole number of screen pixels the scene's centre moved. What still differs is edges crawling and pixels flickering. The second figure counts only the frames in which the art grid did not step a whole pixel, when a snapped picture should not change at all.
   </Tab>
   <Tab title="Flicker: a slow turn">
     ```sh

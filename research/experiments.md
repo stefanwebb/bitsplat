@@ -41,6 +41,13 @@ Each entry names the papers the idea came from by their citation keys in `index.
 - **Measured:** the shadow stage at 1920x1200: market 1.23 to 0.84 ms, tavern 1.11 to 0.67 ms, forge 0.65 to 0.41 ms, throne 0.90 to 0.56 ms. Animated frames at zoom 1: market 4.81 to 4.45 ms, tavern 5.25 to 4.76 ms, forge 4.49 to 4.29 ms, throne 4.38 to 4.15 ms. Images match full stamping to within run-to-run noise on nine scenes.
 - **Verdict:** kept, on by default.
 
+### The eye is snapped, not the image, under a perspective camera (`--no-eye-snap` turns it off)
+
+- **From:** `ebert2026` (Texel Splatting: render from a fixed, grid-snapped world point so that translation does not re-sample the picture).
+- **Built:** the translation half of it. With `--snap` and a perspective camera the eye is moved sideways by the leftover at the centre's depth, where before the image was shifted, which only puts one depth on the grid. The cube map and the re-splatting of texels as world-space quads were not built: they give up the screen-aligned pixel grid, which this project wants kept.
+- **Measured:** `--shimmer` at 960x600 on a slow pan, pixels changing in frames between whole-pixel steps: fox 0.24% to 0.00%, castle 0.86% to 0.01%, meadow 1.32% to 0.08%, market 10.1% to 0.20%, desert 12.8% to 0.02%. Over all frames: fox 0.24% to 0.20%, market 14.6% to 12.4%, desert 16.3% to 14.0%, castle and meadow level. The tool gained the second figure for this.
+- **Verdict:** kept, on by default with `--snap`. The picture now holds still between steps and re-samples on them; parallax is stepped. Turning the camera is untouched.
+
 ## Not kept
 
 ### A cheaper exponential in the blend loop

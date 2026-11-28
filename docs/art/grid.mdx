@@ -74,7 +74,25 @@ On a coarse grid, a camera pan makes every edge crawl: each frame re-samples the
   </Step>
 </Steps>
 
-The anchor is also what [dither patterns](/art/stylise#dither-space) are laid out from and what [hysteresis](/art/stylise#stability-in-motion) follows, so a pan carries them along with the scene. Snapping works with the perspective camera too. Turning the camera still re-samples the picture; that is what top-k blending and surface history are for.
+The anchor is also what [dither patterns](/art/stylise#dither-space) are laid out from and what [hysteresis](/art/stylise#stability-in-motion) follows, so a pan carries them along with the scene. Turning the camera still re-samples the picture; that is what top-k blending and surface history are for.
+
+### Under a perspective camera
+
+Shifting the image puts one depth on the grid, the centre's. Under the orthographic camera that is every depth. Under a perspective camera things nearer and farther than the centre move across the screen at their own rates, so they would still creep by parts of a pixel every frame of a pan.
+
+So with a perspective camera the eye is moved instead of the image: sideways, by the leftover at the centre's depth. The centre lands on its anchor pixel as before, and the scene is drawn from a point that stays put until the centre has crossed a whole pixel. Between those moments nothing in the picture changes, at any depth; when the eye steps, everything is re-sampled at once, and parallax comes in whole steps as in a side-scroller's layers. This is the snapped origin of Texel Splatting (Ebert, 2026) without its cube map: the picture stays a grid of screen pixels.
+
+Measured with `--shimmer` on a slow pan at 960 x 600, as the share of drawn pixels that change in frames between steps:
+
+| Scene | Image shifted | Eye moved |
+| --- | --- | --- |
+| Fox | 0.24% | 0.00% |
+| Castle | 0.86% | 0.01% |
+| Meadow | 1.32% | 0.08% |
+| Market | 10.1% | 0.20% |
+| Desert | 12.8% | 0.02% |
+
+Over all frames the change is 3 to 15% less, not more: what used to creep now happens on the steps. `--no-eye-snap` goes back to shifting the image.
 
 ## Supersampling
 
@@ -126,6 +144,7 @@ The last pass puts the grid on the target. One of three kernels runs, one thread
 | `--pixels-high N` | off | The picture is N art pixels high. |
 | `--pixel-aspect A` | 1 | Art pixels A times as wide as tall. |
 | `--snap` | off | Pin the scene's centre to a whole art pixel. |
+| `--no-eye-snap` | on | Under a perspective camera, snap by shifting the image, not by moving the eye. |
 | `--supersample` | off | Draw at twice the grid and resolve by vote. |
 | `--fill-holes` | off | Fill pinholes between splats. |
 | `--clean-pixels` | off | Replace lone stray pixels. |

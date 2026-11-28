@@ -359,6 +359,7 @@ if measureShimmer {
         let background = (UInt8(renderer.options.background.z * 255), UInt8(renderer.options.background.y * 255), UInt8(renderer.options.background.x * 255))
         var previous: (pixels: [UInt8], centre: SIMD2<Float>)?
         var changed = 0.0, drawn = 0.0
+        var heldChanged = 0.0, heldDrawn = 0.0      // the same, over the frames in which the picture did not step
         let frames = 40
         for frame in 0...frames {
             if scene.isAnimated { scene.pose(in: renderer, time: poseTime) }
@@ -391,14 +392,19 @@ if measureShimmer {
                 }
                 changed += best.changed
                 drawn += best.drawn
+                // The art grid steps when the centre crosses from one art pixel to the next.
+                if (centre / step).rounded(.toNearestOrEven) == (previous.centre / step).rounded(.toNearestOrEven) {
+                    heldChanged += best.changed
+                    heldDrawn += best.drawn
+                }
             }
             previous = (pixels, centre)
             _ = frame
             // 0.37 of an art pixel across and 0.21 down, so that every phase of the grid is visited.
             camera.pan(dx: 0.37 * step, dy: 0.21 * step, viewHeight: Float(height))
         }
-        print(String(format: "%@: panning 0.43 art pixels a frame for %d frames, %.2f%% of the drawn pixels changed per frame other than by moving",
-                     scene.name, frames, 100 * changed / max(drawn, 1)))
+        print(String(format: "%@: panning 0.43 art pixels a frame for %d frames, %.2f%% of the drawn pixels changed per frame other than by moving, %.2f%% in frames between steps",
+                     scene.name, frames, 100 * changed / max(drawn, 1), 100 * heldChanged / max(heldDrawn, 1)))
         exit(0)
     } catch {
         fail(error.localizedDescription)

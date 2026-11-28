@@ -90,6 +90,10 @@ struct PixelArtOptions: Equatable {
     /// enlarged image is then slid by the leftover part of a pixel so that
     /// the movement on screen is still smooth.
     var snap = false
+    /// With `snap` under a perspective camera: put the picture on the grid by
+    /// moving the eye sideways, not by shifting the image, so that it holds
+    /// still at every depth between whole-pixel steps of a pan.
+    var eyeSnap = true
     /// Put every splat's centre on the centre of the art pixel it falls in.
     var snapSplats = false
     /// Snap every pixel to the nearest colour of a small palette.
@@ -330,7 +334,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--pixels-high N] [--pixel-aspect A] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--splat-shape circle|square|diamond|hexagon|triangle|star|cross] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--snap-splats] [--palette none|model|pico8|sweetie16|gameboy|hercules|hercules-amber|cga|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--cycle START,LENGTH[,RATE]] [--dither AMOUNT] [--surface-history] [--error-diffusion] [--fill-holes] [--clean-pixels] [--supersample] [--dither-pattern bayer|blue|checker|diagonal|halftone|engraving|stipple] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--pixels-high N] [--pixel-aspect A] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--splat-shape circle|square|diamond|hexagon|triangle|star|cross] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--no-eye-snap] [--snap-splats] [--palette none|model|pico8|sweetie16|gameboy|hercules|hercules-amber|cga|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--cycle START,LENGTH[,RATE]] [--dither AMOUNT] [--surface-history] [--error-diffusion] [--fill-holes] [--clean-pixels] [--supersample] [--dither-pattern bayer|blue|checker|diagonal|halftone|engraving|stipple] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges || coverageEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) | (snapSplats ? 4096 : 0) }
@@ -378,6 +382,7 @@ struct PixelArtOptions: Equatable {
             guard let degrees = Float(value() ?? ""), (0...90).contains(degrees) else { throw LoadError("--hue-shift expects 0 to 90 degrees") }
             hueShift = degrees
         case "--snap": snap = true
+        case "--no-eye-snap": eyeSnap = false
         case "--snap-splats": snapSplats = true
         case "--outlines": outlines = true
         case "--no-outlines": (outlines, creases) = (false, false)

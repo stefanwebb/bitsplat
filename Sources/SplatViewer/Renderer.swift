@@ -1186,7 +1186,8 @@ final class Renderer {
     /// uncommitted, so the caller can present a drawable or read the texture
     /// back. The texture must allow shader writes. If a G-buffer of the same
     /// size is given, its depth and normal textures are filled too.
-    func draw(camera: Camera, target finalTarget: MTLTexture, gBuffer: GBuffer? = nil) -> MTLCommandBuffer? {
+    func draw(camera given: Camera, target finalTarget: MTLTexture, gBuffer: GBuffer? = nil) -> MTLCommandBuffer? {
+        var camera = given
         // With the pixel-art look on, the scene is drawn on the art grid and
         // put on the target at the end. A caller that wants a G-buffer gets
         // the plain image at full resolution instead.
@@ -1243,7 +1244,25 @@ final class Renderer {
                 anchor = SIMD2(Int32(whole.x + size.x / 2), Int32(size.y / 2 - whole.y))
                 if pixel.snap {
                     leftover = at - whole
-                    uniforms.shift = -leftover
+                    if pixel.eyeSnap && uniforms.ortho == 0 {
+                        // Under a perspective camera a shift of the image
+                        // puts only the centre's depth on the grid: nearer
+                        // and farther things still creep by parts of a pixel
+                        // as the camera pans. Moving the eye sideways
+                        // instead, by the leftover at the centre's depth,
+                        // draws the scene from a point that stays put until
+                        // the centre has crossed a whole pixel, so between
+                        // those moments the picture does not change at all,
+                        // and parallax comes in whole steps (Texel
+                        // Splatting's snapped origin, without its cube map).
+                        let z = simd_normalize(camera.eye - camera.target)
+                        let x = simd_normalize(simd_cross(SIMD3(0, 1, 0), z)), y = simd_cross(z, x)
+                        let perPixel = -centre.z / uniforms.focal
+                        camera.target += (x * (leftover.x / uniforms.stretch) + y * leftover.y) * perPixel
+                        uniforms = self.uniforms(camera: camera, size: size, focal: focal, stretch: onArtGrid ? 1 / pixel.pixelAspect : 1)
+                    } else {
+                        uniforms.shift = -leftover
+                    }
                 }
             }
         }
