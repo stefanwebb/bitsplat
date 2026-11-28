@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 //   SplatViewer model.ply --snapshot out.png [--size 960x720] [--zoom 0.25]   (headless render)
 //   SplatViewer model.ply --verify-sort                         (check the GPU culling, depth sort and tile lists)
 //   SplatViewer model.ply --benchmark [--size 1920x1440]        (GPU frame times at several zoom levels)
+//   SplatViewer model.ply --profile                             (GPU time of each stage of a moving frame)
 //   SplatViewer model.ply --verify-gbuffer                      (check the depth and normal output)
 //   SplatViewer model.ply --walk-stats                          (measure how long the lists are that pixels walk)
 //   SplatViewer model.ply --sort-error                          (measure the depth-order error left in the image)
@@ -28,6 +29,7 @@ var snapshotSize = (width: 960, height: 720)
 var snapshotZoom: Float = 1         // camera distance multiplier; below 1 moves closer
 var verifySort = false
 var benchmark = false
+var profile = false
 var verifyGBuffer = false
 var measureSortError = false
 var measureWalks = false
@@ -68,6 +70,8 @@ while let argument = arguments.popFirst() {
         verifySort = true
     case "--benchmark":
         benchmark = true
+    case "--profile":
+        profile = true
     case "--verify-gbuffer":
         verifyGBuffer = true
     case "--walk-stats":
@@ -430,6 +434,53 @@ if measureFlicker {
         }
         print(String(format: "%@: turning 0.0015 rad a frame for %d frames, %.3f%% of pixels changed per frame and %.3f%% changed and changed straight back",
                      scene.name, count, 100 * changes / pixelFrames, 100 * flickers / pixelFrames))
+        exit(0)
+    } catch {
+        fail(error.localizedDescription)
+    }
+}
+
+// MARK: Profile
+
+// What each stage of a moving frame costs: frames are cut off after
+// successive stages (`Renderer.profileStage`) and timed, and a stage's cost is
+// what its frame took beyond the one cut off before it. The last line is the
+// rasteriser, from whole frames.
+if profile {
+    do {
+        let cloud = try loadScene(for: "--profile")
+        let (width, height) = snapshotSize
+        func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] * 1000 }
+        let copies = gridSide > 1 ? " x \(gridSide * gridSide) instances" : ""
+        print("\(cloud.name): \(cloud.splatCount) splats\(copies) at \(width)x\(height), median GPU ms per stage of a moving frame")
+        let zooms: [Float] = [1, 0.5, 0.25, 0.1]
+        print("  stage              " + zooms.map { String(format: "%7.2fx", $0) }.joined())
+        var columns: [[Double]] = []
+        for zoom in zooms {
+            var times: [Double] = []
+            for stage in Array(Renderer.profileStages.indices).map(Optional.some) + [nil] {
+                renderer.profileStage = stage
+                var camera = Camera()
+                camera.frame(center: renderer.sceneBounds().center, radius: renderer.sceneBounds().radius)
+                camera.distance *= zoom
+                var moving: [Double] = []
+                for frame in 0..<14 {
+                    camera.yaw += 0.02
+                    if cloud.isAnimated { cloud.pose(in: renderer, time: (poseTime ?? 0) + Float(frame) / 60) }
+                    guard let time = renderer.gpuFrameTime(camera: camera, width: width, height: height) else { fail("render failed") }
+                    if frame >= 2 { moving.append(time) }
+                }
+                times.append(median(moving))
+            }
+            columns.append(times)
+        }
+        for (row, name) in (Renderer.profileStages + ["rasterise", "whole frame"]).enumerated() {
+            let cells = columns.map { times -> String in
+                let value = row == times.count ? times[row - 1] : row == 0 ? times[0] : times[row] - times[row - 1]
+                return String(format: "%8.2f", value)
+            }
+            print("  " + name.padding(toLength: 19, withPad: " ", startingAt: 0) + cells.joined())
+        }
         exit(0)
     } catch {
         fail(error.localizedDescription)

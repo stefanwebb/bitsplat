@@ -36,6 +36,7 @@ Render a PNG without opening a window:
 swift run -c release SplatViewer Samples/toadstool.spz --snapshot out.png --size 960x720
 swift run -c release SplatViewer Samples/toadstool.ply --verify-sort   # check the GPU culling, depth sort and tile lists
 swift run -c release SplatViewer Samples/toadstool.ply --benchmark     # GPU frame times at several zoom levels
+swift run -c release SplatViewer --demo market --profile               # GPU time of each stage of a moving frame
 swift run -c release SplatViewer Samples/toadstool.ply --sort-error    # how far out of depth order splats are blended
 swift run -c release SplatViewer Samples/toadstool.ply --walk-stats    # how many tile-list entries each pixel walks, and how unevenly
 swift run -c release SplatViewer Samples/toadstool.ply --shimmer --pixel-size 4 --hard-edges   # how much a slow pan makes the picture crawl

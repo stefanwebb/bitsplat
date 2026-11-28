@@ -11,6 +11,7 @@ The renderer checks and measures itself from the command line. Every tool below 
 | Is the geometry half still correct? | [`--verify-sort`](#verify-sort) |
 | Is the depth and normal output right? | [`--verify-gbuffer`](#verify-g-buffer) |
 | How long does a frame take? | [`--benchmark`](#benchmark) |
+| Which stage of a moving frame costs what? | [`--profile`](#profile) |
 | Where does the rasteriser's time go? | [`--walk-stats`](#walk-stats), `--view walk` |
 | Are splats blended in the right order? | [`--sort-error`](#sort-error), `--view sortError` |
 | Is the picture steady in motion? | [`--shimmer`, `--flicker`](#shimmer-and-flicker) |
@@ -73,6 +74,33 @@ GPU time per frame, the median of a run, at four camera distances from framing t
 | tile entries | Entries in the finished tile lists. |
 
 `total moving` sums the first column, and is the one number to compare between two builds. Run-to-run noise is a few percent.
+
+## Profile
+
+```sh
+swift run -c release SplatViewer --demo market --profile --size 1920x1200
+```
+
+```text
+market demo: 3435929 splats at 1920x1200, median GPU ms per stage of a moving frame
+  stage                 1.00x   0.50x   0.25x   0.10x
+  skin and rebuild       1.87    1.87    1.86    1.87
+  shadow map, bounce     1.43    1.46    1.45    1.44
+  project and cull       0.30    0.80    1.65    0.63
+  depth sort             0.33    0.61    0.70    0.15
+  split round 1          0.13    0.43    0.40    0.17
+  split round 2          0.25    0.20    0.48    0.19
+  split round 3          0.16    0.31    0.48    0.27
+  split round 4          0.43    0.78    0.94    0.28
+  rasterise              1.32    1.77    2.02    1.10
+  whole frame            6.22    8.23    9.98    6.10
+```
+
+What each stage of a frame costs, at the benchmark's four zoom levels, with the camera turning and an animated scene posed afresh every frame. Frames are cut off after successive stages (`Renderer.profileStage`) and timed; a stage's figure is what its frame took beyond the one cut off before it. The stages are too short to time any other way: a GPU's own clock covers a whole command buffer.
+
+Differences of medians carry the noise of both, so a figure of a few tenths of a millisecond can come out at nothing or slightly negative. Read the large ones.
+
+This is the tool that showed the market spending more than half of an animated frame on work that has nothing to do with what is on screen: rebuilding every posed splat and stamping every splat into the shadow map.
 
 ## Walk stats
 

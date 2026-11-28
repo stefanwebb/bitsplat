@@ -544,6 +544,12 @@ final class Renderer {
     private var sunUp: Float { min(max(lightDirection.y * 8 + 0.4, 0), 1) }
 
     private var preparedFor: (view: simd_float4x4, size: SIMD2<Float>, options: RenderOptions, scene: Int)?
+    /// For `--profile`: when set, a frame runs the camera-dependent passes
+    /// only as far as this stage and draws nothing, so that timing frames cut
+    /// off at successive stages gives what each stage costs. It counts into
+    /// `profileStages`.
+    var profileStage: Int?
+    static let profileStages = ["skin and rebuild", "shadow map, bounce", "project and cull", "depth sort", "split round 1", "split round 2", "split round 3", "split round 4"]
     private var preparedClock: Float = 0
 
     init(device: MTLDevice) throws {
@@ -1222,6 +1228,11 @@ final class Renderer {
         // committed, so reusing the buffers from frame to frame is safe.
         let view = camera.viewMatrix
         encodePoses(encoder)
+        if profileStage == 0 {
+            preparedFor = nil
+            encoder.endEncoding()
+            return commands
+        }
 
         // The occlusion buffer, sized for this target. If it is fresh, or the
         // scene has gained or lost instances, there is nothing to test against.
@@ -1254,6 +1265,11 @@ final class Renderer {
                 return nil
             }
             preparedFor = (view, rasterSize, options, sceneVersion)
+            if profileStage != nil {
+                preparedFor = nil       // the lists are unfinished: nothing may draw from them
+                encoder.endEncoding()
+                return commands
+            }
         }
 
         // Outlines are found from the depth and normal of each art pixel, and
@@ -1702,6 +1718,7 @@ final class Renderer {
         // 0. The sun's shadow map, from every instance whether in view or not.
         if options.shadows || options.subsurface > 0 || options.effects.needsShadowMap { encodeShadowMap(encoder, uniforms: &uniforms, view: view) }
         if options.bounce > 0 { encodeBounce(encoder, uniforms: &uniforms, view: view) }
+        if profileStage == 1 { return true }
 
         // 1. Project and cull into a compact list of footprints, totalling
         //    the tile entries they would need at each tile size.
@@ -1744,6 +1761,7 @@ final class Renderer {
         encoder.setBytes(&uniforms, length: uniformBytes, index: 1)
         encoder.setBuffer(visibleState, offset: 0, index: 2)
         run(gridChooseKernel, threads: 1)
+        if profileStage == 2 { return true }
 
         // 3. Give each footprint an entry, the tiles it touches, and sort the
         //    entries by depth, nearest first. That is the list for the whole grid.
@@ -1754,6 +1772,7 @@ final class Renderer {
         runGroups(splitSeedKernel, of: visibleState)
         sorter.encodeSort(encoder, keys: keyBuffers, values: seedBuffers,
                           state: visibleState, scratch: visibleScratch, passes: depthPasses)
+        if profileStage == 3 { return true }
 
         // 4. Split every region 4 x 4, four times over, down to single tiles.
         //    The last round fills in each tile's range of entries.
@@ -1809,6 +1828,7 @@ final class Renderer {
             encoder.setBuffer(splitMasks, offset: 0, index: 10)
             encoder.setBuffer(gridBuffer, offset: 0, index: 11)
             runChunks(splitWriteKernel, of: state, perChild: true)
+            if profileStage == 4 + round { return true }
         }
         return true
     }
