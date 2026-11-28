@@ -1,0 +1,90 @@
+---
+title: "Splats, models and instances"
+description: "What a splat is in this renderer, where models come from, and how a scene is put together."
+icon: "circle-nodes"
+---
+
+## A splat
+
+A splat is an ellipsoid: a centre, three axes (a rotation) and an extent along each axis. It has one colour and one opacity. On screen it becomes an ellipse that is densest at its centre and fades towards its rim.
+
+This renderer reads more into a splat than its shape. It treats each one as a **small piece of surface**:
+
+- Its **normal** is its thinnest axis. A flat splat, with no extent along one axis, has an exact normal; a round one has none worth the name.
+- A **plane** through its centre gives its depth at every pixel of its footprint, not just one depth for the whole splat.
+- The surface a pixel shows is the splat that carries the pixel past half opacity.
+
+Those three rules are what let the renderer light a splat, shadow it, outline it and put water in front of it. They hold exactly for the flat, surface-aligned splats that generated models are made of. For a cloud of round splats trained from photographs they are approximations, and options that depend on normals, such as `--lit`, look wrong on such models.
+
+<Note>
+  Throughout the code a splat's falloff is written as `exp(-r²)`, where r² is 1 at one standard deviation times √2 from the centre. An offset of `d` pixels from the centre has `r² = dᵀ Q d`, with `Q` the footprint's conic. The more common convention, `exp(-½ m)` with `m` the Mahalanobis distance, differs only by that factor of two.
+</Note>
+
+## Two kinds of model
+
+<Tabs>
+  <Tab title="Clouds, from files">
+    A `SplatCloud` is a list of fixed splats. The loaders in `Loaders/` decode three formats into it:
+
+    | Format | Supported |
+    | --- | --- |
+    | `.ply` | The standard 3D Gaussian Splatting layout (INRIA/Graphdeco), binary little-endian |
+    | `.splat` | antimatter15's 32-byte records |
+    | `.spz` | Niantic SPZ versions 1 to 3 (gzip) |
+
+    Models are converted to +y up on load. Spherical harmonics up to degree 3 are kept, in a buffer of their own, and add view-dependent colour unless `--no-sh` is given. ASCII PLY and SPZ version 4 are not read.
+
+    A cloud's splats have no defined inside and outside, so [back-face culling](/geometry/culling#back-faces) never applies to it, and it is treated as a cloud, not a surface: its splats are [dimmed as the low-pass filter widens them](/geometry/projection#the-low-pass-filter-and-opacity-compensation).
+  </Tab>
+  <Tab title="Mesh-bound, from 3D models">
+    A `BoundModel` is a triangle mesh covered with a lattice of flat splats. Each splat records which triangle it sits on and where, so when the mesh is posed the splats follow it exactly. This is how a low-poly model becomes splats with no training step, and how it is animated. [Mesh-bound models](/scene/mesh-bound-models) has the detail.
+
+    The built-in demos (`--demo fox`, `--demo tavern` and the rest) are all mesh-bound, generated in code. `GLB.swift` reads a binary glTF file as a mesh for the same purpose: triangles, vertex colours and the tree of named parts, one bone per part. It covers plain exported models only, with no textures, skins or compressed buffers.
+
+    A mesh-bound model is a surface. Its splats keep their full opacity however small they get, so that the surface never turns translucent, and if the mesh is closed, splats facing away from the camera are skipped.
+  </Tab>
+</Tabs>
+
+## A scene
+
+A scene is a set of models and any number of **instances**. An instance names a model and gives it a model-to-world transform. Any affine transform works, non-uniform scale included.
+
+```swift
+// Models are uploaded once; instances are cheap to change.
+try renderer.setScene(models: [cloud], bound: [fox], instances: [
+    SplatInstance(model: 0, transform: .translation(SIMD3(-2, 0, 0))),
+    SplatInstance(model: 1, transform: .rotationY(0.6)),
+])
+renderer.setInstances(moved)                 // move them
+renderer.setPose(bones, ofBound: 0)          // pose a mesh-bound model
+```
+
+All instances go through one projection pass, one depth sort and one set of tile lists. That is what makes overlapping objects order correctly against each other without any special handling: to the rasteriser there is only one list of splats.
+
+A frame in which an instance moves costs the same as one in which the camera moves, because either way every splat's footprint changes.
+
+```sh
+swift run -c release SplatViewer Samples/toadstool.ply --grid 4 --spin   # 16 turning copies
+```
+
+### What a scene can carry besides its model
+
+A built-in scene (`DemoModel` in `Demos.swift`) can bring more than splats:
+
+| Property | What it gives |
+| --- | --- |
+| `lamps` | Its own lamps at any moment of its animation, in world units, so they can ride on its bones and flicker. They are worked out again each time the model is posed, and join whatever `--lamp` adds. |
+| `water` | The height of its own water, which `--water` overrides. |
+| `sky`, `horizon` | A sky colour that replaces the backdrop, and a distance beyond which pixel-art outlines are not drawn. |
+| `defaults` | Options the scene asks for when it is chosen (its fog, shadows, the sun's position), applied before whatever else is given so that anything can be overridden. |
+| `framing` | The sphere the camera should take in to begin with, when a scene's surroundings run far beyond its subject. |
+
+A **show** (`--show NAME`, listed by `--shows`) is one step further: a scene together with the full set of options that bring out one group of features, and a camera to see them from.
+
+## The camera
+
+`Camera` is an orbit camera: a target, a distance, a yaw and a pitch, with a vertical field of view of 0.7 radians. View space is right-handed with +y up, looking down -z.
+
+`--orthographic` replaces the perspective projection with parallel rays, as isometric pixel art is drawn. A point lands where it would in perspective if it lay at the camera's distance, so the picture is the same size and zooming works as before. Depth, lighting, shadows, outlines, fog and water all follow. The [pixel-art preset](/art/grid#the-preset) turns it on; `--perspective` turns it off again.
+
+A view found in the window can be brought back from the command line with `--yaw`, `--pitch`, `--zoom` and `--target`. Press `/` in the window to see the current view as those options, and `Cmd+C` to copy them.

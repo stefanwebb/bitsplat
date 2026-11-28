@@ -1,0 +1,289 @@
+---
+title: "Options"
+description: "Every command-line option, grouped by the stage of the pipeline it belongs to, with its default and a link to where it is explained."
+icon: "sliders"
+---
+
+Options are given on the command line and work with the window, `--snapshot`, `--record`, `--benchmark` and the verification modes alike. Most can also be switched with a key in the window; press `H` there to list them.
+
+Options are applied in order. A preset or a scene's own defaults come first, so anything given after them adjusts them: `--demo tavern --no-lit`, `--pixel-art --palette model`.
+
+```sh
+swift run -c release SplatViewer Samples/toadstool.ply                   # a model file, in the window
+swift run -c release SplatViewer --demo fox --ramps --outlines           # a built-in scene, adjusted
+swift run -c release SplatViewer --show lake --snapshot lake.png         # a show, rendered to a file
+```
+
+## What to draw
+
+| Option | Effect |
+| --- | --- |
+| `MODEL` | A `.ply`, `.splat` or `.spz` file. With none, the app opens a file picker. |
+| `--demo NAME` | A built-in generated scene in place of a file. It starts in the pixel-art preset and then takes the options its scene asks for. |
+| `--show NAME`, `--shows` | A scene with the full set of options that bring out one group of features, and a camera; or list them all. |
+| `--grid N` | N x N instances of the model, each turned and scaled a little differently. |
+| `--spin` | Turn the instances. |
+| `--time SECONDS` | The moment of a scene's animation to show. |
+| `-h`, `--help` | Print the usage, with every option, demo and show. |
+
+## Camera
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--yaw RADIANS`, `--pitch RADIANS` | 0.6, 0.35 | Where the camera looks from. |
+| `--zoom Z` | 1 | Camera distance as a multiple of the distance that frames the scene; below 1 is closer. |
+| `--target X,Y,Z` | the scene's centre | What the camera looks at. |
+| `--turned SECONDS` | 0 | How far the model has been turned, as the window's `P` turns it. |
+| `--orthographic`, `--perspective` | perspective | The projection. See [The camera](/scene/splats#the-camera). |
+
+## Output
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--snapshot FILE.png` | | Render one frame to a PNG without opening a window. |
+| `--size WxH` | 960x720 | The size of a snapshot, recording, benchmark or measurement. |
+| `--orbit FRAMES`, `--orbit-step RADIANS` | 0 | Turn the camera into the view over this many frames first, so that anything carried from frame to frame is exercised. |
+| `--record FILE.mp4` | | Render a video frame by frame at 60 frames a second and hand it to ffmpeg. |
+| `--seconds S`, `--hold S`, `--turn RATE` | | A recording's length, how long the camera holds its view first, and how fast it then turns, in radians a second. |
+| `--audio FILE` | | A sound file to put under a recording. |
+
+The measuring and checking modes (`--benchmark`, `--verify-sort`, `--verify-gbuffer`, `--walk-stats`, `--sort-error`, `--shimmer`, `--flicker`) are on [Diagnostics](/reference/diagnostics).
+
+## Level of detail
+
+Explained on [Level of detail](/scene/level-of-detail).
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--no-lod` | on | Draw everything at its finest level. |
+| `--lod-pixels P` | 3 | The most a level's splats may be apart on screen, in art pixels. |
+| `--no-cluster-lod` | on | One level per instance instead of per cluster. |
+| `--splat-budget N` | off | The most splats a frame may send to the cull pass. |
+| `--no-instance-culling` | on | Look at every instance and cluster, in view or not. |
+
+## Projection and culling
+
+Explained on [Projection](/geometry/projection) and [Culling](/geometry/culling).
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--filter V` | 0.3 | Variance of the low-pass filter, in square pixels. |
+| `--no-compensation` | on | Do not scale opacity when the filter widens a footprint. |
+| `--cutoff R2` | 4 | The r² at which every footprint ends at the latest. |
+| `--no-opacity-cutoff` | on | Do not end faint footprints early. |
+| `--kernel gaussian\|linear\|quadratic` | `gaussian` | The falloff of soft splats. |
+| `--ray-space` | off | Evaluate each splat along the pixel's own ray. |
+| `--snap-splats` | off | Put splat centres on pixel centres. |
+| `--min-splat-pixels P` | off | Fade out and drop splats smaller than P pixels. |
+| `--no-backface-culling` | on | Keep back-facing splats on closed mesh-bound models. |
+| `--occlusion-culling` | off | Drop splats the previous frame shows to be hidden. |
+| `--motion KIND` | none | Procedural motion: `twinkle`, `shimmer`, `glow`, `bob`, `fall`, `rise`, `orbit`, `swell`, `writhe`, `wind`, `flutter` or `flap`. |
+| `--motion-amount A`, `--motion-speed S` | 0.05, 1 | How far, as a share of the model's radius, and how fast. |
+
+## Lighting
+
+Explained on [Lighting](/geometry/lighting).
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--lit`, `--no-lit` | off | Shade each splat by its normal. |
+| `--ambient LEVEL` | 0.35 | Light reaching surfaces that face away from the sun. |
+| `--sun S` | 1 | The sun's strength. |
+| `--sun-color R,G,B` | white | The colour of the sun's light. |
+| `--sun-position AZ,EL` | 48,53 | Azimuth and elevation, in degrees. |
+| `--day-length SECONDS` | off | Make the sun travel its track by the clock. |
+| `--shadows` | off | Shadows from the sun. |
+| `--subsurface S[,DEPTH]` | off, 0.1 | Sunlight through thin parts. |
+| `--bounce S` | off | Bounce light from a grid of probes. |
+| `--lamp X,Y,Z[,R,G,B[,RANGE]]` | | A point lamp. |
+| `--spot X,Y,Z,TX,TY,TZ,ANGLE[,COOKIE]` | | A spot lamp, optionally through `bars`, `leaves`, `dots` or `window`. |
+| `--area X,Y,Z,W,H[,R,G,B]` | | A rectangular area lamp. |
+| `--specular S` | off | Physically based highlights. |
+| `--roughness R`, `--metallic M` | 0.5, 0 | The material. |
+| `--clearcoat C`, `--anisotropy A` | 0, 0 | A clear coat; stretched highlights. |
+| `--rim S[,R,G,B]` | off | A colour towards the rim. |
+| `--flat-normals` | smooth | Light mesh-bound models as facets. |
+| `--no-sheen` | on | No shine on water surfaces. |
+| `--no-sh` | on | Ignore a model file's spherical harmonics. |
+| `--ramps` | off | Colour ramps. |
+| `--ramp-colors N`, `--ramp-steps N` | 8, 4 | Base colours, and shades of each. |
+| `--hue-shift DEGREES` | 20 | Hue shift along each ramp. |
+
+## Sorting and tile lists
+
+Explained on [Sorting](/geometry/sorting) and [Tile lists](/geometry/tile-lists).
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--depth-bits 16\|24` | 16 | Width of the depth sort's key. |
+| `--radial-sort` | off | Sort by distance from the camera. |
+| `--stable-order S` | off | Fixed order within depth slabs, for coplanar layers. |
+| `--no-tile-test` | on | List splats by bounding box only. |
+
+## The rasteriser
+
+Explained on [Edges and shapes](/raster/edges-and-shapes), [Ordering](/raster/ordering) and [What a pixel reports](/raster/outputs).
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--hard-edges` | off | Flat discs with a crisp rim. |
+| `--coverage-edges` | off | Hard edges with a short smooth ramp. |
+| `--splat-shape NAME` | `circle` | `circle`, `square`, `diamond`, `hexagon`, `triangle`, `star` or `cross`. |
+| `--square-splats` | off | The same as `--splat-shape square`. |
+| `--detail-tiles S` | off | A 4 x 4 tile of marks on each splat. |
+| `--winner-takes-all` | off | The nearest half-opaque splat owns the pixel. |
+| `--depth-test` | off | With winner takes all, nearest along the pixel's ray. |
+| `--top-k N` | off | Blend only the N nearest surfaces, 2 to 4; 0 for off. |
+| `--window` | off | A four-splat reorder window. |
+| `--view NAME` | `color` | `color`, `depth`, `normals`, `sortError` or `walk`. |
+| `--light-backdrop` | off | A lighter background. |
+| `--no-sky` | sky | Show the ordinary backdrop instead of a scene's own sky colour. |
+
+## The art grid
+
+Explained on [The art grid](/art/grid).
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--pixel-art`, `--no-pixel-art` | off; on for demos | The preset. |
+| `--pixel-size N` | 1 | Screen pixels per art pixel, 1 to 16. |
+| `--pixels-across N` | off | The scene is always N art pixels across. |
+| `--pixels-high N` | off | The picture is N art pixels high. |
+| `--pixel-aspect A` | 1 | Art pixels A times as wide as tall. |
+| `--snap` | off | Pin the scene's centre to a whole art pixel. |
+| `--supersample` | off | Draw at twice the grid and resolve edges by vote. |
+| `--fill-holes` | off | Fill pinholes between splats. |
+| `--clean-pixels` | off | Replace lone stray pixels. |
+
+## Sky, fog and sunbeams
+
+Explained on [Sky, fog and sunbeams](/art/atmosphere).
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--sky` | off | A procedural sky. |
+| `--sky-colors ZR,ZG,ZB,HR,HG,HB` | blue | Zenith and horizon colours. |
+| `--sky-ground R,G,B` | warm grey | The colour below the horizon. |
+| `--sky-bands N` | 0 | Flat bands in the gradient. |
+| `--sun-disc DEGREES` | 0.6 | The sun's size. |
+| `--sun-disc-color R,G,B`, `--sun-glow S` | by height, 0.35 | The disc's colour, and the glow round it. |
+| `--clouds C`, `--cloud-scale S` | 0, 1 | Cloud cover and size. |
+| `--cloud-shadows S` | 0.6 | How much clouds dim the sun on the scene. |
+| `--horizon-bands N` | 0 | Up to four bands of land round the horizon. |
+| `--smooth-sky` | off | The sky at the screen's resolution behind the art grid. |
+| `--fog D` | off | Height fog, density per scene radius. |
+| `--fog-falloff H`, `--fog-base Y` | 0.5, the scene's foot | Where it thins, and where it is densest. |
+| `--fog-bands N`, `--fog-color R,G,B` | 0, the horizon's | Stepped fog; its colour. |
+| `--sunbeams S` | off | Sunlight scattered through the shadow map. |
+
+## Water and glass
+
+Explained on [Water and glass](/art/water-and-glass).
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--water H` | off | A plane of water, H scene radii above the scene's foot. |
+| `--water-clarity C`, `--water-foam F` | 0.5, 0.04 | How far blue carries; how shallow foam breaks. |
+| `--glass-below A` | off | Splats less opaque than A are glass. |
+
+## Light and colour
+
+Explained on [Light and colour](/art/light-and-colour).
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--ao S`, `--ao-radius R` | off, 3 | Screen-space ambient occlusion. |
+| `--contact-shadows S`, `--contact-reach R` | off, 0.05 | Contact shadows. |
+| `--bloom S` | off | Bloom. |
+| `--bloom-threshold T`, `--bloom-radius R` | 0.75, 6 | What blooms, and how far. |
+| `--halation S` | off | A redder glow round bright edges. |
+| `--grade NAME` | none | `warm`, `cool`, `faded`, `noir`, `vivid`, `sepia` or `dusk`. |
+| `--exposure E`, `--temperature T`, `--tint T` | 0 | Exposure in stops; white balance. |
+| `--contrast C`, `--saturation S` | 1 | Contrast and saturation. |
+| `--lift R,G,B`, `--gamma R,G,B`, `--gain R,G,B` | 0, 1, 1 | Shadows, midtones, highlights. |
+| `--curve [r\|g\|b:]X,Y,X,Y...` | none | A tone curve through 2 to 8 points. |
+| `--lut FILE.cube`, `--lut-mix M` | none, 1 | A 3D look-up table. |
+
+## Outlines, palette and dither
+
+Explained on [Outlines, palette and dither](/art/stylise).
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--outlines`, `--no-outlines` | off | Outlines along silhouettes and depth steps. |
+| `--creases` | off | Lines where a surface turns sharply. |
+| `--part-lines` | off | Light and dark lines along folds and steps. |
+| `--palette NAME` | none | `model`, `pico8`, `sweetie16`, `gameboy`, `hercules`, `hercules-amber`, `cga`, `ega`, `ega64`, `vga` or `u7`. |
+| `--palette-size N` | 16 | Colours in the `model` palette, background included. |
+| `--palette-match MODE` | `perceptual` | `perceptual`, `rgb`, `brightness`, `chroma` or `hue`. |
+| `--mood NAME` | `day` | `twilight`, `night`, `rain` or `snow`. |
+| `--cycle START,LENGTH[,RATE]` | off | Palette cycling. |
+| `--dither A` | 0.5 | Width of the band between two entries that is mixed. |
+| `--dither-pattern NAME` | `bayer` | `bayer`, `blue`, `checker`, `diagonal`, `halftone`, `engraving` or `stipple`. |
+| `--dither-space NAME` | `screen` | `screen`, `world`, `object` or `view`. |
+| `--error-diffusion` | off | Floyd-Steinberg in place of a pattern. |
+| `--hysteresis` | off | Keep last frame's palette entry near a boundary. |
+| `--surface-history` | off | The same, following turns and moving objects. |
+
+## Finishing effects
+
+Explained on [Finishing effects](/art/finishing).
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--pixel-sort T` | off | Sort runs of bright pixels in each row. |
+| `--glitch S` | off | Block glitches. |
+| `--chromatic S` | off | Chromatic aberration. |
+| `--letterbox ASPECT`, `--fade A[,R,G,B]` | off | Bars; a fade towards a colour. |
+| `--simulate-vision KIND`, `--repair-vision KIND` | none | `protan`, `deutan` or `tritan`. |
+| `--ascii CELL` | off | The picture as text. |
+| `--step-fps N` | smooth | Step the scene's clock N times a second. |
+
+## Keys in the viewer
+
+<AccordionGroup>
+  <Accordion title="Camera and scene" icon="camera">
+    | Input | Action |
+    | --- | --- |
+    | Drag | Orbit |
+    | Shift+drag or right-drag | Pan |
+    | Scroll or pinch | Zoom |
+    | `R` | Reset the view |
+    | `F` | Flip the model, for files that load upside down |
+    | `/` | Show the camera's view as options; `Cmd+C` or `?` copies them |
+    | `A` | Stop and start animation |
+    | `G`, `P` | Cycle the grid size; start and stop the instances turning |
+    | Tab, Shift+Tab | Next and previous show |
+    | `H` | List the options with their keys |
+  </Accordion>
+  <Accordion title="Renderer" icon="microchip">
+    | Key | Option |
+    | --- | --- |
+    | `1` | Opacity compensation |
+    | `[` `]` | Filter variance |
+    | `2` | Exact tile test |
+    | `3` | Opacity-aware cut-off |
+    | `-` `=` | Cut-off r² |
+    | `4`, `5`, `6` | Instance, back-face and occlusion culling |
+    | `7` | Level of detail |
+    | `8` | Backdrop: sky, dark, light |
+    | `L`, `,` `.` | Lighting; ambient level |
+    | `N`, `;` | Smooth normals; sheen |
+    | `V` | View |
+    | `W`, `B` | Reorder window; depth key bits |
+    | `\` | Orthographic camera |
+  </Accordion>
+  <Accordion title="Pixel art" icon="palette">
+    | Key | Option |
+    | --- | --- |
+    | `0` | The preset |
+    | `Z` `X`, `K` | Pixel size; pixels tied to the model |
+    | `E`, `Q` | Hard edges; square splats |
+    | `T`, `J`, `I` | Winner takes all; depth test; top-k |
+    | `M`, `U` | Ramps; hue shift |
+    | `S`, `Y` | Snapping; hysteresis |
+    | `O` | Outlines |
+    | `C`, `9` | Palette; mood |
+    | `D` | Dither |
+  </Accordion>
+</AccordionGroup>

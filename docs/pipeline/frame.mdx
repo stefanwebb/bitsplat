@@ -1,0 +1,96 @@
+---
+title: "A frame, end to end"
+description: "Every pass of the render pipeline in the order it runs, what makes it run, and what it reads and writes."
+icon: "list-ol"
+---
+
+`Renderer.draw(camera:target:gBuffer:)` encodes one frame into a single command buffer and hands it back uncommitted, so that the caller can present a drawable or read the texture back. This page walks through what it encodes. The later sections of the documentation take each pass apart.
+
+## Two decisions made first
+
+Before any pass is encoded, `draw` settles two things that decide which passes run at all.
+
+<Steps>
+  <Step title="Is the scene drawn on the art grid?">
+    The scene is drawn on a coarse grid, and enlarged at the end, when any pixel-art option that needs it is on (a pixel size above 1, a palette, outlines, supersampling, hole filling and so on) or any image effect is on (sky, fog, water, bloom, grading and the rest).
+
+    Otherwise the rasteriser writes straight into the target at full resolution and the frame ends there: none of the passes after rasterising run. A caller that asks for a G-buffer also gets the plain image at full resolution.
+  </Step>
+  <Step title="Do the geometry passes need to run?">
+    The tile lists are kept between frames. They are rebuilt only if one of these has changed since they were built:
+
+    - the camera's view matrix,
+    - the size of the grid being rasterised,
+    - any render option,
+    - the scene (an instance moved, a model was posed, the scene was replaced, colour ramps were rebuilt),
+    - the scene's clock, when [procedural motion](/geometry/projection#procedural-motion) or a [day cycle](/geometry/lighting#the-sun) is on.
+
+    If none has, the frame goes straight to the rasteriser.
+  </Step>
+</Steps>
+
+<Note>
+  The viewer redraws every display refresh. With a still camera and nothing animated, each of those frames is one rasterising pass and whatever image passes are on.
+</Note>
+
+## Geometry passes
+
+These run in `Renderer.encodePrepare`, after any models have been posed. Together they produce the tile lists.
+
+| Step | Pass | Kernels | What it does |
+| --- | --- | --- | --- |
+| 1 | [Pose](/scene/mesh-bound-models) | `skinVertices`, `rebuildSplats` | For each mesh-bound model whose pose changed: move the mesh's vertices with their bones, then rebuild every splat from its triangle. |
+| 2 | [Shadow map](/geometry/lighting#shadows) | `shadowClear`, `shadowSplats` | Stamp every mostly opaque splat into a depth map seen from the sun. Only with `--shadows`, `--subsurface` or `--sunbeams`. |
+| 3 | [Bounce probes](/geometry/lighting#bounce-light) | `gatherBounce` | Gather the light arriving at a 4 x 4 x 4 grid of probes. Only with `--bounce`. |
+| 4 | [Project, light and cull](/geometry/projection) | `gridReset`, `cullSplats` | Project each splat to a screen ellipse, light it, and append it to the visible list if it can be seen. Totals the tile entries each tile size would need. |
+| 5 | [Choose the tile size](/geometry/tile-lists#choosing-the-tile-size) | `gridChoose` | Pick the smallest tile whose lists fit the entry buffers, and decide whether the exact tile test is worth running. |
+| 6 | [Sort](/geometry/sorting) | `splitSeed`, `sortHistogram`, `sortBlockOffsets`, `sortSuperOffsets`, `sortDigitOffsets`, `sortScatter` | Give each visible splat an entry (the tiles its box touches) and radix-sort the entries by depth, nearest first, eight bits a pass. |
+| 7 | [Split into tile lists](/geometry/tile-lists) | `tileClear`, then four rounds of `splitCount`, `splitScanRuns`, `splitScanChildren`, `splitScanTotals`, `splitWrite` | Divide the one sorted list into a list per tile, 4 x 4 at a time, keeping the order. |
+
+Step 4 is where most of the renderer's features live. A splat's lighting, its colour ramp, its spherical harmonics, its procedural motion, its footprint's shape and cut-off are all worked out there, once per splat per camera move, so the rasteriser has only a small record to read per splat.
+
+## Image passes
+
+The rasteriser runs every frame. Everything after it runs only on the art grid, and only if its option is on.
+
+| Step | Pass | Kernels | What it does |
+| --- | --- | --- | --- |
+| 8 | [Rasterise](/raster/blending) | `rasterTiles` | Each pixel blends its tile's list front to back and stops when opaque. Writes colour and coverage, and on request depth, normal, splat identity and gathered glass. |
+| 9 | [Resolve supersampling](/art/grid#supersampling) | `resolveFine` | With `--supersample`: reduce the 2 x 2 samples of each art pixel to one, voting by palette colour at edges. |
+| 10 | [Repair](/art/grid#repairs) | `fillHoles`, `cleanPixels` | Fill pinholes between splats; replace lone stray pixels. |
+| 11 | [Sky](/art/atmosphere#sky) | `drawSky` | Draw the procedural sky wherever the scene leaves the background showing. |
+| 12 | [Water](/art/water-and-glass#water) | `water` | Absorb, refract and reflect at a plane of water. |
+| 13 | [Glass](/art/water-and-glass#glass) | `glass` | Bend and tint the view through the glass the rasteriser gathered. |
+| 14 | [Ambient occlusion](/art/light-and-colour#ambient-occlusion) | `ambientOcclusion` | Darken corners from the depth buffer. |
+| 15 | [Colour-vision repair](/art/finishing#colour-vision) | `repairVision` | Move colour differences into channels a colour-blind viewer can see. |
+| 16 | [Grade](/art/light-and-colour#colour-grading) | `grade` | Exposure, white balance, contrast, curves and look-up tables. |
+| 17 | [Bloom and halation](/art/light-and-colour#bloom-and-halation) | `bloomBright`, `bloomBlur` twice, `bloomAdd` | Spill light round bright colours. |
+| 18 | [Fog and sunbeams](/art/atmosphere#fog) | `fog` | Height fog, lamp halos, and sunlight scattered through the shadow map. |
+| 19 | [Contact shadows](/art/light-and-colour#contact-shadows) | `contactShadows` | March towards the sun through the depth buffer for small contact shadows. |
+| 20 | [Stylise](/art/stylise) | `styliseArt`, optionally `diffuseErrors` | Outlines, creases and part lines; then the palette, with dithering, hysteresis and palette cycling. |
+| 21 | [Finished-pixel effects](/art/finishing) | `pixelSort`, `glitch`, `chromatic`, `frame`, `simulateVision` | Effects that should not be re-matched to the palette. |
+| 22 | [Present](/art/grid#presenting) | `presentArt`, `presentWithSky` or `presentASCII` | Enlarge the art grid onto the target without smoothing. |
+
+<Tip>
+  The order of steps 11 to 19 is fixed, and it matters. All of them run before the palette, so whatever they add (a fog bank, a bloom halo, a caustic) is matched to the palette and dithered like the rest of the picture. The effects in step 21 run after it, on pixels that are already palette colours.
+</Tip>
+
+## One encoder, counts on the GPU
+
+All of the above goes into one compute command encoder. That has a consequence worth knowing when reading the code: the CPU never learns how many splats survived culling or how many tile entries a frame needs, because it has encoded the later passes before the earlier ones have run.
+
+So counts live on the GPU. `cullSplats` adds to a shared count with an atomic add; a one-thread kernel, `countPrepare`, then turns the count into the arguments later passes are dispatched with, and those passes use indirect dispatch. `CountState` in `GPUSort.swift` is the record that carries a count and its dispatch arguments. The sort and every splitting round work the same way, each leaving a `CountState` for the next.
+
+The figures the viewer's readout and `--benchmark` report (splats visible, tile size, tile entries) are read back from the last frame the GPU finished, for display only.
+
+## What a frame costs
+
+Because of the two rates of work, a frame's cost depends on what moved. These are GPU times from `--benchmark` on an Apple M5 at 3024 x 1890, with the camera framing the scene:
+
+| Scene | Splats | Camera moving (all passes) | Camera still (rasteriser only) |
+| --- | --- | --- | --- |
+| Galaxy stress scene | 3,000,000 | 15.2 ms | 2.5 ms |
+| 25 instances of an 84,000-splat model | 2,100,000 | 17.1 ms | 8.9 ms |
+| Tavern, pixel-art preset | 3,100,000 | 9.1 ms | 10.8 ms with the scene animating |
+
+An animated scene pays for the geometry passes every frame even with the camera still, which is why the last row's two figures are alike. [Performance](/reference/performance) explains where the time goes and what was tried to reduce it.

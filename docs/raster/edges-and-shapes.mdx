@@ -1,0 +1,70 @@
+---
+title: "Edges and shapes"
+description: "What a single splat looks like on screen: soft or hard-edged, round or shaped, plain or textured."
+icon: "shapes"
+---
+
+A splat's alpha at a pixel is its opacity times a **falloff** of r², the pixel's squared distance from the splat's centre in the splat's own measure. Changing that one function changes the look of everything, and several options do.
+
+<Frame caption="One model with soft Gaussian splats; with hard edges; and with hard-edged hexagons.">
+  <img src="/images/edges.png" alt="A green dinosaur rendered three ways: soft and blurry, crisp-edged discs, and crisp hexagons" />
+</Frame>
+
+## Soft splats
+
+By default a splat is a soft blob: `exp(-r²)`, or one of the [polynomial kernels](/geometry/projection#kernels-that-reach-zero) that reach zero at their own edge. This is the look of a trained splat scene, and the right one for clouds of translucent splats.
+
+## Hard edges
+
+`--hard-edges` (`E` in the window) draws each splat as a flat disc with a crisp rim, at full opacity however small it is.
+
+The disc is solid out to about `r² = 1.55` and gone by `r² = 2.05`, where a Gaussian would have faded to about a sixth, with a narrow linear band between. Two things follow:
+
+- **It looks like geometry.** A lattice of overlapping hard discs reads as a solid surface with a clean silhouette, which is what a pixel-art look needs.
+- **It is faster.** Splats cover less than they do with soft edges, and a pixel turns opaque at the first disc that covers it.
+
+Hard-edged splats skip [opacity compensation](/geometry/projection#the-low-pass-filter-and-opacity-compensation): a disc is meant to cover what it covers.
+
+### Coverage edges
+
+`--coverage-edges` is a variant: a hard-edged splat whose alpha ramps smoothly from where the Gaussian is a sixth of its height to where it is three tenths, instead of ending at a crisp rim. Surfaces stay hard-edged, with less aliasing along each splat's rim.
+
+## Shapes
+
+A disc is one choice of outline. `--splat-shape` draws every splat with another, laid along the splat's own axes and as wide as its ellipse.
+
+| Shape | Notes |
+| --- | --- |
+| `circle` | The default. |
+| `square` | A rectangle along the splat's axes. A round splat becomes a square that is square to the screen. `--square-splats` is the same thing; `Q` toggles it. |
+| `diamond`, `hexagon`, `triangle` | Laid along the splat's axes; the triangle points along the longer one. |
+| `star`, `cross` | Five points; four arms. |
+
+Each shape is a **gauge function**: the factor by which the shape must be scaled to pass through a point. Its square takes the place of r², so soft splats fade out across a shape just as they do across an ellipse, and hard ones end at its outline.
+
+To measure along the splat's own axes, the rasteriser takes the conic apart into its two axes per entry. Shapes reach out to 1.4 times the ellipse, so the footprint kept by the cull pass is the ellipse of twice the r², and the rasteriser draws the shape inside it. Footprints are larger, and frames cost about 10% more.
+
+<Frame caption="The stars and confetti shows: star-shaped splats each orbiting at their own pace, and hexagons that twinkle.">
+  <img src="/images/shapes.png" alt="Two scenes side by side: a galaxy drawn with small star-shaped splats, and a scene of hexagonal splats in sixteen colours" />
+</Frame>
+
+## Detail tiles
+
+A surface made of splats a few pixels across has no texture of its own. `--detail-tiles S` lays a 4 x 4 tile of marks on every splat, along its own axes and spanning its disc. Each mark lightens or darkens the splat's colour by S, or leaves it.
+
+There are eight tiles: brick courses, dots, stripes, checks, speckle, grain, scales and hatching. A splat's tile is picked by a hash of its colour, so a material keeps one tile across the whole model.
+
+<Frame caption="The detail-tiles show: bricks, scales and hatching laid on each splat, by its colour.">
+  <img src="/shows/detail-tiles.png" alt="A scene whose surfaces carry small repeating marks" />
+</Frame>
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--hard-edges` | off | Flat discs with a crisp rim. On in the pixel-art preset. |
+| `--coverage-edges` | off | Hard edges with a short smooth ramp at the rim. |
+| `--splat-shape NAME` | `circle` | `circle`, `square`, `diamond`, `hexagon`, `triangle`, `star` or `cross`. |
+| `--square-splats` | off | The same as `--splat-shape square`. |
+| `--detail-tiles S` | off | Marks on each splat, lightening or darkening by S. |
+| `--kernel NAME` | `gaussian` | The falloff of soft splats. See [Projection](/geometry/projection#kernels-that-reach-zero). |

@@ -1,0 +1,96 @@
+---
+title: "Sky, fog and sunbeams"
+description: "The passes that put air round the scene: a procedural sky with clouds and horizon bands, height fog with glowing lamps, and shafts of sunlight."
+icon: "cloud-sun"
+---
+
+The effects on this page and the next two work on the **drawn scene**: the art grid's colour, with the depth and normal of the surface each pixel shows. They run after the rasteriser and before the palette, so whatever they add is matched to the palette and dithered like the rest of the picture.
+
+Each is one kernel in `Effects.metal`, one thread per art pixel. A pixel knows its ray from its position and the grid's focal length, and where along the ray its surface is from the depth buffer. That is all most of these need.
+
+## Sky
+
+`--sky` draws a procedural sky wherever the scene leaves the background showing. The rasteriser recorded [how much of each pixel the scene covers](/raster/outputs#coverage), so a fringe shows the sky through it in proportion.
+
+The sky is a gradient from the horizon up to the zenith and down to the ground, with a sun disc and a glow round it towards the sun.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--sky` | off | Turn the sky on. |
+| `--sky-colors ZR,ZG,ZB,HR,HG,HB` | blue | The zenith's and the horizon's colours. |
+| `--sky-ground R,G,B` | warm grey | The colour below the horizon. |
+| `--sky-bands N` | 0 | Draw the gradient in N flat bands, for a pixel-art sky. |
+| `--sun-disc DEGREES` | 0.6 | The sun's size. |
+| `--sun-disc-color R,G,B` | follows the sun's height | A colour of their own for the disc and its glow. |
+| `--sun-glow S` | 0.35 | How strong the glow is; 0 leaves the disc alone. |
+
+The sky follows [the sun](/geometry/lighting#the-sun): it reddens at the horizon when the sun is low and darkens to night when it has set.
+
+With the sky on, it also becomes what surfaces **reflect**. Splats with [highlights](/geometry/lighting#materials) and water with a [sheen](/geometry/lighting#sheen) mirror the sky in the cull pass instead of the plain backdrop, and the [water pass](/art/water-and-glass#water) reflects it where its ray march finds nothing.
+
+<Note>
+  Under the orthographic camera the sky is still drawn along a perspective camera's rays. Parallel rays would all see one point of it.
+</Note>
+
+### Clouds
+
+`--clouds C` covers a share C of the sky with clouds on a plane high over the scene, drifting with the clock: a few octaves of value noise. `--cloud-scale S` sets their size.
+
+Clouds cast shadows. In the cull pass, the sunlight reaching each splat is traced up to the cloud plane and dimmed where there is cloud, by up to `--cloud-shadows S` (0.6 by default). Because that happens per splat, cloud shadows move across the scene's surfaces, not across the screen.
+
+### Horizon bands
+
+`--horizon-bands N` paints up to four bands of land round the horizon: mountains far off, then hills, then a line of trees, hazier the farther they are. Each is a silhouette on a cylinder round the scene, and each ray meets each cylinder at its own place, so nearer bands slide past farther ones as the camera moves. The rings widen to stay beyond the camera however far out it is.
+
+### A smooth sky behind the art grid
+
+`--smooth-sky` is a mixed-resolution present. Wherever an art pixel shows only background, with nothing of the scene covering any of it, each **screen** pixel shows the sky along its own ray, smooth, while the scene stays in art pixels. It is the look of pixel-art sprites over a painted backdrop.
+
+<Frame caption="The mist show: pixel-art fog in flat bands, a banded sky and horizon bands, with the sky smooth behind the art grid.">
+  <img src="/shows/mist.png" alt="A pixel-art scene in banded fog under a smooth gradient sky" />
+</Frame>
+
+## Fog
+
+`--fog D` adds exponential height fog. Its density is D per scene radius at and below a base height, thinning to a third over `--fog-falloff H` radii of height.
+
+The fog along each pixel's ray is **integrated exactly**, in closed form, from the camera to the pixel's surface. Where a pixel shows no surface the integral runs on into the distance, so mist does not stop at the model's edge. It lies over the scene's water, if there is any.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--fog D` | off | Density per scene radius. |
+| `--fog-falloff H` | 0.5 | Height, in radii, over which it thins to a third. |
+| `--fog-base Y` | the scene's foot | The height in the world at and below which it is densest. |
+| `--fog-bands N` | 0 | Quantise the fog into N flat bands, for the stepped fog of a pixel-art scene. |
+| `--fog-color R,G,B` | the horizon's | Its colour: the sky's horizon colour, or the backdrop's, unless given. |
+
+Under the orthographic camera every ray is as long, so fog is even across the picture.
+
+### Lamps glow in fog
+
+Each [point lamp](/geometry/lighting#lamps) gets a halo in the mist. The light a lamp scatters towards the camera along a ray is the integral of the inverse square of its distance along that ray, which has a closed form. So the halo costs a few operations per lamp per pixel and needs no ray march.
+
+<Frame caption="The night show: a warm point lamp, a spot through a window cookie, halos in the mist, and bloom.">
+  <img src="/shows/night.png" alt="A night scene with lamps glowing in mist" />
+</Frame>
+
+## Sunbeams
+
+`--sunbeams S` adds sunlight scattered by the haze towards the camera: the shafts that fall through a window or between trees.
+
+The fog pass takes 24 steps along each pixel's ray and looks each one up in [the sun's shadow map](/geometry/lighting#shadows), which is built for this even without `--shadows`. A step that the sun reaches adds light; a step in shadow adds none. So shadows cast shafts through the air.
+
+Two refinements:
+
+- Light is weighted by a Henyey-Greenstein phase function that leans forwards, so beams are brightest looking towards the sun.
+- Beams are confined to the scene's bounds, the shadow map's extent. Haze beyond would be an even glow with nothing to shape it.
+
+Sunlight that has passed through [glass](/art/water-and-glass#glass) arrives in the glass's colour, from the glass map made alongside the shadow map. Beams behind a stained window are coloured.
+
+<Frame caption="The chapel show: stained glass tints what is seen through it and stains the sunlight it passes, in a haze of sunbeams.">
+  <img src="/shows/chapel.png" alt="A ruined chapel with coloured light falling through stained-glass windows" />
+</Frame>
+
+## Where these sit in the frame
+
+The sky is drawn first of all the effects, so water and glass see it behind them. Fog and sunbeams come near the end, after bloom, so mist lies over everything in the scene, its glow included. [A frame, end to end](/pipeline/frame#image-passes) has the full order.

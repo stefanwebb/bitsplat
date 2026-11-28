@@ -1,0 +1,80 @@
+---
+title: "Finishing effects"
+description: "Effects on the finished art pixels, after the palette: chromatic aberration, glitches, pixel sorting, letterbox and fades, colour-vision simulation, and ASCII output."
+icon: "wand-magic-sparkles"
+---
+
+Everything on the previous pages runs before the palette and is matched to it. The effects here run **after** it, on pixels that are already palette colours. They move and reorder finished pixels, so they keep the palette intact, or they deliberately leave it, as a fade does.
+
+They run in the order below, each reading the finished picture and writing a spare.
+
+## Pixel sorting
+
+`--pixel-sort T` sorts, in every row, each run of pixels brighter than T by brightness. Bright areas smear into streaks.
+
+A sort is sequential and this one still runs in parallel: it is an **odd-even transposition sort** per row, in which neighbours swap only within a run. One thread group per row, for rows of up to 1,024 art pixels.
+
+## Glitch
+
+`--glitch S` knocks bands of the picture sideways, a different few every tenth of a second. S is how many.
+
+## Chromatic aberration
+
+`--chromatic S` pulls red and blue apart, outwards from the centre, by whole art pixels. Whole pixels keep the picture on the grid.
+
+<Frame caption="The glitch show: block glitches, pixel sorting and chromatic aberration on the finished pixels.">
+  <img src="/shows/glitch.png" alt="A pixel-art scene with horizontal bands displaced and bright streaks" />
+</Frame>
+
+## Letterbox and fade
+
+`--letterbox ASPECT` adds bars that bring the picture to an aspect ratio, 2.35 for instance. `--fade A[,R,G,B]` fades the picture by A towards a colour, black unless given. Both are one kernel, `frame`.
+
+## Colour vision
+
+Two options, at opposite ends of the image passes.
+
+<Tabs>
+  <Tab title="Simulate">
+    `--simulate-vision protan|deutan|tritan` shows the picture as a viewer with protanopia, deuteranopia or tritanopia sees it, using Machado, Oliveira and Fernandes's matrices at full severity, in linear rgb. It is the last effect on the finished pixels, so it shows what such a viewer makes of the picture as shipped.
+  </Tab>
+  <Tab title="Repair">
+    `--repair-vision protan|deutan|tritan` runs **before** the palette, among the [scene effects](/pipeline/frame#image-passes). It moves what such a viewer would lose into channels they can see (daltonisation): red-green differences into blue and lightness, blue-yellow into red and green. Colours that would look alike stay apart, and the palette then matches the repaired picture.
+  </Tab>
+</Tabs>
+
+Use them together to check a repair: repair for a deficiency, then simulate the same one.
+
+<Frame caption="The colour-vision show: the crystals repaired for deuteranopia, and shown as a deuteranope sees them.">
+  <img src="/shows/colour-vision.png" alt="Crystals rendered in colours adjusted for red-green colour blindness" />
+</Frame>
+
+## ASCII
+
+`--ascii CELL` presents the picture as text instead of enlarging the art grid. The screen is divided into character cells CELL screen pixels across. Each shows the glyph, of seventeen from a space to a full block, whose four quarters best match the brightness of the cell's quarters, in the cell's own colour on black.
+
+Matching by the shape of the quarters, not just the cell's mean brightness, is what lets diagonal edges come out as slashes.
+
+It replaces the [present pass](/art/grid#presenting).
+
+<Frame caption="The ascii show: the picture as text, each cell the glyph that best fits its shape.">
+  <img src="/shows/ascii.png" alt="A scene rendered as coloured text characters" />
+</Frame>
+
+## Stepped animation
+
+`--step-fps N` is not an image pass, but it belongs with the finishing touches. The clock that poses models and moves clouds, water, procedural motion and palette cycles holds each step for 1/N of a second, while the camera still moves smoothly. Animation then moves at N poses a second, as hand-drawn animation does.
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--pixel-sort T` | off | Sort runs of pixels brighter than T in each row. |
+| `--glitch S` | off | Block glitches; S is how many bands. |
+| `--chromatic S` | off | Chromatic aberration, in whole art pixels. |
+| `--letterbox ASPECT` | off | Bars bringing the picture to an aspect ratio. |
+| `--fade A[,R,G,B]` | off | Fade towards a colour. |
+| `--simulate-vision KIND` | none | Show the picture as a colour-blind viewer sees it. |
+| `--repair-vision KIND` | none | Daltonise before the palette. |
+| `--ascii CELL` | off | The picture as text, in cells CELL screen pixels across. |
+| `--step-fps N` | smooth | Step the scene's clock N times a second. |

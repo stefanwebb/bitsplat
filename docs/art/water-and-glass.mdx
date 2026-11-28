@@ -1,0 +1,77 @@
+---
+title: "Water and glass"
+description: "Two passes that bend the view: a plane of water with absorption, refraction, reflection and foam, and glass that refracts by its own thickness."
+icon: "droplet"
+---
+
+Both of these change what a pixel sees **behind** something transparent, which a splat renderer cannot do by blending alone. Each works on the drawn scene with its depth buffer, after the sky and before everything else.
+
+## Water
+
+`--water H` puts a plane of water H scene radii above the scene's foot. A scene can also [carry water of its own](/scene/splats#what-a-scene-can-carry-besides-its-model) at a height in world units, as the flooded temple and the harbour do.
+
+Wherever a pixel's ray meets the plane before the surface the pixel shows, the pixel shows water. What it shows is a mix of two things.
+
+<Steps>
+  <Step title="What lies under the water">
+    The colour already drawn at the pixel, changed in three ways:
+
+    - **Absorbed** with the distance the ray travels under water, by Beer-Lambert's law, red first, then green. The deep goes blue-green. `--water-clarity C` is how far blue carries, in scene radii.
+    - **Refracted**: the pixel is read from a little to one side, by the slope of the ripples, as a shift of whole art pixels.
+    - Lit by **caustics** on the bottom.
+  </Step>
+  <Step title="What the water mirrors">
+    The reflected ray is marched through the depth buffer (a screen-space reflection). Where the march finds a surface, the water mirrors it. Where it finds nothing, it mirrors the sky.
+  </Step>
+  <Step title="Mix by Fresnel's law">
+    Seen from above, water mostly shows what is under it. At a glancing angle it mostly mirrors. A glint of the sun is added where the ripples throw it at the camera.
+  </Step>
+</Steps>
+
+**Foam** breaks where the water is shallower than `--water-foam F` radii over a surface: along shores and round anything standing in it. Ripples move with the clock and flatten with distance.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--water H` | off | The water's height, in scene radii above the scene's foot. |
+| `--water-clarity C` | 0.5 | How far blue carries under water, in radii. |
+| `--water-foam F` | 0.04 | Depth of water, in radii, below which foam breaks. |
+
+<Frame caption="The lake show: refraction, absorption with depth, caustics, reflections, and foam at the shore.">
+  <img src="/shows/lake.png" alt="A pixel-art lake scene with a visible lake bed, reflections and foam at the water's edge" />
+</Frame>
+
+<Note>
+  This water is an image effect: a flat plane found per pixel. It is separate from **sheen**, which makes the splats of a mesh's water surface shine in the cull pass ([Lighting](/geometry/lighting#sheen)). The trireme's rolling sea is a posed mesh with sheen; the temple's still pool is this pass.
+</Note>
+
+## Glass
+
+`--glass-below A` treats every splat less opaque than A as glass. Panes are made by giving a mesh's faces an opacity (`mesh.opacity`) below the threshold.
+
+Glass takes three stages of the pipeline, each doing a small part.
+
+<Steps>
+  <Step title="The cull pass marks it">
+    A glass splat is projected like any other, but flagged by storing its opacity negated.
+  </Step>
+  <Step title="The rasteriser gathers it">
+    Glass splats are [not blended](/raster/outputs#glass). For each pixel the rasteriser sums their alpha, a measure of how **thick** the glass is there, and their alpha-weighted colour, and writes both to a glass texture.
+  </Step>
+  <Step title="The glass pass bends and tints">
+    The view of what lies behind is bent by the **slope of that thickness**: thick in the middle of a bottle and thin at its rim, as a lens bends it. It is tinted the more the thicker the glass, and its rims catch the light.
+  </Step>
+</Steps>
+
+Refracting by the gradient of gathered thickness needs no normals and no knowledge of the glass's shape. A bottle built from a handful of translucent triangles refracts like a bottle because its splats pile up where it is thick.
+
+### Stained light
+
+Glass casts no shadow. It stains sunlight instead, through the [glass map](/geometry/lighting#what-else-the-shadow-map-gives) made alongside the shadow map. With `--shadows`, surfaces the sun reaches through a coloured window are lit in its colour. With `--sunbeams`, the [beams](/art/atmosphere#sunbeams) behind it are coloured too.
+
+<Frame caption="The tavern show: the hearth, candles and lantern are the scene's own lamps, the window and bottles are glass.">
+  <img src="/shows/tavern.png" alt="A tavern interior by firelight with glass bottles on shelves" />
+</Frame>
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--glass-below A` | off | Splats less opaque than A are glass. |

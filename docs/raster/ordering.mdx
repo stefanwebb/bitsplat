@@ -1,0 +1,81 @@
+---
+title: "Ordering within a pixel"
+description: "Four ways a pixel can decide which splats count and in what order: plain blending, winner takes all, top-k blending and the reorder window."
+icon: "arrow-up-1-9"
+---
+
+A tile's list is in order of the splats' **centres**. That is not always the order in which a given pixel's ray meets them. Big or slanted splats that overlap can be the other way round at a particular pixel, and as the camera turns their centre order flips. A whole disc then appears or vanishes at once, which shows as popping.
+
+The rasteriser has four modes for dealing with this, from doing nothing to doing it exactly. All but the first use the [depth plane](/geometry/projection#a-plane-for-depth) each splat carries to find where the splat's surface meets this pixel's own ray.
+
+| Mode | Option | A pixel's colour comes from | Order | Relative cost |
+| --- | --- | --- | --- | --- |
+| Blending | default | Every splat that covers it, until opaque | Centres | 1 |
+| Winner takes all | `--winner-takes-all` | One splat, whole | Centres, or the ray with `--depth-test` | Lower; up to 2 with the depth test |
+| Top-k | `--top-k N` | Its N nearest surfaces | The ray | 2 to 3 on soft models; low with hard edges |
+| Reorder window | `--window` | Every splat that covers it | The ray, within four splats | About 2 |
+
+## Winner takes all
+
+`--winner-takes-all` (`T` in the window) does no blending. The first splat in the list that is at least half opaque, and whose disc covers the pixel, **is** the pixel, whole, and the walk ends there.
+
+Every pixel then comes straight from one splat, so an image has only the model's own few colours: no in-between shades at edges for a palette to mismatch. It is for opaque models. Anything translucent disappears.
+
+### The depth test
+
+With `--depth-test` (`J`) the winner is the splat whose surface is nearest along the pixel's own ray, not the one whose centre is nearest.
+
+Going by centres, the winner among overlapping discs changes as the camera turns, and a surface built of overlapping discs of different colours changes its pattern. Going by the ray, discs divide along the lines where their planes cross, which are fixed in the scene.
+
+The walk can no longer stop at the first hit. It goes on until centres are farther than the nearest surface found by more than a surface can stray from its centre (see [How far the walk must go](#how-far-the-walk-must-go)). That costs up to twice the raster time on dense models, and makes fine boundaries shimmer a little more.
+
+## Top-k blending
+
+`--top-k N`, with N from 2 to 4 (`I` in the window), blends only the pixel's N nearest surfaces, ordered along the pixel's own ray. It replaces both ordinary blending and winner takes all.
+
+Like the depth test, it does not depend on the order of centres, so overlapping splats do not swap places as the camera turns. Unlike it, each surface comes in with its own alpha, so where two cross, **one fades into the other** instead of cutting it off.
+
+Three details make it work:
+
+- A surface counts towards the N only from an alpha of 0.1 up. Faint fringes are left out, or they would use up the places.
+- The N are kept in **vector registers**, one four-wide vector per attribute, sorted nearest first. Inserting a new one is a few selects with no memory traffic. On this GPU the same thing done with per-thread arrays is many times slower.
+- Where more surfaces lay behind the N kept, the pixel is inside the model: what the N let through would have been covered by those, not by the background. So the N share the pixel between them, and nothing of the backdrop leaks through.
+
+Soft models come out crisper with top-k, because the long tail of faint splats behind is dropped. The [pixel-art preset](/art/grid#the-preset) uses `--top-k 3`.
+
+## The reorder window
+
+`--window` (`W`) keeps ordinary blending but fixes its order locally. Each pixel holds back four splats, sorted by where each meets the pixel's ray. Each new splat from the list pushes out whichever of the four is nearest, and that one is blended. Nearby splats are therefore blended in their exact order, a small k-buffer of the kind StopThePop evaluates.
+
+It cuts depth-order error 4 to 10 times, and with it the popping of overlapping splats as the camera turns. It roughly doubles rasterising time. On curved surfaces of flat splats it has a side effect: soft colour boundaries turn into the hard lines where neighbouring splats' planes cross.
+
+<Note>
+  A wider window was measured and dropped. Eight entries cut the error further (0.0084% of the depth range with no window, 0.0028% with four, 0.0012% with eight, on one test scene) but as arrays it took 10 to 20 times as long to rasterise.
+</Note>
+
+## How far the walk must go
+
+The depth test and top-k both have to decide when no later splat in the list can still be nearer than what they have found. The list is in centre order, so the answer depends on how far a splat's surface can lie from its centre in depth.
+
+That bound is a uniform, `reach`. For each model it is taken from the size of its splats: half the reach of a splat at the 95th percentile of width, so that the few largest (a far backdrop's, say) do not make every pixel walk its whole list. To that are added two steps of the sort key, within which the order of centres is not exact. A splat's depth at a pixel is clamped to within `reach` of its centre's depth, so the bound holds by construction.
+
+## Measuring order
+
+```sh
+swift run -c release SplatViewer model.ply --sort-error            # how far out of order splats are blended
+swift run -c release SplatViewer model.ply --view sortError        # and where
+swift run -c release SplatViewer model.ply --sort-error --window   # with the reorder window
+```
+
+`--sort-error` reports, over eight views, how far out of order consecutive splats were blended, weighted by how much each shows, as a share of the scene's depth range. `--flicker` measures the visible result directly: pixels that change colour and change straight back in a slow turn. See [Diagnostics](/reference/diagnostics).
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--winner-takes-all` | off | The nearest half-opaque splat owns the pixel. |
+| `--depth-test` | off | With winner takes all, nearest by the pixel's ray. |
+| `--top-k N` | off | Blend the N nearest surfaces (2 to 4); 0 turns it off after the preset. |
+| `--window` | off | Hold back four splats and blend them in ray order. |
+
+The options on [Sorting](/geometry/sorting#options-that-change-the-order) change the order of the list itself.

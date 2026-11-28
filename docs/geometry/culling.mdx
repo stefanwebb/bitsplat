@@ -1,0 +1,84 @@
+---
+title: "Culling"
+description: "The tests that drop a splat before it is sorted: behind the camera, facing away, too faint, off screen, or hidden last frame."
+icon: "filter"
+---
+
+Everything after the cull pass costs time per visible splat: the sort, the tile lists, and every pixel's walk through its list. So `projectSplat` returns early, and the splat never gets a slot, as soon as it is clear the splat cannot colour a pixel.
+
+[Level of detail](/scene/level-of-detail) has already removed whole instances and clusters on the CPU. The tests here work splat by splat, in the order below.
+
+```mermaid
+flowchart LR
+    A["Every splat sent<br/>to the GPU"] --> B{"Behind the<br/>near plane?"}
+    B -- no --> C{"Facing<br/>away?"}
+    C -- no --> D{"Too small<br/>or too faint?"}
+    D -- no --> E{"Off<br/>screen?"}
+    E -- no --> F{"Hidden<br/>last frame?"}
+    F -- no --> G["Visible list"]
+```
+
+## The near plane
+
+A splat whose centre is nearer than the near plane is dropped. The near plane is at one hundredth of the camera's distance from its target.
+
+## Back faces
+
+On a closed surface whose normals point outwards, a splat that faces away from the camera is hidden behind the near side of the same surface. Those are dropped, about half of a closed model's splats.
+
+A splat is dropped when its normal lies at least 0.2 along the view ray. Splats only just facing away are kept: they are what a silhouette is made of.
+
+This applies only to [mesh-bound models](/scene/mesh-bound-models) that are closed surfaces (not marked `doubleSided`). A model loaded from a file is unaffected, because which way its splats' normals point is not defined. Under an orthographic camera the test is against the view axis, since every ray runs along it.
+
+`--no-backface-culling` (`5` in the window) turns it off.
+
+## Too small or too faint
+
+<AccordionGroup>
+  <Accordion title="Invisible everywhere" icon="eye-slash">
+    With the [opacity-aware cut-off](/geometry/projection#where-a-footprint-ends), a splat whose alpha is below 1/255 even at its centre has a footprint that ends before it begins, and is dropped.
+  </Accordion>
+  <Accordion title="Smaller than a few pixels: --min-splat-pixels P" icon="minimize">
+    Detail that shrinks to a pixel or two sparkles as it comes and goes. With this option a splat whose longer axis is less than P pixels on screen (art pixels on the art grid) fades out, and is dropped once it is half that.
+
+    The size is measured before the low-pass filter widens the footprint. This is for clouds of splats. A mesh-bound surface would open up, since its splats are meant to tile it.
+  </Accordion>
+</AccordionGroup>
+
+## Off screen
+
+A splat is dropped if the bounding box of its footprint misses the viewport entirely. The box is that of the ellipse out to its cut-off, so a large splat whose centre is off screen but whose edge reaches in is kept.
+
+## Occlusion culling
+
+The tests so far look at one splat alone. Occlusion culling asks whether a splat is behind something opaque, using what the previous frame learned. It is **off by default**; `--occlusion-culling` (`6`) turns it on.
+
+<Steps>
+  <Step title="The rasteriser records how deep each block is opaque">
+    The rasteriser's thread groups are 16 x 16 blocks of pixels. With occlusion culling on, each block records the depth by which every one of its pixels had become opaque: the farthest centre of any splat at which one of them stopped blending, or infinity if any pixel never did. Nothing farther than that can show anywhere in the block.
+  </Step>
+  <Step title="The next frame's cull pass tests against it">
+    Each splat is placed where it was in that earlier frame, by reprojecting its centre through the old camera. It is dropped if every block it touched then, and a margin of blocks round them, was opaque nearer than the nearest any part of the splat can be.
+  </Step>
+  <Step title="The margin grows with movement">
+    The margin is for what the camera's movement uncovers: one block, plus one and a half times as far as the splat itself has moved on screen, since whatever hides it is nearer and has moved further. A fast move makes the margin too wide to test, which leaves the splat in. An instance that has itself moved or been re-posed since the buffer was filled is not tested.
+  </Step>
+</Steps>
+
+<Warning>
+  Now and then a faint splat uncovered by the camera's movement is missing for one frame. That, and a modest gain (about 6% on a dense stress scene at the benchmark's turning speed, nothing on the authored models), is why it is off by default. It helps most with slow camera moves over deep, dense scenes.
+</Warning>
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--no-backface-culling` | on | Keep splats that face away on closed mesh-bound models. |
+| `--min-splat-pixels P` | off | Fade out splats smaller than P pixels and drop them below half that. |
+| `--no-opacity-cutoff` | on | Keep splats that are fainter than 1/255 everywhere. |
+| `--occlusion-culling` | off | Drop splats the previous frame shows to be hidden. |
+| `--no-instance-culling` | on | See [Level of detail](/scene/level-of-detail#instance-culling). |
+
+<Tip>
+  `--verify-sort` renders from several viewpoints and checks the GPU's culling against a CPU reference, along with the depth order and the tile lists. Run it after changing anything on this page. See [Diagnostics](/reference/diagnostics#verify-sort).
+</Tip>

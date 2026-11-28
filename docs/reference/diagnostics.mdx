@@ -1,0 +1,163 @@
+---
+title: "Diagnostics"
+description: "The built-in tools for checking that the pipeline is correct and measuring what it costs and how steady its picture is."
+icon: "stethoscope"
+---
+
+The renderer checks and measures itself from the command line. Every tool below runs headless, takes the same render options as the window, and prints its result to the terminal. They are how the claims elsewhere in this documentation were measured, and what to run after changing a kernel.
+
+| Question | Tool |
+| --- | --- |
+| Is the geometry half still correct? | [`--verify-sort`](#verify-sort) |
+| Is the depth and normal output right? | [`--verify-gbuffer`](#verify-g-buffer) |
+| How long does a frame take? | [`--benchmark`](#benchmark) |
+| Where does the rasteriser's time go? | [`--walk-stats`](#walk-stats), `--view walk` |
+| Are splats blended in the right order? | [`--sort-error`](#sort-error), `--view sortError` |
+| Is the picture steady in motion? | [`--shimmer`, `--flicker`](#shimmer-and-flicker) |
+| What does a pass see? | [`--view`](/raster/outputs#views), `--snapshot` |
+
+## Verify sort
+
+```sh
+swift run -c release SplatViewer Samples/toadstool.ply --verify-sort
+```
+
+```text
+toadstool.ply: 29656 splats, 735-29656 visible, up to 2877051 tile entries; culling, depth order and tile lists are correct
+```
+
+Renders from several viewpoints and checks the GPU's work against a CPU reference:
+
+- **Culling**: the set of splats that reached the visible list is the set that should have.
+- **Depth order**: the sorted entries are in order of their keys.
+- **Tile lists**: every tile's list holds exactly the splats that reach it, nearest first, with the exact tile test allowed its rounding.
+
+Run it with the options you changed. It honours them all: `--kernel linear`, `--grid 4 --spin`, `--splat-budget`, `--perspective`.
+
+## Verify G-buffer
+
+```sh
+swift run -c release SplatViewer Samples/toadstool.ply --verify-gbuffer
+```
+
+```text
+toadstool.ply: depths and normals are consistent
+```
+
+Renders with a [G-buffer](/raster/outputs#the-g-buffer) and checks it against the model. Every pixel that shows a surface must have a unit normal facing the camera and a depth inside the model's bounds; every pixel that does not must have infinite depth and a zero normal.
+
+## Benchmark
+
+```sh
+swift run -c release SplatViewer Samples/toadstool.ply --benchmark --size 1920x1200
+```
+
+```text
+toadstool.ply: 29656 splats at 1920x1200, median GPU ms per frame
+  zoom   moving (all passes)    still (raster only)   visible  tile  tile entries
+  1.00x      1.43                   0.33            29656     8      354606
+  0.50x      1.91                   0.69            28285     8      959817
+  0.25x      2.10                   0.78            15057     8     1536431
+  0.10x      1.96                   0.72             4663     8     1301384
+  total moving: 7.40 ms
+```
+
+GPU time per frame, the median of a run, at four camera distances from framing the scene (1.00x) to ten times closer (0.10x).
+
+| Column | Meaning |
+| --- | --- |
+| moving | The camera turns 0.02 radians a frame, so every pass runs. |
+| still | The camera holds still. For a static scene that is the rasteriser alone. For an animated scene, or with `--spin`, the scene keeps moving and the column is headed accordingly. |
+| visible | Splats that survived culling. |
+| tile | The tile size the GPU chose, in pixels. |
+| tile entries | Entries in the finished tile lists. |
+
+`total moving` sums the first column, and is the one number to compare between two builds. Run-to-run noise is a few percent.
+
+## Walk stats
+
+```sh
+swift run -c release SplatViewer Samples/toadstool.ply --walk-stats --size 1920x1200
+swift run -c release SplatViewer Samples/toadstool.ply --view walk --snapshot walk.png
+```
+
+```text
+toadstool.ply at 1920x1200: list entries walked per pixel
+  zoom   mean    p99     max   SIMD use   block mean  block max  beyond 256  heaviest blocks' share
+  1.00x    4.6      53     162    73.7%         7.8        162        0.0%    15.4% of block time in the top 1%
+  0.50x   11.7      40     103    79.2%        17.2        103        0.0%     4.9% of block time in the top 1%
+```
+
+How many tile-list entries each pixel walked before it became opaque or its list ran out, at the benchmark's zoom levels.
+
+| Column | Meaning |
+| --- | --- |
+| mean, p99, max | Entries walked per pixel. |
+| SIMD use | A SIMD group of 32 pixels runs as long as its longest walk. This is the share of that time its pixels spend walking, not waiting. |
+| block mean, block max | A 16 x 16 thread group runs as long as its slowest SIMD group. The mean and the worst of those. |
+| beyond 256 | Of all the steps pixels take, the share past their 256th: how much of the work is in long walks. |
+| heaviest blocks' share | The share of all block time spent in the slowest 1% of blocks: how unevenly the work is spread. |
+
+`--view walk` draws the same figure as an image, on a log scale from black at 1 entry to white at 4,096. Long walks show up as bright patches, usually at silhouettes and in gaps.
+
+## Sort error
+
+```sh
+swift run -c release SplatViewer Samples/toadstool.ply --sort-error
+```
+
+```text
+toadstool.ply: window off, 16-bit keys: mean depth-order error 0.00721% of the depth range, 6.18% of pixels above 0.01%
+```
+
+Per pixel, how far out of order consecutive splats were blended, weighted by how much each shows, as a share of the scene's depth range. The figure is the mean over eight views, with the share of pixels whose error exceeds 0.01% of the range.
+
+Add `--window`, `--depth-bits 24` or `--radial-sort` to see what each does to it. `--view sortError` shows the same error on the image.
+
+## Shimmer and flicker
+
+Two measurements of how steady the picture is in motion. They are for the [pixel-art look](/art/stylise#stability-in-motion), where a pixel changing colour is plainly visible.
+
+<Tabs>
+  <Tab title="Shimmer: a slow pan">
+    ```sh
+    swift run -c release SplatViewer --demo fox --shimmer
+    ```
+
+    ```text
+    fox demo: panning 0.43 art pixels a frame for 40 frames, 0.00% of the drawn pixels changed per frame other than by moving
+    ```
+
+    Pans the camera a fraction of an art pixel per frame. Each frame is compared with the one before, slid by the whole number of screen pixels the scene's centre moved. What still differs is edges crawling and pixels flickering.
+  </Tab>
+  <Tab title="Flicker: a slow turn">
+    ```sh
+    swift run -c release SplatViewer --demo fox --flicker
+    ```
+
+    ```text
+    fox demo: turning 0.0015 rad a frame for 60 frames, 0.187% of pixels changed per frame and 0.005% changed and changed straight back
+    ```
+
+    Turns the camera slowly. A turn legitimately changes pixels, so the second figure is the one that matters: pixels that change and change **straight back** on the next frame. That is what the eye reads as flicker.
+  </Tab>
+</Tabs>
+
+## Looking at a frame
+
+`--snapshot FILE.png` renders one frame headless. Combined with the other options it shows any stage of the pipeline:
+
+```sh
+swift run -c release SplatViewer --demo castle --no-pixel-art --view depth --snapshot depth.png
+swift run -c release SplatViewer --demo castle --no-pixel-art --view normals --snapshot normals.png
+swift run -c release SplatViewer --demo fox --snapshot fox.png --size 640x400 --zoom 0.5
+swift run -c release SplatViewer --demo fox --snapshot fox.png --orbit 6     # turn into the view over 6 frames first
+```
+
+`--orbit` matters for anything that carries state from frame to frame: hysteresis, surface history, occlusion culling, level-of-detail hysteresis. Without it a snapshot shows the first frame, which has no history.
+
+`--record FILE.mp4` renders a video frame by frame at 60 frames a second and hands the frames to ffmpeg, with the viewer's readout drawn on each frame.
+
+## The readout
+
+The window's top-left corner shows the frame rate, the number of splats in the scene, how many reached the screen, and with more than one instance how many of them are in view. The visible count is read back from the most recent frame the GPU finished. The frame rate tops out at the display's refresh rate; `--benchmark` and `--record` report GPU time instead, and `--benchmark` also reports the tile size and the tile entries.

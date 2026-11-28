@@ -1,0 +1,82 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "bitsplat",
+  "description": "How the bitsplat render pipeline works: a tile-based Gaussian splat renderer in Metal compute kernels, with an optional pixel-art finish.",
+  "favicon": "/favicon.svg",
+  "logo": {
+    "light": "/logo/light.svg",
+    "dark": "/logo/dark.svg"
+  },
+  "colors": {
+    "primary": "#AA00AA",
+    "light": "#FF55FF",
+    "dark": "#AA00AA"
+  },
+  "navigation": {
+    "pages": [
+      "index",
+      {
+        "group": "Overview",
+        "icon": "map",
+        "pages": [
+          "pipeline/overview",
+          "pipeline/frame",
+          "pipeline/data"
+        ]
+      },
+      {
+        "group": "The scene",
+        "icon": "cubes",
+        "pages": [
+          "scene/splats",
+          "scene/mesh-bound-models",
+          "scene/level-of-detail"
+        ]
+      },
+      {
+        "group": "Geometry passes",
+        "icon": "shapes",
+        "pages": [
+          "geometry/projection",
+          "geometry/culling",
+          "geometry/lighting",
+          "geometry/sorting",
+          "geometry/tile-lists"
+        ]
+      },
+      {
+        "group": "The rasteriser",
+        "icon": "table-cells",
+        "pages": [
+          "raster/blending",
+          "raster/edges-and-shapes",
+          "raster/ordering",
+          "raster/outputs"
+        ]
+      },
+      {
+        "group": "The art grid",
+        "icon": "palette",
+        "pages": [
+          "art/grid",
+          "art/atmosphere",
+          "art/water-and-glass",
+          "art/light-and-colour",
+          "art/stylise",
+          "art/finishing"
+        ]
+      },
+      {
+        "group": "Reference",
+        "icon": "book",
+        "pages": [
+          "reference/options",
+          "reference/diagnostics",
+          "reference/performance",
+          "reference/source-map"
+        ]
+      }
+    ]
+  }
+}

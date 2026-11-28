@@ -1,0 +1,156 @@
+---
+title: "Source map"
+description: "Which file holds which part of the pipeline, which structures must match across Swift and Metal, and where a new option or pass goes."
+icon: "folder-tree"
+---
+
+`bitsplat` is one Swift package target, about 12,000 lines of Swift and Metal. The target and its executable still carry the project's working name, `SplatViewer`, which is why that name appears in every path and command in this documentation. The two `.metal` files are compiled at build time into `default.metallib`. Everything the GPU does is in those two files; the Swift side builds small tables of settings each frame and encodes the passes.
+
+## Files
+
+<Tree>
+  <Tree.Folder name="Sources/SplatViewer" defaultOpen>
+    <Tree.File name="Renderer.swift" />
+    <Tree.File name="Shaders.metal" />
+    <Tree.File name="Effects.metal" />
+    <Tree.File name="ShaderCommon.h" />
+    <Tree.File name="GPUSort.swift" />
+    <Tree.File name="RenderOptions.swift" />
+    <Tree.File name="PixelArt.swift" />
+    <Tree.File name="Effects.swift" />
+    <Tree.File name="Lighting.swift" />
+    <Tree.File name="SplatCloud.swift" />
+    <Tree.File name="MeshSplats.swift" />
+    <Tree.File name="Scene.swift" />
+    <Tree.File name="Camera.swift" />
+    <Tree.File name="GLB.swift" />
+    <Tree.File name="main.swift" />
+    <Tree.File name="ViewerView.swift" />
+    <Tree.File name="Shows.swift" />
+    <Tree.File name="Demos.swift" />
+    <Tree.Folder name="Loaders" />
+    <Tree.Folder name="Scenes" />
+  </Tree.Folder>
+</Tree>
+
+### The pipeline
+
+| File | Holds |
+| --- | --- |
+| `Renderer.swift` | The `Renderer` class. `draw` encodes a frame; `encodePrepare` the geometry passes; `gpuInstances` level of detail and instance culling; `setScene`, `setInstances` and `setPose` the scene. Also buffer allocation, the palette and ramp tables, and the measuring and verifying entry points. |
+| `Shaders.metal` | The renderer's kernels, in the order they run: posing, projection and culling, the shadow map and bounce probes, the tile size, the tile lists, the rasteriser, the stylise and present passes, and the radix sort. |
+| `Effects.metal` | The passes that work on the drawn image: blue noise, the supersampled resolve, hole filling, ambient occlusion and contact shadows, sky, fog, water, glass, bloom, grading, error diffusion, the finished-pixel effects, and the ASCII and mixed-resolution presents. |
+| `ShaderCommon.h` | What both shader files share: colour spaces, palette matching, noise, and the sky. |
+| `GPUSort.swift` | `RadixSorter`, and `CountState`, the count that lives on the GPU. |
+
+### Options
+
+| File | Holds |
+| --- | --- |
+| `RenderOptions.swift` | Options for the geometry passes and the rasteriser, the command-line parser for them, and the bits they set in the uniforms' flags. |
+| `PixelArt.swift` | `PixelArtOptions`, the preset, the fixed palettes, palette and ramp fitting, and the uniforms of the stylise and present passes. |
+| `Effects.swift` | `EffectOptions`, sky and grade options, `.cube` file reading, and the uniforms of the image effects. |
+| `Lighting.swift` | Lamps and the material, and their GPU records. |
+
+### Scenes
+
+| File | Holds |
+| --- | --- |
+| `SplatCloud.swift` | The splat record, a cloud of them, and merging a cloud into coarser levels. |
+| `Loaders/` | `.ply`, `.splat` and `.spz` decoders. |
+| `MeshSplats.swift` | `SkinnedMesh` and `BoundModel`: covering a mesh with a lattice of splats, levels and clusters. |
+| `Scene.swift` | Instances and their GPU record; the demo grid. |
+| `GLB.swift` | A binary glTF reader, for meshes to bind splats to. |
+| `Demos.swift`, `Scenes/` and the scene files beside them | The built-in scenes, all generated in code, with the options each asks for. `Scenes/Kit.swift` is a kit of props they share. |
+| `Shows.swift` | The shows: a scene, a set of options and a camera. |
+
+### The app
+
+| File | Holds |
+| --- | --- |
+| `main.swift` | The command line: the window, `--snapshot`, `--record`, and every measuring and verifying mode. |
+| `ViewerView.swift` | The `MTKView` with the orbit camera, input and the readout. It redraws every display refresh. |
+| `Camera.swift` | The orbit camera. |
+
+Outside the target, `tools/make_sample.py` generates the sample model in all three formats and `tools/make_stress.py` the galaxy stress scene. `tools/make_icon.py` writes the project's icon, favicon and logo into `docs/` from a 16 x 16 pixel master kept in the script.
+
+## Kernels by pass
+
+| Pass | Kernels | File |
+| --- | --- | --- |
+| Pose | `skinVertices`, `rebuildSplats` | `Shaders.metal` |
+| Shadow map, bounce | `shadowClear`, `shadowSplats`, `gatherBounce` | `Shaders.metal` |
+| Project and cull | `gridReset`, `cullSplats` | `Shaders.metal` |
+| Tile size | `gridChoose` | `Shaders.metal` |
+| Sort | `splitSeed`, `sortHistogram`, `sortBlockOffsets`, `sortSuperOffsets`, `sortDigitOffsets`, `sortScatter` | `Shaders.metal` |
+| Tile lists | `tileClear`, `splitCount`, `splitScanRuns`, `splitScanChildren`, `splitScanTotals`, `splitWrite` | `Shaders.metal` |
+| Counts | `countReset`, `countPrepare` | `Shaders.metal` |
+| Rasterise | `rasterTiles` | `Shaders.metal` |
+| Resolve and repair | `resolveFine`, `fillHoles`, `cleanPixels` | `Effects.metal` |
+| Scene effects | `drawSky`, `water`, `glass`, `ambientOcclusion`, `repairVision`, `grade`, `bloomBright`, `bloomBlur`, `bloomAdd`, `fog`, `contactShadows` | `Effects.metal` |
+| Stylise | `styliseArt`, `diffuseErrors` | `Shaders.metal`, `Effects.metal` |
+| Finished pixels | `pixelSort`, `glitch`, `chromatic`, `frame`, `simulateVision` | `Effects.metal` |
+| Present | `presentArt`, `presentWithSky`, `presentASCII` | `Shaders.metal`, `Effects.metal` |
+| Start-up | `blueNoiseRanks` | `Effects.metal` |
+
+## Structures that must match
+
+Swift and Metal each declare the records they share, and nothing checks that the two agree. Each pair carries a "must match" comment. When you change one, change the other, field for field and in the same order.
+
+| Metal | Swift | In |
+| --- | --- | --- |
+| `Splat` | `GPUSplat` | `SplatCloud.swift` |
+| `BoundSplat`, `SkinVertex` | the same names | `MeshSplats.swift` |
+| `Instance` | `GPUInstance` | `Scene.swift` |
+| `Uniforms` | `Uniforms` | `Renderer.swift` |
+| `Projected`, `Surface` | `ProjectedSplat`, `SplatSurface` | `Renderer.swift` |
+| `TileGrid`, `SplitRound` | the same names | `Renderer.swift` |
+| `CountState` | `CountState` | `GPUSort.swift` |
+| `Lamp` | `GPULamp` | `Lighting.swift` |
+| `Stylise`, `Present`, `Resolve` | `StyliseUniforms`, `PresentUniforms`, `ResolveUniforms` | `PixelArt.swift` |
+| `Finish`, `Sky`, `Grade` | `FinishUniforms`, `SkyUniforms`, `GradeUniforms` | `Effects.swift` |
+
+<Warning>
+  A mismatch does not fail to compile. It shows up as garbage in whatever field follows the one that moved. `--verify-sort` and a snapshot are the quickest checks after touching a shared structure.
+</Warning>
+
+The same holds for a handful of constants (`TILE_SIDE`, `SORT_GROUP`, `OCCLUSION_BLOCK`, `PROBE_SIDE`, `PALETTE_MAX`, `BLUE_SIDE`) and for the flag bits below.
+
+## Where a new feature goes
+
+<AccordionGroup>
+  <Accordion title="An option the cull pass reads" icon="flag">
+    1. Add a property and a `case` in the parser in `RenderOptions.swift` (or `PixelArt.swift`, `Effects.swift`, `Lighting.swift`), and add it to that file's usage string.
+    2. If it is on or off, give it the next free bit in the options' `flags` and a matching `FLAG_` define in `Shaders.metal`. If it is a number, add a field to `Uniforms` in both places.
+    3. Read it in `projectSplat`.
+
+    `RenderOptions` is compared as a whole to decide whether the tile lists are stale, so any new option automatically reruns the geometry passes when it changes.
+  </Accordion>
+  <Accordion title="An optional part of the rasteriser's inner loop" icon="table-cells">
+    Make it a function constant so that it costs nothing when off: add a case to `RasterFeatures` in `Renderer.swift` with the next bit, a `constant bool ... [[function_constant(n)]]` with the same number in `Shaders.metal`, raise `RasterFeatures.count`, and insert the feature in `draw` where the others are gathered. See [One kernel, many rasterisers](/raster/blending#one-kernel-many-rasterisers).
+  </Accordion>
+  <Accordion title="An effect on the drawn scene" icon="wand-magic-sparkles">
+    Write a kernel in `Effects.metal` that takes the scene's colour, depth and normal and writes a spare colour texture, with `Finish` as its uniforms. Add its settings to `EffectOptions` and include them in `active` (and in `needsSurface` if it reads depth). Run it with `runEffect` in `draw`, at the point in the [fixed order](/pipeline/frame#image-passes) where it belongs: before the palette if it should be matched to it, after if it should not.
+  </Accordion>
+  <Accordion title="A built-in scene" icon="mountain-sun">
+    Build a `SkinnedMesh` from the helpers in `Demos.swift` and the props in `Scenes/Kit.swift`, wrap it in a `BoundModel`, and return a `DemoModel` with a pose function. The scene's own options go in its `SceneDefaults`.
+  </Accordion>
+</AccordionGroup>
+
+After any of these, run `--verify-sort` and `--benchmark` as described on [Performance](/reference/performance#measuring-a-change).
+
+## Building and previewing
+
+```sh
+swift build -c release                       # compiles the Swift and both .metal files
+swift run -c release SplatViewer --shows     # list the built-in shows
+```
+
+Requires macOS 13 or later and Xcode with the Metal toolchain installed (`xcodebuild -downloadComponent MetalToolchain`).
+
+This documentation is a Mintlify site rooted at `docs/`:
+
+```sh
+npm i -g mint
+cd docs && mint dev
+```

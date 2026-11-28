@@ -1,0 +1,150 @@
+---
+title: "Performance"
+description: "What this GPU is fast and slow at, where a frame's time goes, and the designs that were measured and ruled out."
+icon: "gauge-high"
+---
+
+Most of the pipeline's shape is a consequence of a few measurements. This page collects them: what the hardware rewards, where the time in a frame goes, and what was tried and dropped, so that dead ends are not walked twice.
+
+<Note>
+  All timings are GPU time from `--benchmark` on an Apple M5 (10-core GPU), mostly at 3024 x 1890 on a 3-million-splat galaxy stress scene and on 25 instances of an 84,000-splat model. They are specific to that GPU and to this pipeline. A different architecture could change the answers. The full working record, with every figure, is `docs/performance-notes.md` in the repository.
+</Note>
+
+## What this GPU is fast and slow at
+
+These measurements explain most of the design decisions.
+
+| Operation | Measured | Consequence |
+| --- | --- | --- |
+| One thread walking a long list | About 15 million items a second | Anything where a single thread handles a whole tile's or region's list stalls on dense regions. |
+| Many threads each scanning a short chunk | Roughly 100 billion tests a second in total | Reading the same data many times over is nearly free if every thread's share is short. |
+| One radix-sort pass | 0.33 to 0.47 ns per element | The baseline any alternative to sorting has to beat. |
+| Scattering to random positions | 2.7 times a radix pass | "Claim the next free slot" designs lose to the radix sort. |
+| A random read by index | About 0.6 ns each | The number of scattered reads matters, not their size. |
+| One thread writing to 16 places at once | 4 to 5 times slower than one contiguous run | Give every thread a single output run, even if that means reading the input 16 times. |
+| Per-thread arrays indexed at run time | 5 to 20 times slower than vectors in registers | Keep per-thread state in scalars or vectors, with loops of fixed length. |
+
+Three design rules follow, and you can see each one all over the kernels:
+
+<Columns cols={3}>
+  <Card title="Short shares" icon="scissors">
+    Every thread handles a fixed, small amount: 256 entries, one pixel, one splat. No thread's work depends on how dense the scene is.
+  </Card>
+  <Card title="One output run per thread" icon="arrow-right-long">
+    The splitting rounds read each chunk sixteen times so that each thread writes one contiguous run.
+  </Card>
+  <Card title="State in registers" icon="memory">
+    The reorder window and top-k keep four fragments as vectors, one per attribute, and insert by selects.
+  </Card>
+</Columns>
+
+## Where a frame's time goes
+
+### Two rates
+
+The [geometry passes](/pipeline/frame#geometry-passes) run when something moves; the rasteriser runs every frame. On the galaxy, framed, a moving frame is 15.2 ms and a still one 2.5 ms.
+
+The geometry passes scale with **splats, not pixels**. At low resolution the galaxy's moving frames cost almost as much as at full resolution. That is why [level of detail](/scene/level-of-detail) and culling are worth more than a smaller window, and why an animated scene costs as much with the camera still as moving.
+
+### Where rasterising time goes
+
+The rasteriser's cost is the number of list entries its pixels walk. `--walk-stats` measures that, and the result is uneven:
+
+| Scene, framed, at 3024 x 1890 | Mean entries walked | Longest | Steps past each pixel's 256th |
+| --- | --- | --- | --- |
+| 25 instances of an 84,000-splat model | 41.8 | 12,089 | 64.9% |
+| Galaxy | 15.6 | 2,690 | 23.8% |
+| Meadow, plain render | 22.5 | 1,954 | 22.3% |
+
+Most pixels stop within a few dozen entries. A few walk thousands. Those are pixels in gaps and at silhouettes: they never become opaque, so the [early exit](/raster/blending#why-the-early-exit-matters) never comes, and they walk their tile's whole list. Almost nothing they meet covers them. On the first scene a pixel overlaps 2 splats on average while walking 42 entries.
+
+That tail is expensive. Capping every walk at 256 entries, which gives a wrong image and so only bounds the possible gain, took that scene's still frame from 8.9 ms to 1.9 ms.
+
+<Frame caption="--view walk on a low-poly castle: brightest where pixels walk furthest, along silhouettes and over fine detail.">
+  <img src="/images/view-walk.png" alt="A castle shaded by walk length, brightest along its edges and crenellations" />
+</Frame>
+
+## What was ruled out
+
+Each of these was built or measured, and lost. They are here so that the next good-looking idea can be checked against them first.
+
+<AccordionGroup>
+  <Accordion title="Counting sort for the depth sort" icon="arrow-down-1-9">
+    Replace the first radix passes with one counting sort over the key's low 16 bits, each splat claiming the next free slot in its bucket with an atomic add. Identical image, slower: 22.9 ms per moving frame against 21.3 ms for three radix passes. The atomic scatter alone took 3.8 ms against 1.4 ms for the pass it replaced.
+  </Accordion>
+  <Accordion title="Tile lists by atomic scatter, then a sort per tile" icon="shuffle">
+    The usual sort-free binning. Not built: scattered writes cost 2.7 times a radix pass per element, and the entries would arrive unordered within a tile. A sort per tile then waits for the densest tile, since one thread manages about 15 million steps a second. A tile holding 50,000 entries needs tens of milliseconds.
+  </Accordion>
+  <Accordion title="One thread per region walking its list" icon="person-walking">
+    Sort splats into coarse regions, then let one thread per tile pick out what touches it. Order is free and no atomics are needed, but 16 threads each walking a million items took 68 to 115 ms. The splitting rounds avoid this by giving each thread a fixed 256-entry chunk.
+  </Accordion>
+  <Accordion title="The exact tile test on every scene" icon="circle-dot">
+    Forced on, it made the galaxy's moving frames 0.6 to 2.4 ms slower while shortening lists by 13%. It pays only where splats span many tiles, so the GPU enables it only then.
+  </Accordion>
+  <Accordion title="Carrying each splat's shape in its tile entries" icon="box">
+    To run the tile test without a fetch, entries would grow from 8 to 16 bytes. Padding them to 16 bytes with nothing in the extra half cost more than the fetch it would save. Not built.
+  </Accordion>
+  <Accordion title="A sub-tile mask per entry" icon="border-none">
+    Record which of a tile's 4 x 4 sub-cells each entry's ellipse reaches, so a pixel can skip an entry with one 16-bit load. Still frames barely moved (8.89 to 8.07 ms) and computing the masks doubled moving frames. The step itself, not the fetch, is what a wasted entry costs.
+  </Accordion>
+  <Accordion title="Chunked blending of dense tiles" icon="layer-group">
+    Three 2026 papers split a long tile list into chunks blended in parallel and composited in order. The walk measurement above shows why it was not built here: the tail is total work from pixels that nothing covers, not an imbalance, and chunking moves work to other threads without removing any.
+  </Accordion>
+  <Accordion title="Fetching the next entry while blending this one" icon="forward">
+    A one-deep software pipeline in the raster loop. Much slower (8.89 to 14.97 ms), presumably because the extra live registers cut occupancy, which is how this GPU hides load latency in the first place.
+  </Accordion>
+  <Accordion title="A wider reorder window, or the window as arrays" icon="window-maximize">
+    Eight entries cut depth-order error further than four, but as arrays rasterising took 10 to 20 times as long. The four-entry window in vector registers costs about twice the plain rasteriser.
+  </Accordion>
+  <Accordion title="24-bit keys for ordering accuracy" icon="hashtag">
+    They leave the measured depth-order error unchanged: the error comes from sorting by centre depth, not from key precision. They are still worth having, because they remove the run-to-run differences that 16-bit ties cause.
+  </Accordion>
+  <Accordion title="The opacity-aware cut-off as a speed-up" icon="eye-low-vision">
+    It only shortens splats with opacity below about 0.21. Tile entries and frame times were unchanged on every test model. It stays because it is free and correct.
+  </Accordion>
+  <Accordion title="Occlusion culling on by default" icon="eye-slash">
+    With a fixed margin it made the galaxy 20% faster, but a splat uncovered by the camera's movement could go missing for a frame. Widening the margin with on-screen motion removed nearly all of those and most of the gain: 6% on the galaxy, nothing on authored models.
+  </Accordion>
+  <Accordion title="Skipping a splitting round; choosing the tile size by cost" icon="table-cells">
+    Three rounds suffice when tiles are large, but that never applied in any benchmark case. Choosing the tile size by estimated cost picked larger tiles and was slower or no faster everywhere, because no single cost constant suits both clouds and opaque models.
+  </Accordion>
+  <Accordion title="Choosing each splat's palette colour in the cull pass" icon="palette">
+    Deciding palette colours per splat, with a dither threshold of each splat's own, made flicker worse, not better: pixels changing and changing straight back rose from 0.005% to 0.016% on the fox and from 0.028% to 0.076% on the castle. The per-pixel path with snapping and hysteresis is already steadier.
+  </Accordion>
+  <Accordion title="Porting other papers' kernels as published" icon="file-lines">
+    3D Convex Splatting renders 4.6 to 5.4 times slower than standard splatting in its own results. StopThePop's three-level queue depends on NVIDIA warp intrinsics. The 2D Gaussian Splatting ray-splat intersection runs at 40 to 60% of standard speed. None was ported as is; the ideas were taken instead.
+  </Accordion>
+</AccordionGroup>
+
+## What paid off
+
+| Change | Gain |
+| --- | --- |
+| Building tile lists by splitting instead of a second sort | The design the rest follows from |
+| Sorting the entries themselves, not slot numbers | Removed a 1.9 ms random-access pass |
+| Laying the sort's count table out group by group | 0.6 to 1.4 ms per moving frame |
+| Folding the tile-size measurement into the cull pass | About 1 ms |
+| Recording each tile's range during the final split | About 0.7 ms |
+| One rasteriser thread group per 16 x 16 block | About 10% of rasterising |
+| A [kernel that reaches zero](/geometry/projection#kernels-that-reach-zero) at its edge | 13 to 40% of moving frames on soft models |
+| [Per-cluster level of detail](/scene/level-of-detail#per-cluster-selection) | Up to 18% on deep scenes with a perspective camera |
+| A [splat budget](/scene/level-of-detail#a-splat-budget) | Frame cost held flat across zoom levels |
+
+## Measuring a change
+
+<Steps>
+  <Step title="Check it is still correct">
+    `--verify-sort` on a file model and on a demo, with the options you touched.
+  </Step>
+  <Step title="Benchmark the stress scenes and the authored ones">
+    A dense cloud and an opaque model behave differently, and several ideas above helped one and hurt the other. Compare `total moving`, and the still column if you changed the rasteriser.
+  </Step>
+  <Step title="Look at where the work is">
+    `--walk-stats` before and after, if the change was meant to shorten walks.
+  </Step>
+  <Step title="Check the picture">
+    A snapshot before and after, and `--flicker` if the change affects the pixel-art look.
+  </Step>
+</Steps>
+
+[Diagnostics](/reference/diagnostics) describes each tool.

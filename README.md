@@ -1,4 +1,9 @@
-# Splat Viewer
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/dark.svg">
+    <img src="docs/logo/light.svg" height="56" alt="bitsplat">
+  </picture>
+</h1>
 
 A minimal Gaussian splat renderer for macOS, written in Swift directly against Metal.
 It loads a `.ply`, `.splat` or `.spz` model and renders it with a tile-based compute rasteriser. (The earlier instanced-quad renderer is at the `simple-renderer` tag and in the commits before the tile renderer.)
@@ -314,6 +319,8 @@ swift run -c release SplatViewer Models/pixel-dino-splats/trex-moss.ply
 ```
 
 ## How it works
+
+The render pipeline is documented in full, pass by pass, in `docs/`: a Mintlify site (`npm i -g mint`, then `cd docs && mint dev`), with an introduction at `docs/index.mdx` and the pipeline starting at `docs/pipeline/overview.mdx`. What follows is the short version.
 
 - `Loaders/` decode each format into `SplatCloud`, which stores a position, a rotation, three extents and a colour per splat, in 32 bytes (`SplatCloud.swift`). Models are converted to +y up on load.
 - `Renderer.swift` uploads the splats once and renders with compute kernels only; nothing goes through the hardware rasteriser. When the camera moves, it projects every splat to its screen-space ellipse, keeps the ones that reach the screen, sorts them nearest first (a radix sort on 16-bit view depth), and splits them into a list per screen tile. Every frame, each pixel blends the splats in its tile front to back and stops as soon as it is opaque.

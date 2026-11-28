@@ -1,0 +1,289 @@
+---
+title: "bitsplat"
+sidebarTitle: "Introduction"
+description: "Pixel art from Gaussian splats: a real-time splat renderer for game graphics."
+icon: "house"
+---
+
+<Frame caption="The dragon show as pixel art: 1.4 million splats riding an animated low-poly mesh, lit by the fire in its throat.">
+  <video
+    autoPlay
+    muted
+    loop
+    playsInline
+    poster="/images/pixel-dragon.png"
+    className="w-full"
+    src="/videos/dragon.mp4"
+    alt="A pixel-art dragon on a crag at dusk. It sways, rears and opens its jaws on a glowing fire."
+    aria-label="A pixel-art dragon on a crag at dusk. It sways, rears and opens its jaws on a glowing fire."
+  ></video>
+</Frame>
+
+`bitsplat` draws 3D scenes out of **Gaussian splats** and can finish the picture as **pixel art**: a coarse grid of pixels, a small palette, dithering and outlines. The scenes are 3D models, animated and lit, so the pixel art can be turned, zoomed and relit while it moves.
+
+It is a real-time renderer. The dragon above is posed, sorted and drawn again every frame, in under 3 ms of GPU time on an Apple M5 at 960 x 720.
+
+## What is Gaussian splatting?
+
+A Gaussian splat is a small, soft-edged ellipsoid. It has a position, a size along each of its three axes, an orientation, a colour and an opacity. It is solid at its centre and fades towards its rim along a Gaussian curve, which is where the name comes from.
+
+A model is thousands to millions of splats that overlap. There are no triangles and no textures. To draw it, the renderer works out the ellipse each splat makes on screen, sorts the splats by depth, and blends the ones that cover each pixel from the nearest back.
+
+<Columns cols={3}>
+  <Frame caption="Up close: soft blobs that overlap.">
+    <img src="/images/splat-close.png" alt="The feet of a model dinosaur, enlarged until they are seen to be made of soft, blurred blobs of colour" />
+  </Frame>
+  <Frame caption="Further off: a single surface.">
+    <img src="/images/splat-model.png" alt="A green toy tyrannosaur with orange spines, soft at the edges" />
+  </Frame>
+  <Frame caption="The same splats as pixel art.">
+    <img src="/images/splat-pixels.png" alt="The same tyrannosaur as crisp pixel art in a few shades of green" />
+  </Frame>
+</Columns>
+
+The technique became widely known in 2023 through the paper *3D Gaussian Splatting for Real-Time Radiance Field Rendering*, as a way to rebuild real places from photographs. A program adjusts millions of splats until pictures of them match the photographs. Most splat renderers exist to show those captures.
+
+## What `bitsplat` does with it
+
+`bitsplat` keeps the drawing half of that idea and points it at games.
+
+<Columns cols={2}>
+  <Card title="Splats from 3D models" icon="cubes" href="/scene/mesh-bound-models">
+    A triangle mesh, usually low-poly, is covered with a lattice of flat splats. Each splat is bound to its triangle, so the model can be skinned and animated and its splats follow.
+  </Card>
+  <Card title="Splats as pieces of surface" icon="lightbulb" href="/geometry/lighting">
+    Every splat has a normal and an exact depth. That is enough for sun and lamps, shadows, bounce light, water, glass and fog.
+  </Card>
+  <Card title="A pixel-art finish" icon="palette" href="/art/grid">
+    The scene is drawn on a coarse grid, reduced to a palette, dithered and outlined, with measures that keep pixels from flickering as things move.
+  </Card>
+  <Card title="Compute kernels only" icon="microchip" href="/pipeline/overview">
+    The whole renderer is Metal compute kernels. Each pixel walks a short sorted list of splats and stops as soon as it is opaque.
+  </Card>
+</Columns>
+
+Why splats for pixel art? Hand-drawn pixel art is slow to make and fixed to the angles it was drawn from. Drawing it from 3D models removes both limits, but triangles and textures drawn on a coarse grid tend to shimmer and lose their shapes. A splat is a simpler thing: one flat colour on one small piece of surface. It suits a palette, it can be merged with its neighbours when it gets smaller than a pixel, and every pixel knows which piece of surface it is showing. Those properties are what the pixel-art passes are built on.
+
+## Showcase
+
+Every picture here is a **show**: a scene built into the package, generated in code, with the options and camera that bring out one look. Any of them opens in a window with `--show NAME`.
+
+<Tabs>
+  <Tab title="Pixel art">
+    The pixel-art preset: art pixels four screen pixels wide, hard-edged splats, a palette, and an orthographic camera.
+
+    <Columns cols={2}>
+      <Card title="A wizard's study" img="/images/pixel-study.png">
+        An orrery turning, potions on the shelves and an orb whose light changes colour.
+
+        `--show study --pixel-art`
+      </Card>
+      <Card title="A boss arena" img="/images/pixel-arena.png">
+        A ringed platform with a glowing sigil over a lake of lava, lit from below.
+
+        `--show arena --pixel-art`
+      </Card>
+      <Card title="A treasure vault" img="/images/pixel-vault.png">
+        Heaps of gold that glint by torchlight round a great pulsing gem.
+
+        `--show vault --pixel-art`
+      </Card>
+      <Card title="A crypt" img="/images/pixel-crypt.png">
+        Pointed arches, sarcophagi and niches of skulls, lit only by torches and candles.
+
+        `--show crypt --pixel-art`
+      </Card>
+      <Card title="A forest shrine" img="/images/pixel-shrine.png">
+        A torii gate, guardian stones and a stone lantern in a clearing, with fireflies.
+
+        `--show shrine --pixel-art`
+      </Card>
+      <Card title="A market square" img="/images/pixel-market.png">
+        Striped stalls, a well and bunting, with awnings lifting in the wind.
+
+        `--show market --pixel-art`
+      </Card>
+      <Card title="A blacksmith's forge" img="/images/pixel-forge.png">
+        A tilt hammer throwing sparks, a pumping bellows and a fire that brightens as it blows.
+
+        `--demo forge`
+      </Card>
+      <Card title="A tavern" img="/shows/tavern-pixels.png">
+        The hearth, candles and lantern are the scene's own lamps, in 32 colours fitted to its firelight.
+
+        `--show tavern-pixels`
+      </Card>
+    </Columns>
+  </Tab>
+  <Tab title="Retro screens">
+    Fixed palettes and screen sizes from the PCs of the 1980s. The first two scenes were built for sixteen colours; the other two are ordinary shows given a period palette.
+
+    <Columns cols={2}>
+      <Card title="EGA, 160 x 200" img="/shows/mill.png">
+        A windmill in the EGA's sixteen colours, flat and outlined, on double-wide pixels.
+
+        `--show mill`
+      </Card>
+      <Card title="EGA, 320 x 200" img="/shows/stones.png">
+        Standing stones at dusk in the same sixteen colours, pairs of them mixed by a checkerboard dither.
+
+        `--show stones`
+      </Card>
+      <Card title="CGA, 320 x 200" img="/images/retro-cga-airship.png">
+        The airship show in black, cyan, magenta and white.
+      </Card>
+      <Card title="Hercules, 720 x 348" img="/images/retro-hercules-market.png">
+        The market show on a green monochrome monitor.
+      </Card>
+    </Columns>
+
+    The last two put a period palette and a number of lines in front of a show:
+
+    ```sh
+    swift run -c release SplatViewer --pixel-art --top-k 0 --supersample \
+        --palette cga --dither 1 --dither-pattern checker --pixels-high 200 --show airship
+    swift run -c release SplatViewer --pixel-art --top-k 0 --supersample \
+        --palette hercules --dither 1 --pixels-high 348 --show market
+    ```
+  </Tab>
+  <Tab title="Without the pixels">
+    The pixel-art finish is optional. These are the same kind of scene at the screen's own resolution, with soft-edged splats.
+
+    <Columns cols={2}>
+      <Card title="A crystal cavern" img="/shows/cavern.png">
+        Glass crystals whose coloured lamps swell and fade round a still pool.
+
+        `--show cavern`
+      </Card>
+      <Card title="A harbour at dusk" img="/shows/harbour.png">
+        Boats bobbing at a jetty in the scene's own water, and a lighthouse whose beam turns.
+
+        `--show harbour`
+      </Card>
+      <Card title="A flooded temple" img="/shows/temple.png">
+        Steps, a tiled court and a fallen column seen through water.
+
+        `--show temple`
+      </Card>
+      <Card title="A swamp" img="/shows/swamp.png">
+        Murky water and green mist, with a will-o'-the-wisp carrying its light over the water.
+
+        `--show swamp`
+      </Card>
+      <Card title="A mountain pass" img="/shows/pass.png">
+        A rope bridge swaying over a gorge full of mist, beside a waterfall.
+
+        `--show pass`
+      </Card>
+      <Card title="A desert ruin" img="/shows/desert.png">
+        The head and hand of a fallen colossus and an obelisk, under a low sun.
+
+        `--show desert`
+      </Card>
+    </Columns>
+  </Tab>
+</Tabs>
+
+There are 52 shows in all. `--shows` lists them, and in the window Tab steps from one to the next.
+
+## Where the project stands
+
+`bitsplat`'s current goal is to *explore* Gaussian splat-based rendering of pixel art: to find out what looks good, what holds still in motion and what is fast enough, and to write down what was learned. It is a renderer with a viewer round it, not yet a library or a plug-in, and it runs on macOS only.
+
+It may be integrated into game engines such as Unity and Godot in the future. Until then, expect options to change as ideas are tried and dropped. The record of what was tried, including what failed, is on the [Performance](/reference/performance) page.
+
+## Using the package
+
+`bitsplat` is a Swift package with one executable, a viewer that still carries the project's working name, `SplatViewer`. It needs macOS 13 or later and Xcode with the Metal toolchain installed (`xcodebuild -downloadComponent MetalToolchain`), which compiles the kernels when the package is built.
+
+<Steps>
+  <Step title="Build it">
+    From the repository's root:
+
+    ```sh
+    swift build -c release
+    ```
+  </Step>
+  <Step title="Tour the shows">
+    ```sh
+    swift run -c release SplatViewer --show tavern-pixels
+    ```
+
+    Press Tab for the next show and Shift+Tab for the one before. Each prints the options it stands for in the terminal, so a show is also a worked example of those options.
+  </Step>
+  <Step title="Open a model">
+    ```sh
+    swift run -c release SplatViewer Samples/toadstool.ply
+    swift run -c release SplatViewer Models/pixel-dino-splats/trex-moss.ply \
+        --pixel-art
+    ```
+
+    The viewer reads `.ply`, `.splat` and `.spz` files. With no argument it opens a file picker, and a file can be dropped on the window. The built-in scenes stand in for a file with `--demo NAME`, and start out as pixel art:
+
+    ```sh
+    swift run -c release SplatViewer --demo fox --ramps
+    ```
+  </Step>
+  <Step title="Change the look">
+    `--pixel-art` turns on a preset that goes well together, and each part of it has an option and a key of its own. In the window, press `H` to list the options with their keys and current values, and `0` to switch the preset on and off.
+
+    ```sh
+    swift run -c release SplatViewer --demo castle \
+        --palette pico8 --outlines
+    ```
+  </Step>
+  <Step title="Save a picture or a video">
+    Both work without opening a window. Recording needs `ffmpeg`.
+
+    ```sh
+    swift run -c release SplatViewer --show lake \
+        --snapshot lake.png --size 1280x960
+    swift run -c release SplatViewer --show dragon --pixel-art \
+        --record dragon.mp4 --seconds 9
+    ```
+  </Step>
+</Steps>
+
+### In the window
+
+| Input | Action |
+| --- | --- |
+| Drag | Orbit |
+| Shift+drag or right-drag | Pan |
+| Scroll or pinch | Zoom |
+| `R` | Reset the view |
+| Tab, Shift+Tab | The next show, the one before |
+| `H` | List the render options and their keys |
+| `0` | The pixel-art preset, on and off |
+| `A` | Stop and start the animation |
+| `/` | Show the camera's view as the options that bring it back |
+| Cmd+C | Copy those options |
+
+The readout in the corner shows the frame rate, the number of splats in the scene and how many of them reach the screen.
+
+### Your own models
+
+**Splat files.** Give the file's path. `.ply` in the standard 3D Gaussian splatting layout (binary, little-endian), `.splat`, and `.spz` versions 1 to 3 are read, with spherical harmonics up to degree 3. `Models/pixel-dino-splats/` holds 28 models to try.
+
+**Meshes.** A mesh becomes splats in code, as the built-in scenes do: build a `SkinnedMesh` from the helpers in `Demos.swift`, or read a `.glb` file with `GLBScene`, and wrap it in a `BoundModel`. There is no command-line option that loads a mesh yet. See [Mesh-bound models](/scene/mesh-bound-models).
+
+### In your own code
+
+The package has no library product yet, so using the renderer elsewhere means taking its sources. The class to start from is `Renderer`. `setScene(models:bound:instances:)` uploads models and places instances of them, `setInstances` and `setPose(_:ofBound:)` move them, and `draw(camera:target:)` encodes one frame into a command buffer for you to present and commit. The [Source map](/reference/source-map) says which file holds what.
+
+## Where to go next
+
+<Columns cols={2}>
+  <Card title="Render pipeline" icon="map" href="/pipeline/overview">
+    How a frame is drawn, from the model on disk to the pixels on screen.
+  </Card>
+  <Card title="The pixel-art look" icon="palette" href="/art/stylise">
+    Palettes, dithering, colour ramps and outlines.
+  </Card>
+  <Card title="Options reference" icon="sliders" href="/reference/options">
+    Every command-line option, grouped by the stage it belongs to.
+  </Card>
+  <Card title="Performance" icon="gauge" href="/reference/performance">
+    What made the renderer fast, what did not, and how to measure a change.
+  </Card>
+</Columns>

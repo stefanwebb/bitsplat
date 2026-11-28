@@ -1,0 +1,79 @@
+---
+title: "Sorting"
+description: "The GPU radix sort that puts every visible splat in depth order, and the options that change what 'in order' means."
+icon: "arrow-down-short-wide"
+---
+
+Blending front to back only works if every pixel meets its splats nearest first. The renderer sorts **once, for the whole screen**: every visible splat, from every instance, by depth. The tile lists are then cut from that one sorted list in a way that keeps the order, so no tile ever needs sorting on its own.
+
+## The key
+
+In the cull pass each visible splat gets a key: its depth along the view axis, scaled so that the scene's depth range fills the key.
+
+```
+key = (depth - nearest) x keyMax / (farthest - nearest)
+```
+
+`nearest` and `farthest` come from the scene's bounding sphere, clamped to what lies beyond the near plane, so that the key's bits are spent on depths that can actually be drawn. `keyMax` is 2¹⁶ − 1 or 2²⁴ − 1.
+
+## What is sorted
+
+The sort moves (key, value) pairs. The value is two words: the splat's [tile-list entry](/pipeline/data#tile-lists), which is its bounding box in tiles and its slot number. `splitSeed` writes those entries just before the sort.
+
+Sorting the entries themselves, instead of sorting slot numbers and gathering boxes afterwards, means the sort's output is already the tile list for the whole screen, and saves a pass of random reads.
+
+## The radix sort
+
+`RadixSorter` in `GPUSort.swift` is a stable least-significant-digit radix sort, eight bits a pass. Sixteen-bit keys take two passes, 24-bit keys three. Every element gets its own GPU thread; threads work in groups of 256 consecutive elements and cooperate through threadgroup memory.
+
+<Steps>
+  <Step title="sortHistogram: count digits per group">
+    Each group counts how often each of the 256 digit values occurs among its 256 elements, with threadgroup atomics. The counts for one group are stored together, so a group's threads read and write one small block of memory.
+  </Step>
+  <Step title="Three small scans: turn counts into positions">
+    `sortBlockOffsets` runs one thread per run of 256 groups and digit, replacing each count with the occurrences in earlier groups of the run. `sortSuperOffsets` does the same across runs, one thread per digit. `sortDigitOffsets`, a single thread, turns the 256 digit totals into each digit's first output slot.
+
+    Scanning in levels means no thread ever walks far, which is what this GPU needs.
+  </Step>
+  <Step title="sortScatter: move each element">
+    An element's destination is its digit's first slot, plus occurrences in earlier runs, plus occurrences in earlier groups of its run, plus its **rank** among equal digits in its own group. The rank comes from a bitmask per digit in threadgroup memory and a population count.
+
+    Ranking by original position keeps each pass stable, which the next pass relies on.
+  </Step>
+</Steps>
+
+The number of elements is known only on the GPU, so every dispatch is indirect, from the [count record](/pipeline/frame#one-encoder-counts-on-the-gpu) the cull pass left.
+
+One pass costs about 0.33 to 0.47 nanoseconds per element on an Apple M5: roughly 1.4 ms for 3 million splats.
+
+## Options that change the order
+
+<AccordionGroup>
+  <Accordion title="--depth-bits 16|24" icon="hashtag">
+    Sixteen bits is the default. Twenty-four takes a third pass and separates splats too close in depth for sixteen bits to tell apart.
+
+    It does **not** reduce depth-order error in the image: that error comes from sorting by the depth of splat centres, not from key precision. What it removes is the frame-to-frame flicker, and run-to-run differences, between splats that tie at sixteen bits. `B` in the window.
+  </Accordion>
+  <Accordion title="--radial-sort" icon="bullseye">
+    Sorts by distance from the camera instead of depth along its axis. Distance does not change as the camera turns in place, so splats keep their order then.
+  </Accordion>
+  <Accordion title="--stable-order S" icon="layer-group">
+    For coplanar layers: overlapping decals, the panes of a window. Depths are put in slabs S of the depth range thick, and within a slab every splat has a fixed place of its own, from a hash of which splat it is. Splats lying in one plane then keep one order however the camera turns, instead of the order of their centres, which flips as it turns.
+
+    Splats change places only as one crosses into the next slab, and neighbours cross at different moments, so on ordinary models it **adds** flicker (0.38% of pixels flipping straight back against 0.22% without, on the test scenes at S = 0.01). Use it only for coplanar layers.
+  </Accordion>
+</AccordionGroup>
+
+## Centre order is not ray order
+
+The sort orders splats by their centres. Where large or slanted splats overlap, the order in which a given pixel's ray actually meets them can differ, and as the camera turns it flips, which shows as popping.
+
+The sort does not solve that. The rasteriser does, per pixel, with the [depth plane](/geometry/projection#a-plane-for-depth) each splat carries: see [Ordering within a pixel](/raster/ordering). `--sort-error` measures how much of that error is left in the image, and `--view sortError` shows where.
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--depth-bits 16\|24` | 16 | Width of the sort key. |
+| `--radial-sort` | off | Sort by distance from the camera. |
+| `--stable-order S` | off | Fixed order within depth slabs. |

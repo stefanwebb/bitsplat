@@ -1,0 +1,131 @@
+---
+title: "The art grid"
+description: "The coarse grid the scene is drawn on for the pixel-art look: how its size is chosen, how it is kept steady, repaired, and put on screen."
+icon: "border-all"
+---
+
+For a pixel-art look the scene is not drawn at the screen's resolution and shrunk. It is drawn directly on a grid several times coarser, the **art grid**, and enlarged at the end without smoothing. Every pass between the rasteriser and the screen works on that grid, one thread per art pixel.
+
+Two things follow from drawing on the grid directly. Each art pixel is one sample of the scene, so a hard-edged splat gives it one clean colour, where shrinking a full-resolution picture would give it an average. And the rasteriser has only the grid's pixels to fill, so its work falls with the square of the pixel size.
+
+<Frame caption="From left: the plain render; drawn on a grid four times coarser; hard-edged splats and the three nearest surfaces per pixel; the full preset; colour ramps and outlines.">
+  <img src="/images/pixel-art-buildup.png" alt="Five renders of a low-poly fox, from smooth to crisp palette-reduced pixel art with outlines" />
+</Frame>
+
+The grid is used whenever a pixel-art option needs it or any [image effect](/art/atmosphere) is on. With effects alone and no pixel size given, the grid's pixels are the screen's, and the passes simply run at full resolution.
+
+## The preset
+
+`--pixel-art` (`0` in the window) is a set of options that go well together. Options given after it adjust it. Every `--demo` starts out in it; `--no-pixel-art` takes it off again.
+
+| The preset sets | To | Why |
+| --- | --- | --- |
+| Pixel size | 4 | A grid a quarter of the screen's resolution each way. |
+| [Hard edges](/raster/edges-and-shapes#hard-edges) | on | Clean silhouettes, one colour per splat. |
+| [Top-k blending](/raster/ordering#top-k-blending) | 3 | Nearest surfaces in ray order, so nothing pops as the camera turns. Winner takes all and the depth test are on underneath, so turning top-k off leaves one depth-tested winner per pixel. |
+| [Palette](/art/stylise#the-palette) | `u7` | The 256 colours of Ultima VII. |
+| [Snapping](#snapping) and [hysteresis](/art/stylise#stability-in-motion) | on | Pans move by whole pixels; boundary pixels do not flip. |
+| Camera | [orthographic](/scene/splats#the-camera) | Parallel edges stay parallel, as in isometric pixel art. |
+| [Lighting](/geometry/lighting) | on, ambient 0.85 | Soft shading, so shadowed faces stay near colours the palette has. An ambient level already asked for, by the command line or the scene, is kept. |
+
+```sh
+swift run -c release SplatViewer --demo fox                       # the preset
+swift run -c release SplatViewer --demo fox --ramps --outlines    # adjusted
+swift run -c release SplatViewer model.ply --pixel-art --palette model --perspective
+```
+
+## How big an art pixel is
+
+Four options choose the grid, three of them alternatives to each other.
+
+<Tabs>
+  <Tab title="Fixed to the screen">
+    `--pixel-size N` (`Z` and `X` in the window): an art pixel is N screen pixels across, from 1 to 16. The scene gains art pixels as the camera moves in.
+  </Tab>
+  <Tab title="Tied to the model">
+    `--pixels-across N` (`K`): the scene is always N art pixels across, however near the camera is. Zooming in makes its pixels bigger instead of giving it more of them, as with a sprite. Zooming in also gets cheaper, since the grid has fewer pixels.
+
+    Turned on in the window without a number, it keeps the look of the moment.
+  </Tab>
+  <Tab title="A set number of lines">
+    `--pixels-high N`: the picture is N art pixels high whatever the size of the window, as a screen of 200 lines is. The pixel size follows the window: the largest whole number of screen pixels that shows them all.
+  </Tab>
+</Tabs>
+
+### Pixel aspect
+
+`--pixel-aspect A` makes art pixels A times as wide as tall. The scene is drawn through a projection that much coarser across (the `stretch` uniform), so everything keeps its shape, in fewer and wider pixels; depth, normals and every effect follow. An aspect of 2 with `--pixels-high 200` gives the 160 x 200 screen of double-wide pixels that the first 16-colour adventure games were drawn on.
+
+The grid always has a spare art pixel all round, so that sliding it by part of a pixel never runs off the edge.
+
+## Snapping
+
+On a coarse grid, a camera pan makes every edge crawl: each frame re-samples the scene at a slightly different sub-pixel offset. `--snap` (`S`) removes that for pans.
+
+<Steps>
+  <Step title="Find where the scene's centre lands">
+    The scene's centre is projected onto the grid. That gives a whole art pixel, the **anchor**, and a leftover fraction of a pixel.
+  </Step>
+  <Step title="Draw with the image shifted by minus the leftover">
+    Every projected point is moved by that much (the `shift` uniform), which puts the scene's centre exactly on the anchor pixel. As the camera pans, the picture on the grid moves by whole pixels only.
+  </Step>
+  <Step title="Slide the enlarged image back">
+    The present pass slides the enlarged picture by the leftover, so movement on screen stays smooth.
+  </Step>
+</Steps>
+
+The anchor is also what [dither patterns](/art/stylise#dither-space) are laid out from and what [hysteresis](/art/stylise#stability-in-motion) follows, so a pan carries them along with the scene. Snapping works with the perspective camera too. Turning the camera still re-samples the picture; that is what top-k blending and surface history are for.
+
+## Supersampling
+
+`--supersample` draws the scene at twice the art grid's resolution and resolves each art pixel from its 2 x 2 samples in `resolveFine`. Plain averaging would make edge pixels a blend of two surfaces, which a palette then matches to some unrelated entry. So the resolve treats edges differently.
+
+| Covered samples | The art pixel becomes |
+| --- | --- |
+| All four | Their average. The palette and dithering then work on that as usual. |
+| Three | The **winner**: each covered sample takes its nearest palette entry, and the most common wins. An edge pixel gets a colour the surface really has. |
+| Two | An **ink tone**: the winner darkened and drawn a little towards the background, as a pixel artist anti-aliases an edge by hand. |
+| One | The background. |
+
+Without a palette it is plain 4x supersampling. Rasterising costs about four times as much. Depth, normal and identity are resolved alongside the colour, so later passes see the art grid's own resolution.
+
+## Repairs
+
+Two small passes clean up what a lattice of splats on a coarse grid leaves behind. Both run before any effect.
+
+<AccordionGroup>
+  <Accordion title="Pinholes: --fill-holes" icon="fill-drip">
+    An art pixel that shows nothing, or something well behind both of two opposite neighbours lying on one surface, is a gap between splats, not a view through the model. It takes the colour, depth and normal of the nearer of the two.
+  </Accordion>
+  <Accordion title="Stray pixels: --clean-pixels" icon="broom">
+    A lone art pixel clearly unlike all four of its neighbours (by 0.08 in OKLab), three or more of which look alike, takes their colour. This runs before the palette, and dither patterns are made afterwards, so their dots are left alone.
+  </Accordion>
+</AccordionGroup>
+
+<Frame caption="The clean-edges show: supersampled edges voted on by palette colour, holes filled, stray pixels cleaned, part lines.">
+  <img src="/shows/clean-edges.png" alt="A pixel-art scene with clean silhouettes and no stray pixels" />
+</Frame>
+
+## Presenting
+
+The last pass puts the grid on the target. One of three kernels runs, one thread per screen pixel.
+
+| Kernel | When | Does |
+| --- | --- | --- |
+| `presentArt` | Normally | Each screen pixel takes the art pixel it falls in, with no smoothing, slid by the snapping leftover. |
+| `presentWithSky` | With `--smooth-sky` | The same, except where an art pixel shows only background: there each screen pixel shows the sky along its own ray. See [A smooth sky](/art/atmosphere#a-smooth-sky-behind-the-art-grid). |
+| `presentASCII` | With `--ascii` | The picture as text. See [ASCII](/art/finishing#ascii). |
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--pixel-art`, `--no-pixel-art` | off; on for demos | The preset. |
+| `--pixel-size N` | 1 | Screen pixels per art pixel. |
+| `--pixels-across N` | off | The scene is N art pixels across. |
+| `--pixels-high N` | off | The picture is N art pixels high. |
+| `--pixel-aspect A` | 1 | Art pixels A times as wide as tall. |
+| `--snap` | off | Pin the scene's centre to a whole art pixel. |
+| `--supersample` | off | Draw at twice the grid and resolve by vote. |
+| `--fill-holes` | off | Fill pinholes between splats. |
+| `--clean-pixels` | off | Replace lone stray pixels. |

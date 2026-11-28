@@ -1,0 +1,102 @@
+---
+title: "The render pipeline"
+sidebarTitle: "Render pipeline"
+description: "How bitsplat turns a scene of Gaussian splats into a picture, from the model on disk to the pixels on screen."
+icon: "map"
+---
+
+`bitsplat` is a real-time renderer for scenes made of Gaussian splats: small, oriented, coloured ellipsoids. A model is a few thousand to a few million of them. Unlike most splat renderers, which show scenes reconstructed from photographs, this one is built for computer game graphics. Its splats usually come from 3D models, often low-poly and often animated, and the finished picture can be turned into pixel art.
+
+The whole renderer is a chain of Metal compute kernels. Nothing goes through the hardware rasteriser: every stage, from skinning a mesh to choosing a palette colour for each pixel, is a kernel in `Shaders.metal` or `Effects.metal`, encoded into one command buffer per frame by `Renderer.draw`.
+
+<Frame caption="One scene at four points in the pipeline: the blended image, the depth and the normal of the surface each pixel shows, and how many list entries each pixel had to walk.">
+  <img src="/images/views.png" alt="A low-poly castle rendered four ways: in colour, as depth with nearer surfaces lighter, with each surface coloured by the direction it faces, and shaded by how many tile-list entries each pixel walked" />
+</Frame>
+
+## The pipeline at a glance
+
+A frame has two halves. The **geometry passes** turn the scene into a depth-ordered list of splats for every small square of the screen. The **image passes** turn those lists into pixels and then work on the pixels.
+
+```mermaid
+flowchart LR
+    subgraph CPU["On the CPU"]
+        direction TB
+        A["Scene: models<br/>and instances"] --> B["Cull instances,<br/>choose levels of detail"]
+    end
+    subgraph GEO["Geometry passes: only when something has moved"]
+        direction TB
+        C["Pose: skin meshes,<br/>rebuild their splats"] --> D["Shadow map and<br/>bounce-light probes"] --> E["Project, light and<br/>cull every splat"] --> F["Choose the tile size"] --> G["Sort by depth"] --> H["Split into one<br/>list per tile"]
+    end
+    subgraph IMG["Image passes: every frame"]
+        direction TB
+        I["Rasterise: blend each<br/>pixel's list, front to back"] --> J["Resolve and repair<br/>the art grid"] --> K["Scene effects: sky, water,<br/>glass, fog, bloom"] --> L["Stylise: outlines,<br/>palette, dither"] --> M["Effects on the<br/>finished pixels"] --> N["Present: enlarge the<br/>art grid onto the screen"]
+    end
+    CPU --> GEO --> IMG
+```
+
+<Steps>
+  <Step title="Describe the scene">
+    A scene is a set of models, uploaded to the GPU once, and instances that place a model with a transform. Each frame the CPU decides which instances are in view and how detailed each part of each one needs to be. See [Splats, models and instances](/scene/splats) and [Level of detail](/scene/level-of-detail).
+  </Step>
+  <Step title="Project every splat">
+    One kernel, `cullSplats`, visits every splat that survived. It projects the splat to an ellipse on screen, lights it, drops it if it cannot be seen, and appends what is left to a compact list with a depth key. See [Projection](/geometry/projection), [Culling](/geometry/culling) and [Lighting](/geometry/lighting).
+  </Step>
+  <Step title="Sort and bin">
+    The visible splats are sorted nearest first by a GPU radix sort, then split into a list for each screen tile, a few pixels square. Every list is still nearest first. See [Sorting](/geometry/sorting) and [Tile lists](/geometry/tile-lists).
+  </Step>
+  <Step title="Rasterise">
+    Every pixel walks its tile's list from the front, blending each splat that covers it, and stops as soon as it is opaque. Alongside the colour it can record the depth and normal of the surface it shows. See [Blending](/raster/blending).
+  </Step>
+  <Step title="Finish the image">
+    With the pixel-art look or any image effect on, the scene was drawn on a coarse **art grid**. Passes over that grid add sky, water, fog and bloom, draw outlines, reduce the picture to a palette, and finally enlarge it onto the screen without smoothing. See [The art grid](/art/grid).
+  </Step>
+</Steps>
+
+## Three ideas that shape everything
+
+<AccordionGroup>
+  <Accordion title="Compute kernels only" icon="microchip">
+    A hardware rasteriser cannot stop drawing a pixel once it is opaque when the geometry is blended, and blended splats overlap heavily. A compute rasteriser can: each pixel is a thread that walks a sorted list and leaves early. That early exit is the reason for the tile-based design, and it is why opaque game models are cheap to draw.
+
+    It also means the renderer chooses its own data layout at every stage, and most of the design follows from what the GPU is fast and slow at. Many threads each reading a short run of memory is nearly free; one thread walking a long list, or many threads writing to scattered places, is not. [Performance](/reference/performance) has the measurements.
+  </Accordion>
+  <Accordion title="Two rates of work" icon="gauge">
+    The tile lists depend on the camera, the size of the target, the options and the scene, and on nothing else. So the geometry passes run only when one of those changes, and their output is kept in GPU buffers between frames. A still camera over a still scene costs one rasterising pass per frame.
+
+    Anything that moves, whether the camera, an instance, a bone or a splat driven by procedural motion, brings the whole geometry half back.
+  </Accordion>
+  <Accordion title="Splats are pieces of surface" icon="layer-group">
+    A splat here is treated as a small piece of surface, not a puff of density. Its thinnest axis is its normal, and a plane through its centre gives its exact depth at every pixel it covers. That is what makes lighting, shadows, outlines, water and the G-buffer possible, and it is exact for the flat splats that generated models are made of.
+  </Accordion>
+</AccordionGroup>
+
+## The pixel-art finish
+
+Everything up to the rasteriser is an ordinary, if unusual, splat renderer. The pixel-art look is a second set of options layered on top. It changes what the rasteriser draws (hard-edged discs, a few nearest surfaces per pixel, an orthographic camera) and adds the art-grid passes that follow it.
+
+<Frame caption="The same fox as each layer of the pixel-art look is added. From left: the plain render; drawn on a grid four times coarser; hard-edged splats and the three nearest surfaces per pixel; the full preset, with a 256-colour palette, dithering and the orthographic camera; colour ramps and outlines.">
+  <img src="/images/pixel-art-buildup.png" alt="Five renders of a low-poly fox, from smooth to coarse pixels to crisp palette-reduced pixel art with outlines" />
+</Frame>
+
+## Where to go next
+
+<Columns cols={2}>
+  <Card title="A frame, end to end" icon="list-ol" href="/pipeline/frame">
+    Every pass in the order it runs, what triggers it, and what it reads and writes.
+  </Card>
+  <Card title="Buffers and records" icon="database" href="/pipeline/data">
+    The data that flows between passes: splats, footprints, entries, tile ranges and textures.
+  </Card>
+  <Card title="Geometry passes" icon="shapes" href="/geometry/projection">
+    Projection, culling, lighting, the depth sort and the tile lists.
+  </Card>
+  <Card title="The rasteriser" icon="table-cells" href="/raster/blending">
+    Blending, edges and shapes, ordering, and what else a pixel can report.
+  </Card>
+  <Card title="The art grid" icon="palette" href="/art/grid">
+    The pixel-art look and every effect that works on the drawn image.
+  </Card>
+  <Card title="Options reference" icon="sliders" href="/reference/options">
+    Every command-line option, grouped by the stage it belongs to.
+  </Card>
+</Columns>

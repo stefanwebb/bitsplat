@@ -1,0 +1,132 @@
+---
+title: "Projection"
+description: "How the cull pass turns each splat into a screen-space footprint: an ellipse, where it ends, and a plane for its depth."
+icon: "expand"
+---
+
+`cullSplats` is the busiest kernel in the renderer. It runs one thread per splat sent to the GPU, and each thread does everything that has to be worked out once per splat per camera move:
+
+1. **Project** the splat to a footprint on screen (this page).
+2. **Cull** it if it cannot contribute to the image ([Culling](/geometry/culling)).
+3. **Light** it and settle its final colour ([Lighting](/geometry/lighting)).
+4. **Append** it to the visible list with a depth key ([Sorting](/geometry/sorting)).
+
+A thread finds which instance its splat belongs to by a binary search over the frame's [instance records](/pipeline/data#the-scene), then calls `projectSplat`.
+
+## From ellipsoid to ellipse
+
+A splat's 3D covariance is `Σ = R S² Rᵀ`, with `R` its rotation and `S` its extents. Its footprint on screen is the 2D covariance
+
+```
+cov2D = J W Σ Wᵀ Jᵀ
+```
+
+where `W` is the linear part of model to view (the instance's rotation and scale, then the camera's rotation) and `J` is the Jacobian of the perspective projection at the splat's centre. This is the EWA splatting approximation every Gaussian splat renderer uses: the projection is treated as linear across the splat.
+
+The kernel never forms `Σ`. It takes the two rows of `J W`, multiplies each through `R` and the extents, and the three entries of the 2 x 2 result are dot products of those two vectors.
+
+The 2 x 2 matrix is then taken apart into its two axes and their lengths. From those come the two things the rest of the pipeline needs: a **conic** `Q`, three numbers with which any pixel computes `r² = dᵀ Q d` for its offset `d` from the centre, and a **bounding box** in pixels.
+
+## The low-pass filter and opacity compensation
+
+A splat narrower than a pixel can fall between pixel centres and vanish, then reappear as the camera moves. So every footprint is widened by a small screen-space Gaussian: `--filter V` adds a variance of V square pixels (0.3 by default) to both diagonal entries of the 2D covariance. A value of 0.1 is crisper, 0.3 steadier in motion.
+
+Widening alone adds light, which makes distant models brighter and fatter. **Opacity compensation** scales the splat's opacity by the ratio of the footprint's area before and after widening, so the total stays the same. This is the 2D filter of Mip-Splatting. `--no-compensation` (`1` in the window) turns it off.
+
+<Warning>
+  Compensation is right for a cloud and wrong for a surface. A mesh-bound model's splats overlap just enough to be opaque together. Dimmed where they are thinner than a pixel (a long thin triangle, a face seen edge-on, anything far away) the surface would turn translucent. So the splats of a mesh-bound model keep their full opacity, as do hard-edged splats, which are meant to cover what they cover.
+</Warning>
+
+## Where a footprint ends
+
+A Gaussian never reaches zero, so a footprint has to be cut somewhere. Where it is cut decides how many pixels and tiles the splat touches, which is most of what the splat costs.
+
+<AccordionGroup>
+  <Accordion title="The fixed cut-off: --cutoff R2" icon="scissors">
+    Every footprint ends at `r² = 4` at the latest. That cuts an opaque splat where its alpha is still 4.7/255. A cut-off of 5.54 ends it at 1/255, the least an 8-bit image can show, for softer edges at 38% more area.
+  </Accordion>
+  <Accordion title="The opacity-aware cut-off" icon="eye-low-vision">
+    A faint splat falls below 1/255 sooner than that: where `opacity x exp(-r²) = 1/255`. Its footprint ends there instead, and a splat fainter than 1/255 everywhere is dropped. This only shortens splats with opacity below about 0.21, so it rarely changes frame times, but it is free and correct. `--no-opacity-cutoff` (`3`) turns it off.
+  </Accordion>
+  <Accordion title="Hard-edged splats" icon="circle">
+    With [hard edges](/raster/edges-and-shapes#hard-edges) a splat is a flat disc that ends at `r² = 2.05`, whatever its opacity. Splats cover less, and pixels turn opaque sooner.
+  </Accordion>
+</AccordionGroup>
+
+### Kernels that reach zero
+
+`--kernel` changes the shape a soft splat falls off by, so that it ends at its own edge instead of being cut.
+
+| Kernel | Falloff | Ends at |
+| --- | --- | --- |
+| `gaussian` | `exp(-r²)` | The cut-off, with a small step |
+| `linear` | `max(0, 1 - r²/2)` | `r² = 2`, exactly zero |
+| `quadratic` | `max(0, 1 - r²/3)²` | `r² = 3`, exactly zero |
+
+Each polynomial kernel holds as much in total as the Gaussian (the integral of `(1 - r²/c)ᵇ` over the plane is `πc / (b + 1)`, and of `exp(-r²)` it is `π`), so a surface keeps its weight. Each peaks at 1, so an opaque splat still closes a pixel by itself. The opacity-aware cut-off has a closed form for both.
+
+<Frame caption="A model from a file with the Gaussian kernel (left) and the linear kernel (right). The linear kernel's smaller footprints make it crisper, and faster.">
+  <img src="/images/kernels.png" alt="A soft-edged green dinosaur rendered twice: blurrier on the left, crisper on the right" />
+</Frame>
+
+The gain is from the smaller footprint, not the cheaper function: fewer tile entries, shorter lists. With `linear`, summed moving-frame times fell 13% on a 3-million-splat galaxy, 17% on 25 instances of an 84,000-splat model and 40% on a single 15,000-splat model; `quadratic` gains about half as much. The look is crisper, not the same (30 to 32 dB against the Gaussian for `linear`, 34 to 35 dB for `quadratic`), so the Gaussian stays the default. Hard-edged splats are unaffected.
+
+## A plane for depth
+
+One depth per splat is not enough to light a scene or to order overlapping splats correctly. So each visible splat also gets a **plane**: three numbers that give its depth at any pixel of its footprint.
+
+The plane holds the points where rays near the centre's meet the Gaussian at its densest: the plane through the centre with normal `Σ⁻¹ d`, where `d` is the ray to the centre. For a flat splat that is the splat's own plane. For a round one it faces the camera.
+
+In perspective, inverse depth is linear across the screen, so the plane stores `1/depth = a·x + b·y + c`. Seen nearly edge-on, a plane's depth would run away across the footprint, so its slope is limited to keep the depth within half the centre's depth either way.
+
+The plane is what the [G-buffer](/raster/outputs#the-g-buffer), the [depth test and top-k blending](/raster/ordering), the [reorder window](/raster/ordering#the-reorder-window) and every depth-reading [image effect](/art/atmosphere) work from.
+
+## Variations on the projection
+
+<AccordionGroup>
+  <Accordion title="Orthographic: --orthographic" icon="cube">
+    Every ray runs parallel to the view axis. A point lands where it would in perspective if it lay at the camera's distance, so the Jacobian loses its depth terms, back-facing is judged against the view axis instead of the ray to the splat, and the depth plane stores depth itself, which is what is linear across the screen under parallel rays.
+  </Accordion>
+  <Accordion title="Ray space: --ray-space" icon="arrows-to-dot">
+    The screen ellipse is a linear approximation that stretches splats near the edge of a wide view and blurs ones seen edge-on. With `--ray-space` the cull pass also writes each splat's inverse covariance in view space, and the rasteriser evaluates the splat as a 3D Gaussian at its densest point along each pixel's own ray: `c·Pc − (d·Pc)² / d·Pd`, with `P` the inverse covariance, `c` the centre and `d` the ray. That is exact however wide the view, and for a flat splat it is the point where the ray meets the splat's plane.
+
+    A small 3D low-pass filter, the size of the screen one at the splat's depth, keeps thin splats sampled. It costs more per blended splat, and has no effect with the orthographic camera.
+  </Accordion>
+  <Accordion title="The art grid's shift and stretch" icon="up-down-left-right">
+    Two uniforms let the [art grid](/art/grid) bend the projection. `shift` slides every projected point by part of a pixel, to keep a fixed point of the scene on a whole art pixel ([snapping](/art/grid#snapping)). `stretch` scales the horizontal focal length, so that art pixels can be wider than tall ([pixel aspect](/art/grid#pixel-aspect)).
+  </Accordion>
+  <Accordion title="Snapping splats: --snap-splats" icon="border-all">
+    Puts every splat's centre on the centre of the pixel it falls in, so that small splats cover whole pixels in fixed patterns instead of shifting by fractions of one.
+  </Accordion>
+</AccordionGroup>
+
+## Procedural motion
+
+`--motion KIND` moves every splat by the scene's clock, inside the cull pass, before anything else is done with it. No pose and no extra pass is involved; the cost is a few operations per splat. Each splat takes its own phase from its index, so a field of them does not move in step. Motions that should hold a form together (bob, swell, wind, flap) take their phase from where the splat is instead.
+
+| Kind | What moves |
+| --- | --- |
+| `twinkle`, `shimmer`, `glow` | Opacity or brightness: each splat flickering in its own phase, or all pulsing slowly together |
+| `bob`, `swell`, `writhe`, `flap` | The form as a whole: rising and falling in a wave, breathing outwards, twisting, or beating like wings |
+| `fall`, `rise` | Round and round through the model's height, each at its own speed: snow, sparks, bubbles |
+| `orbit` | Round the model's upright axis, each splat's axes turning with it |
+| `wind` | Bending more the higher up, in gusts that cross the model |
+| `flutter` | A quick quiver in each splat's own direction |
+
+`--motion-amount A` is how far, as a share of the model's radius (0.05 by default), and `--motion-speed S` how fast. The shadow map applies the same motion, so shadows follow.
+
+Because the clock is part of what the tile lists were built for, motion reruns the [geometry passes](/pipeline/frame#two-decisions-made-first) every frame.
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--filter V` | 0.3 | Variance of the low-pass filter, in square pixels. `[` and `]` in the window. |
+| `--no-compensation` | on | Leave opacity alone when the filter widens a footprint. |
+| `--cutoff R2` | 4 | The r² at which every footprint ends at the latest. `-` and `=` in the window. |
+| `--no-opacity-cutoff` | on | End every footprint at the fixed cut-off. |
+| `--kernel gaussian\|linear\|quadratic` | `gaussian` | The falloff of soft splats. |
+| `--orthographic`, `--perspective` | perspective | The camera's projection. `\` in the window. |
+| `--ray-space` | off | Evaluate splats along each pixel's ray. |
+| `--snap-splats` | off | Put splat centres on pixel centres. |
+| `--motion KIND` | none | Procedural motion, with `--motion-amount` and `--motion-speed`. |

@@ -1,0 +1,99 @@
+---
+title: "Light and colour"
+description: "Screen-space ambient occlusion and contact shadows, bloom and halation, and colour grading, all applied before the palette."
+icon: "lightbulb"
+---
+
+[Lighting](/geometry/lighting) in the cull pass is per splat and knows nothing of what is next to a splat on screen. The passes here fill that in from the depth buffer, and then shape the picture's light and colour as a whole. All of them run before the palette.
+
+## Ambient occlusion
+
+`--ao S` darkens corners and creases, where less of the sky would reach.
+
+For each pixel the pass takes eight depth samples on a ring `--ao-radius R` art pixels across (3 by default), turned by a different amount at every pixel so the pattern does not show. A sample that is nearer than the pixel and in front of its surface darkens it, by up to S. The darkening is less the farther in front the sample is, so a wall well in front of a pixel casts no dark halo on it.
+
+## Contact shadows
+
+`--contact-shadows S` adds the small dark contacts where things touch, finer than the [shadow map](/geometry/lighting#shadows) shows.
+
+From each pixel's surface the pass takes sixteen steps towards the sun through the depth buffer, out to `--contact-reach R` of the pixel's depth (0.05 by default). Where the march passes behind a nearer surface, the pixel darkens by up to S, less the farther along the hit is. A surface so far in front that it must be a separate object is ignored.
+
+Contact shadows run last of the scene effects, after fog.
+
+<Frame caption="The shadows show: sun shadows, contact shadows, ambient occlusion, bounce light and light through the leaves.">
+  <img src="/shows/shadows.png" alt="A tree casting a shadow, with darker contact shadows at its base" />
+</Frame>
+
+## Bloom and halation
+
+`--bloom S` makes colours brighter than a threshold spill light round themselves. It is three kernels.
+
+<Steps>
+  <Step title="bloomBright: take out the bright part">
+    Whatever of each pixel is brighter than `--bloom-threshold T` (0.75 by default) goes to a scratch texture.
+  </Step>
+  <Step title="bloomBlur: blur it, twice">
+    A 13-tap Gaussian across, then down, over `--bloom-radius R` art pixels (6 by default).
+  </Step>
+  <Step title="bloomAdd: add it back">
+    At strength S.
+  </Step>
+</Steps>
+
+Because this happens before the palette, the glow is matched and dithered like everything else. A lamp gets a halo of palette colours in a dither pattern, which is what a pixel artist would draw.
+
+`--halation S` adds a redder share of the same blur, with twice the reach when used alone: film's glow round bright edges.
+
+## Colour grading
+
+Grading reshapes the picture's colours before the palette sees them. Since the palette is fixed, grading is also how a scene is steered towards the entries a palette has.
+
+The `grade` kernel applies, in order: exposure and white balance on the light; then contrast, saturation, and lift, gamma and gain per channel; then tone curves; then a look-up table.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--exposure E` | 0 | Exposure, in stops. |
+| `--temperature T`, `--tint T` | 0 | White balance: warmer or cooler, and green to magenta. |
+| `--contrast C`, `--saturation S` | 1 | Contrast and saturation. |
+| `--lift R,G,B`, `--gamma R,G,B`, `--gain R,G,B` | 0, 1, 1 | Shadows, midtones and highlights, per channel. |
+| `--curve [r\|g\|b:]X,Y,X,Y...` | none | A tone curve through 2 to 8 points, on all channels or one. It is smooth without overshooting (monotone cubic interpolation), worked out per pixel in the shader. |
+| `--lut FILE.cube`, `--lut-mix M` | none, 1 | A 3D look-up table from a `.cube` file, as Resolve and Photoshop write them, sampled trilinearly as a 3D texture and mixed in by M. |
+| `--grade NAME` | none | A named stack of the settings above; options after it adjust it. |
+
+The named grades:
+
+| Name | Sets |
+| --- | --- |
+| `warm` | Warmer white balance, a little more saturation |
+| `cool` | Cooler white balance, blue lifted in the shadows |
+| `faded` | Lower contrast and saturation, lifted blacks |
+| `noir` | No saturation, higher contrast |
+| `vivid` | More saturation and contrast |
+| `sepia` | Nearly no saturation, warm, with a toned gain |
+| `dusk` | Warm and magenta, underexposed, violet in the shadows |
+
+<Frame caption="The film show: the dusk grade, halation, letterbox bars and a little chromatic aberration.">
+  <img src="/shows/film.png" alt="A scene graded in warm dusk tones with letterbox bars" />
+</Frame>
+
+## Order
+
+These four sit at different points among the scene effects, and the order is fixed:
+
+1. Sky, water and glass come first.
+2. **Ambient occlusion**, on the scene as drawn.
+3. [Colour-vision repair](/art/finishing#colour-vision), then **grading**.
+4. **Bloom**, on the graded picture, so the threshold applies to graded brightness.
+5. [Fog and sunbeams](/art/atmosphere#fog).
+6. **Contact shadows**.
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--ao S`, `--ao-radius R` | off, 3 | Ambient occlusion and its ring's size in art pixels. |
+| `--contact-shadows S`, `--contact-reach R` | off, 0.05 | Contact shadows and how far they march, as a share of depth. |
+| `--bloom S` | off | Bloom strength, with `--bloom-threshold` (0.75) and `--bloom-radius` (6). |
+| `--halation S` | off | A redder glow round bright edges. |
+
+Grading options are in the table above.

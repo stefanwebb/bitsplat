@@ -1,0 +1,167 @@
+---
+title: "Outlines, palette and dither"
+description: "The stylise pass: lines drawn from depth and normals, every pixel reduced to a palette colour, dithering between entries, and what keeps it all steady in motion."
+icon: "palette"
+---
+
+`styliseArt` is the pass that makes the picture pixel art. It runs once per art pixel, after every effect on the scene, and does two things in order: it draws **lines**, then it reduces the pixel to a **palette** colour, by a dither pattern if the colour lies between two entries.
+
+It runs whenever a palette, outlines, creases, part lines, hole filling or pixel cleaning is on.
+
+## Lines
+
+Lines are found from each art pixel's depth and normal, comparing it with its four neighbours. They darken or lighten the pixel's **own** colour, so a line takes on the colour of what it outlines instead of being black.
+
+<Tabs>
+  <Tab title="Outlines">
+    `--outlines` (`O` in the window). A pixel is on an outline if one of its four neighbours shows nothing, or something more than 8% deeper than it. Outlines therefore belong to the **nearer** surface and are drawn on its own pixels: along silhouettes, and wherever a nearer surface stands in front of a farther one. The pixel is drawn in a much darker shade of its own colour.
+
+    A scene can name a [horizon](/scene/splats#what-a-scene-can-carry-besides-its-model) distance beyond which nothing is outlined, so a sea meets the sky without a line.
+  </Tab>
+  <Tab title="Creases">
+    `--creases` also marks where a surface turns sharply: a neighbour at about the same depth whose normal is more than about 57 degrees away. The pixel is drawn slightly darker. That suits smooth forms and is busy on grass.
+  </Tab>
+  <Tab title="Part lines">
+    `--part-lines` marks where the surface folds or steps, found from the **second difference of depth** along x and y. That is zero on any plane, a floor running away from the camera included, so only real folds and steps show.
+
+    The line is one art pixel wide: lighter on the side facing up and left, towards the light as pixel artists place it, and darker on the other.
+  </Tab>
+</Tabs>
+
+<Frame caption="The part-lines show: outlines and part lines on stonework, with ambient occlusion in the corners.">
+  <img src="/shows/part-lines.png" alt="Pixel-art stonework with dark outlines and lighter lines along the joins between blocks" />
+</Frame>
+
+## The palette
+
+With `--palette NAME` (`C`), every pixel becomes a colour of a small palette. This is the step that makes a picture read as pixel art more than any other.
+
+### Which palette
+
+| Palette | Colours |
+| --- | --- |
+| `model` | Fitted to the scene; see below. `--palette-size N`, 16 by default, up to 64. |
+| `pico8`, `sweetie16` | 16 each. |
+| `gameboy` | Four greens. |
+| `hercules`, `hercules-amber` | Black and the green or amber of a Hercules card's monochrome monitor. |
+| `cga` | The four colours of the CGA's 320 x 200 mode in its best-known set: black, cyan, magenta and white. |
+| `ega`, `ega64` | The EGA's 16 colours, or all 64 it can show. |
+| `vga` | The 256-colour default of VGA mode 13h. |
+| `u7` | The 256 colours of Ultima VII by day. The preset's palette. |
+
+### Fitting a palette to the scene
+
+`--palette model` builds one on the CPU, by k-means in OKLab started from colours spread as far apart as possible, so that small but distinct accents get an entry.
+
+It is fitted to the colours that **will be drawn**, not only the ones the model was authored with. Lighting darkens and brightens colours, and a palette without those shades would send a shadowed pink to the nearest dark colour it does have. So with lighting on, each of the scene's colours is included at several light levels from full shadow to full light, and with [ramps](/geometry/lighting#colour-ramps) on, the ramps' shades are what is fitted. The background gets an entry of its own, so that it stays as it is.
+
+### Matching
+
+A pixel takes the entry **nearest** to it. `--palette-match` chooses what nearest means.
+
+| Match | Distance is measured |
+| --- | --- |
+| `perceptual` | In OKLab. The default. |
+| `rgb` | In rgb weighted 0.30, 0.55, 0.15. |
+| `brightness` | By lightness alone, which maps a model onto any palette as a ramp of tones. |
+| `chroma` | By lightness and colourfulness, whatever the hue. |
+| `hue` | With hue counting for more than lightness, so a surface in shade falls to a darker entry of the same hue. |
+
+A palette that is a single ramp, like `gameboy`, cannot match hues. The renderer detects one (its colours lie along one line from dark to light) and matches by lightness alone, with the usual range of lightness stretched over the ramp's.
+
+### Moods and cycling
+
+Two features change what a palette entry **shows** without changing which entry a pixel matched, so nothing in the picture moves or re-dithers.
+
+- `--mood` (`9`): `twilight`, `night`, `rain` or `snow` shift the palette's colours, as 256-colour games did for time of day and weather. Pixels are still matched against the daytime palette. The `u7` palette does not shift by rule: its moods are the game's own palettes for dusk, night, overcast and fog, entry for entry. In the window a change of mood fades in over 1.2 seconds.
+- `--cycle START,LENGTH[,RATE]`: LENGTH entries from START show each other's colours in turn, RATE steps a second (8 by default), as 256-colour games animated water, fire and lights.
+
+## Dither
+
+A colour that lies between two palette entries can be shown as a pattern of both. For each pixel the pass finds the nearest and second-nearest entries and how far the colour lies from one towards the other. A **pattern** gives each pixel a threshold; where the colour lies further along than the threshold, the pixel takes the second entry.
+
+`--dither A` (`D`), from 0 to 1 and 0.5 by default, is how wide a band round the midpoint is mixed. Lower values mix only colours near the midpoint; 0 turns dithering off. A pixel that is exactly a palette colour is never disturbed, and empty background becomes one flat colour, not a checkerboard of two.
+
+### Patterns
+
+`--dither-pattern` chooses the thresholds.
+
+| Pattern | Look |
+| --- | --- |
+| `bayer` | The classic 4 x 4 ordered pattern. |
+| `blue` | A 64 x 64 tile of blue noise: evenly spread dots with no grid or cross-hatching in them. Made on the GPU at start-up by void-and-cluster. |
+| `stipple` | Blue noise in clusters of two by two, which read as dots of ink. |
+| `checker` | A checkerboard: two colours mixed evenly or not at all. |
+| `diagonal` | Diagonal lines that thicken with the tone. |
+| `halftone` | A screen at 45 degrees whose dots grow from the middle of each cell, as in print. |
+| `engraving` | Parallel lines that thicken with the tone and turn to run across each surface's form, from its normal. |
+
+<Frame caption="Three patterns: blue noise fixed to the object, engraved lines that follow each surface's form, and a halftone screen in the EGA's 16 colours.">
+  <img src="/images/dither.png" alt="Three pixel-art scenes side by side showing blue-noise dithering, engraved-line shading and a halftone dot screen" />
+</Frame>
+
+### Dither space
+
+`--dither-space` chooses what the pattern is fixed to. This matters only in motion, and there it matters a great deal: a pattern fixed to the screen stays put while surfaces slide through it, which reads as a dirty window in front of the scene.
+
+| Space | The pattern is laid out |
+| --- | --- |
+| `screen` | From the scene's [anchor](/art/grid#snapping), so it follows pans with the scene. The default. |
+| `world` | On a lattice in the world. |
+| `object` | On a lattice in each object, which then carries its pattern as it moves. This needs the [identity buffer](/raster/outputs#identity). |
+| `view` | On a plane facing the camera that turns only in steps of 45 degrees. |
+
+For the scene-fixed spaces, each pixel finds its surface point from its depth, and the lattice cell that point falls in. The 3D cell is folded onto the 2D pattern so that the six neighbours of a cell land on different pattern cells.
+
+The lattice's cell is an art pixel at the scene's distance, rounded to a power of two so that cells keep their size while the camera moves a little. Where an art pixel laid on the surface is more than a cell across (far off, or seen edge-on) the pattern would only alias into noise, so there it fades out.
+
+### Error diffusion
+
+`--error-diffusion` replaces the pattern with Floyd-Steinberg error diffusion. Each pixel takes its nearest entry and passes what that got wrong to the pixels not yet done: 7/16 to the right, and 3, 5 and 1/16 below.
+
+That is a sequential algorithm, and it still runs on the GPU, as a **wavefront**: one thread per row, each two pixels behind the row above, with a barrier between steps, in bands of as many rows as a thread group holds. It runs as its own pass, `diffuseErrors`, after `styliseArt` has drawn the lines.
+
+## Stability in motion
+
+A pixel whose colour lies near the boundary between two palette entries flips between them from frame to frame as the picture shifts by a hair. Three options deal with that, and two measurements tell you whether they have.
+
+<AccordionGroup>
+  <Accordion title="Hysteresis: --hysteresis" icon="anchor">
+    A pixel keeps the palette entry that bit of the scene had last frame while it is still nearly as close as the nearest: within 1.7 times the nearest's squared distance. "That bit of the scene" is found by the movement of the [anchor](/art/grid#snapping), so with `--snap` on it follows the scene across pans. `Y` in the window; on in the preset.
+
+    It is not applied where nothing is drawn. Under a fixed palette the background is rarely exactly an entry, so whatever a model left behind as it moved away would count as nearly as close, and stay for good.
+  </Accordion>
+  <Accordion title="Surface history: --surface-history" icon="clock-rotate-left">
+    Hysteresis follows pans. Surface history follows turns and moving objects too. Each pixel carries its point in the scene back through the camera's **and its object's** movement to where it was in the last frame, and keeps the entry it had there while that is still nearly as close.
+
+    It counts only where the same instance was there at the same depth, within 4%. The [identity buffer](/raster/outputs#identity) records which instance each art pixel shows and how deep, for this frame and the last. So what the camera's movement uncovers starts afresh.
+  </Accordion>
+  <Accordion title="Snapping and the orthographic camera" icon="border-all">
+    [Snapping](/art/grid#snapping) removes the sub-pixel crawl of a pan at its source. The orthographic camera removes perspective's slow change of scale. Both are in the preset.
+  </Accordion>
+</AccordionGroup>
+
+```sh
+swift run -c release SplatViewer --demo fox --shimmer   # how much a slow pan makes the picture crawl
+swift run -c release SplatViewer --demo fox --flicker   # pixels that flip colour and flip straight back in a slow turn
+```
+
+Check with these, not by eye. On the preset a slow turn of the fox changes 0.19% of pixels per frame, and 0.005% change and change straight back. See [Diagnostics](/reference/diagnostics#shimmer-and-flicker).
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--outlines`, `--no-outlines` | off | Outlines along silhouettes and depth steps. |
+| `--creases` | off | Lines where a surface turns sharply. |
+| `--part-lines` | off | Light and dark lines along folds and steps. |
+| `--palette NAME` | none | The palette; `--palette-size N` for `model`. |
+| `--palette-match MODE` | `perceptual` | How closeness to an entry is measured. |
+| `--mood NAME` | `day` | What the palette's entries show. |
+| `--cycle START,LENGTH[,RATE]` | off | Palette cycling. |
+| `--dither A` | 0.5 | How wide a band between two entries is mixed. |
+| `--dither-pattern NAME` | `bayer` | The threshold pattern. |
+| `--dither-space NAME` | `screen` | What the pattern is fixed to. |
+| `--error-diffusion` | off | Floyd-Steinberg in place of a pattern. |
+| `--hysteresis` | off | Keep last frame's entry near a boundary, across pans. |
+| `--surface-history` | off | The same, following turns and moving objects. |

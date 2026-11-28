@@ -1,0 +1,108 @@
+---
+title: "Level of detail"
+description: "How the renderer decides, before any splat is looked at, which instances and which parts of them to draw and how finely."
+icon: "layer-group"
+---
+
+The geometry passes cost time in proportion to the number of splats they are given, not the number of pixels. So the cheapest splat is one that never reaches the GPU's cull pass. Before each prepare, the CPU walks the scene's instances and decides what to send: which instances are in view, which parts of them, and at what density. The result is the list of [`Instance` records](/pipeline/data#the-scene) the cull pass reads.
+
+This all happens in `Renderer.gpuInstances`.
+
+## Levels
+
+Every model carries several versions of itself, finest first, each a run of splats in the scene's one splat buffer.
+
+<Tabs>
+  <Tab title="Mesh-bound models">
+    A [mesh-bound model](/scene/mesh-bound-models) is built with up to four lattices, each at twice the spacing of the one before. A level is kept only if it has at least a tenth fewer splats than the level before it.
+
+    Because every level covers every triangle on its own, any level is a complete, closed surface.
+  </Tab>
+  <Tab title="Models from files">
+    A cloud of more than 4,096 splats gets coarser levels when it is loaded. Each is the level before it with the splats in every cell of a grid merged into one, the grid twice as coarse each time (up to seven levels, each kept only if it is at least a third smaller).
+
+    A merged splat sits at its cell's centre of mass, with the covariance of the combined spread (by matching second moments) and an opacity that keeps opacity times area the same, never much fainter than what went into it.
+
+    Its **colour** depends on the model. A model painted in at most 256 distinct colours keeps them: the merged splat takes the colour that holds most of its cell, as a pixel artist shrinking a sprite picks a pixel instead of averaging. A model with more colours, a captured scene for instance, is averaged.
+  </Tab>
+</Tabs>
+
+## Choosing a level
+
+A level is good enough when its splats are close enough together on screen. The rule is the same for every model:
+
+> Use the coarsest level whose spacing, in pixels at the distance in question, is at most `--lod-pixels` (3 by default).
+
+The threshold is measured in art-grid pixels, so a larger `--pixel-size` brings coarser levels in sooner. For a model from a file a level's spacing is three times its grid cell, so a level comes in once its cells are about a pixel across.
+
+What differs is which distance is used.
+
+### Per-cluster selection
+
+A scene is often one large instance: a tavern, a desert running to the horizon. One level for the whole of it is wrong at both ends, too coarse in the foreground or too fine far away.
+
+So a mesh-bound model's triangles are grouped into **clusters** of nearby ones when it is built: the triangles are sorted along a Morton curve through the model's bounding box and cut into up to 256 runs of equal size. Every level lays out its splats cluster by cluster in that order, and records where each cluster's splats begin.
+
+Each frame, each cluster:
+
+1. is skipped if its bounding sphere is wholly out of view,
+2. takes the coarsest level that is fine enough at **its own** nearest point,
+3. is merged with its neighbours into one run where they chose the same level, since those splats lie side by side in the buffer.
+
+Clusters at different levels still meet without a gap, because each level covers each triangle completely.
+
+<AccordionGroup>
+  <Accordion title="Posed models" icon="bone">
+    A cluster's sphere is computed in the rest pose. When the model is posed, a vertex skinned by linear blending lies in the convex hull of where each of its bones alone would take it. So the cluster is bounded by a sphere round every one of its bones' copies of the rest sphere, which is what the renderer uses. The spheres are recomputed only when the pose changes.
+  </Accordion>
+  <Accordion title="Hysteresis" icon="arrows-left-right">
+    A cluster sitting on the threshold would flip between two levels as the camera drifts. So a cluster changes level only once the threshold has been passed by 15%: it goes coarser only when the coarser level is well inside the threshold, and finer only when its current level is well outside.
+  </Accordion>
+  <Accordion title="Orthographic cameras" icon="cube">
+    Under an orthographic camera nothing gets smaller with distance, so every cluster of an instance is at the same scale on screen and chooses the same level. Per-cluster selection then only adds the culling. That is the case in the pixel-art preset.
+  </Accordion>
+</AccordionGroup>
+
+`--no-cluster-lod` goes back to one level per instance.
+
+### Per-instance selection
+
+Models from files have no clusters, and take one level for the whole instance. The distance used is halfway from the instance's centre to its near side. Judged by its very nearest point, a model that fills the view would never be coarsened.
+
+## Instance culling
+
+An instance whose bounding sphere lies wholly outside the view is skipped before any of its splats are looked at. The sphere is enlarged by how far the model's widest splat reaches beyond its centre, and the view's side planes are pushed out a few pixels to allow for the [low-pass filter](/geometry/projection#the-low-pass-filter-and-opacity-compensation). The image is unchanged.
+
+`--no-instance-culling` (`4` in the window) turns it off, along with the per-cluster culling.
+
+## A splat budget
+
+`--splat-budget N` caps the number of splats a frame sends to the cull pass. If the choices above add up to more, every choice is made coarser together: the number of splats falls with the square of their spacing, so the pixel threshold is multiplied by the square root of the overshoot, and the choices are made again, up to six times.
+
+This turns `--lod-pixels` from a quality setting into a guarantee on what the geometry passes have to handle, which is what a moving frame's cost depends on.
+
+<Note>
+  The budget counts splats sent to the cull pass, not splats that end up visible. Levels step in factors of about four, so a frame usually lands well under the budget, not on it.
+</Note>
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--no-lod` | on | Draw everything at its finest level. `7` in the window. |
+| `--lod-pixels P` | 3 | The most a level's splats may be apart on screen, in art pixels. |
+| `--no-cluster-lod` | on | One level per instance, not per cluster. |
+| `--splat-budget N` | off | The most splats a frame may send to the cull pass. |
+| `--no-instance-culling` | on | Look at every instance, in view or not. |
+
+## What it buys
+
+Measured with `--benchmark` on an Apple M5 at 3024 x 1890, in the pixel-art preset with a perspective camera, summed over four zoom levels:
+
+| Scene | One level per instance | Per cluster | With a 600,000-splat budget |
+| --- | --- | --- | --- |
+| Desert | 43.1 ms | 35.2 ms | 21.7 ms |
+| Market | 44.0 ms | 39.3 ms | |
+| Mountain pass | 31.8 ms | 30.8 ms | |
+
+Per-cluster selection is not always fewer splats. It also gives near clusters finer levels than the single compromise level did, which is the more correct picture.

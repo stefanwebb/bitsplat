@@ -1,0 +1,132 @@
+---
+title: "Buffers and records"
+description: "The data that flows between passes: what each record holds, which pass writes it and which reads it."
+icon: "database"
+---
+
+The passes talk to each other through a small number of GPU buffers and textures. Knowing them makes the kernels easy to read, because each kernel is little more than a transformation from one record to the next.
+
+```mermaid
+flowchart LR
+    S["Splat<br/>32 bytes, per splat"] --> P["Projected + Surface<br/>per visible splat"]
+    P --> K["Depth key + entry<br/>per visible splat"]
+    K --> E["Tile entries<br/>per splat and tile"]
+    E --> R["Tile ranges<br/>per tile"]
+    R --> X["Pixels<br/>colour, depth, normal, identity"]
+```
+
+## The scene
+
+<ResponseField name="Splat" type="32 bytes per splat">
+  The one record every model is stored as (`GPUSplat` in `SplatCloud.swift`, `Splat` in `Shaders.metal`). Every model's splats, at every level of detail, live in one buffer.
+
+  <Expandable title="Fields">
+    <ResponseField name="position" type="3 floats">
+      The centre, in the model's own space.
+    </ResponseField>
+    <ResponseField name="color" type="4 bytes">
+      Red, green, blue in display space, and opacity.
+    </ResponseField>
+    <ResponseField name="rotation" type="4 x 16-bit">
+      A quaternion. The columns of its rotation matrix are the splat's three axes.
+    </ResponseField>
+    <ResponseField name="scale" type="4 half floats">
+      The extent (a standard deviation) along each axis. A flat splat has zero along its normal. The fourth value is the number of the splat's [colour ramp](/geometry/lighting#colour-ramps); on mesh-bound models its fraction also carries the splat's glow and sheen.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="BoundSplat" type="32 bytes per splat of a mesh-bound model">
+  A splat tied to a triangle instead of a place: the triangle's index, where it lies within the triangle, a 2 x 2 covariance in the triangle's own coordinates, a colour, and its ramp, sheen and glow. The pose pass turns each one into a `Splat` in the scene buffer. See [Mesh-bound models](/scene/mesh-bound-models).
+</ResponseField>
+
+<ResponseField name="Instance" type="per run of splats to draw">
+  What the cull pass needs to place a run of splats: the model-to-view matrix, the matrix that takes normals to view space, the camera's position in model space, where the run starts in the splat buffer and how long it is, flags, the instance's index in the scene, and its model's bounding sphere.
+
+  The CPU writes a fresh buffer of these every time the geometry passes run. With [per-cluster level of detail](/scene/level-of-detail#per-cluster-selection) one instance of a model becomes several records, one per run of clusters drawn at the same level.
+</ResponseField>
+
+## Visible splats
+
+The cull pass appends one slot per splat that can be seen. The slots are in no particular order; each slot's four records sit at the same index in four buffers.
+
+<ResponseField name="Projected" type="32 bytes">
+  The footprint the rasteriser reads: the ellipse's centre in pixels, its conic (three numbers giving r² at any offset from the centre), the r² at which the footprint ends, and the splat's final colour and opacity. Everything that lighting, ramps, harmonics and motion did to the splat is already in that colour.
+</ResponseField>
+
+<ResponseField name="Surface" type="per visible splat">
+  The piece of surface the splat stands for: a plane (three numbers that give its depth at any pixel), its view-space normal packed into 30 bits, the splat's index, its instance's index, and which [detail tile](/raster/edges-and-shapes#detail-tiles) is laid on it. The rasteriser reads it only when it needs a depth, a normal or an identity.
+</ResponseField>
+
+<ResponseField name="Depth key" type="32-bit word">
+  The splat's depth, scaled so that the scene's depth range fills 16 or 24 bits. This is what the sort orders by.
+</ResponseField>
+
+<ResponseField name="Box" type="4 x 16-bit">
+  The footprint's bounding box in pixels, clamped to the viewport.
+</ResponseField>
+
+<ResponseField name="RayGaussian" type="48 bytes, only with --ray-space">
+  The splat as a 3D Gaussian in view space (its centre and the six entries of its inverse covariance), for evaluating it along each pixel's own ray.
+</ResponseField>
+
+## Tile lists
+
+<ResponseField name="Entry" type="2 words while splitting, 1 word when finished">
+  One splat in one region of the screen: the part of its box that lies in the region, in tiles, a byte per edge, and its slot number. The depth sort moves entries, not slot numbers, so its output is already the list for the whole screen. The last splitting round writes only the slot numbers.
+</ResponseField>
+
+<ResponseField name="TileRange" type="2 words per tile">
+  Where a tile's list begins and ends in the finished entries. There are at most 256 x 256 tiles.
+</ResponseField>
+
+<ResponseField name="TileGrid" type="one record">
+  The tile size chosen this frame, the grid's width and height in tiles, whether the exact ellipse test is on, and the entry totals the cull pass gathered for each candidate size.
+</ResponseField>
+
+<ResponseField name="CountState" type="one record per count">
+  A count that only the GPU knows (visible splats, entries after each splitting round) with the indirect-dispatch arguments derived from it. See [A frame, end to end](/pipeline/frame#one-encoder-counts-on-the-gpu).
+</ResponseField>
+
+### Capacity
+
+Buffers are sized when a scene is set, not per frame.
+
+| Limit | Value |
+| --- | --- |
+| Splats over all instances | 8,388,608 (2²³) |
+| Tile entries | Four per splat, at least 4,194,304 and at most 16,777,216, and never fewer than two per splat |
+| Tiles | 256 across and 256 down |
+
+The entry budget is generous on purpose. When a frame's entries do not fit, the GPU [falls back to larger tiles](/geometry/tile-lists#choosing-the-tile-size), and very large tiles make every pixel walk a long list.
+
+## Lighting tables
+
+| Buffer | Size | Written by | Read by |
+| --- | --- | --- | --- |
+| Shadow map | 1024 x 1024 depths | `shadowSplats` | `cullSplats`, `fog` (sunbeams) |
+| Glass map | 1024 x 1024 words: nearest glass depth and colour | `shadowSplats` | `cullSplats`, `fog` |
+| Bounce probes | 64 probes, nine colours each | `gatherBounce` | `cullSplats` |
+| Lamps | One record per lamp, in view space | CPU, each prepare | `cullSplats`, `fog` |
+| Colour ramps | One colour per ramp and shade | CPU, when options change | `cullSplats` |
+| Spherical harmonics | 15 colours per splat, where a model file has them | CPU, at load | `cullSplats` |
+| Occlusion buffer | One depth per 16 x 16 block of pixels | `rasterTiles`, last frame | `cullSplats`, this frame |
+
+## Textures
+
+With the art grid on, the scene is drawn into textures the size of the grid (plus a spare pixel all round), and the image passes work between them.
+
+| Texture | Format | Holds |
+| --- | --- | --- |
+| Scene colour | `rgba16Float` | The blended image. Alpha is how much of the pixel the scene covers, which the sky and the present pass use. |
+| Depth | `r32Float` | View-space depth of the surface the pixel shows; infinity where there is none. |
+| Normal | `rgba16Float` | View-space normal of that surface. The fourth channel is 1 where there is a surface. |
+| Identity | `rgba32Uint`, two of them | Which splat of which instance the pixel shows, and its depth, for this frame and the last. |
+| Chosen entry | `r8Uint`, two of them | The palette entry each pixel took, this frame and the last. |
+| Styled | `bgra8Unorm` | The finished art pixels, after the palette. |
+| Glass | `rgba16Float` | Mean tint and summed thickness of the glass in front of each pixel. |
+| Palette, blue noise | buffers | Up to 256 palette entries; a 64 x 64 blue-noise tile made on the GPU at start-up. |
+
+Each texture that a pass cannot rewrite in place has a spare, and the pass swaps the two when it is done. With supersampling there is a second set of scene textures at twice the grid's resolution.
+
+A caller can also pass its own depth and normal textures to `Renderer.draw` as a `GBuffer`. See [What a pixel reports](/raster/outputs#the-g-buffer).

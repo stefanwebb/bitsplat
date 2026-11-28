@@ -1,0 +1,79 @@
+---
+title: "Mesh-bound models"
+description: "How a triangle mesh becomes a lattice of splats, and how those splats follow the mesh when it is posed."
+icon: "bone"
+---
+
+A mesh-bound model is the renderer's way of drawing a 3D model with splats. It has two parts: a skinned triangle mesh, and splats bound to its triangles. Nothing is trained or optimised. The splats are laid down by rule when the model is built, and rebuilt from the mesh on the GPU whenever the pose changes.
+
+The approach follows GaMeS (Gaussian Mesh Splatting): a splat stores its place in a triangle's own coordinates, so whatever happens to the triangle happens to the splat.
+
+## Covering a mesh with splats
+
+`BoundModel(mesh:spacing:)` covers every triangle with a regular lattice.
+
+<Steps>
+  <Step title="Divide each triangle">
+    A triangle is divided into n x n smaller triangles, with n chosen so that their edges are at most `spacing` long (up to 64). One splat goes at the centre of each small triangle.
+  </Step>
+  <Step title="Shape each splat like its small triangle">
+    A splat is the Gaussian with the same second moments as its small triangle, enlarged by a coverage factor of 2 so that neighbours overlap into a surface that is opaque on its own.
+  </Step>
+  <Step title="Record it in the triangle's coordinates">
+    The splat stores the triangle's index, its position as two barycentric coordinates, and a 2 x 2 covariance in those same coordinates. It stores no position or rotation of its own.
+  </Step>
+</Steps>
+
+Because the lattice is regular, neighbouring triangles are covered evenly and a flat face has no seams.
+
+Several settings on the mesh apply to whatever is added after they are set:
+
+| Setting | Effect |
+| --- | --- |
+| `mesh.smoothing` | A crease angle. Faces meeting at a point that are turned less than this from each other share normals, so they light as one curved surface while sharper edges stay sharp. |
+| `mesh.opacity` | Makes faces translucent, for panes of [glass](/art/water-and-glass#glass). |
+| `mesh.grain` | Multiplies the splat spacing, for backdrops only ever seen from far off. |
+| `mesh.glow` | The share of a face's colour that shows whatever the light does, for things that shine. |
+| `mesh.sheen` | Makes faces shine like [water](/geometry/lighting#sheen). |
+
+A long face is laid as several short ones, because the lattice wastes splats on long thin triangles.
+
+## Posing
+
+`Renderer.setPose` takes one matrix per bone. Posing then takes two compute passes.
+
+<Steps>
+  <Step title="skinVertices: move the mesh">
+    Each vertex has up to four bones and weights. Its posed position is the weighted sum of where each bone alone would carry it (linear blend skinning). Its normal is skinned the same way.
+  </Step>
+  <Step title="rebuildSplats: rebuild every splat">
+    For each bound splat, with the posed triangle's two edges as the columns of a matrix `J`, the splat's centre is the same barycentric point of the new triangle and its covariance is `J C Jᵀ`, where `C` is the stored 2 x 2 covariance.
+
+    That is exact however the triangle has been moved, turned or stretched: the splat stretches with its triangle instead of only rotating with it. The result is taken apart into two axes and extents, with the triangle's normal as the third axis of zero extent, and written into the ordinary splat buffer.
+  </Step>
+</Steps>
+
+After that the rest of the renderer does not know the difference between a posed model and a fixed one. The rest pose is built the same way.
+
+<Note>
+  A splat can be moved, rotated and stretched, but never bent. Where a mesh bends sharply at a joint, the fix is smaller triangles there, not different maths.
+</Note>
+
+### Smooth and flat normals
+
+A triangle is flat, so lit by its own normal every splat on it gets the same shade and the mesh shows as facets. By default each splat instead takes the surface's direction at its own spot, blended from the triangle's three vertex normals, and is tilted to match. Bands of shading then curve across a rounded form instead of zigzagging along triangle edges.
+
+`--flat-normals` (`N` in the window) gives every splat its triangle's one normal again.
+
+## Animation in the demos
+
+The built-in scenes animate by posing: a function from time to bone matrices. A walking fox is twelve bones; the trireme is about 560, one per named part of the ship plus the rows and diagonals of its sea.
+
+```sh
+swift run -c release SplatViewer --demo anemone                        # 105 bones, swaying
+swift run -c release SplatViewer --demo fox --snapshot fox.png --time 2.2
+```
+
+`--step-fps N` holds the scene's clock in steps, so that animation moves at N poses a second as hand-drawn animation does, while the camera stays smooth.
+
+A posed model bumps the scene's version, so every pose change reruns the [geometry passes](/pipeline/frame#geometry-passes). For splats that only need to drift, flicker or sway, [procedural motion](/geometry/projection#procedural-motion) moves them inside the projection pass with no pose at all.

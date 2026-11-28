@@ -1,0 +1,81 @@
+---
+title: "Blending"
+description: "The rasteriser's inner loop: how each pixel walks its tile's list, blends what covers it, and stops as soon as it is opaque."
+icon: "layer-group"
+---
+
+`rasterTiles` is the one pass that runs every frame. It is dispatched with one thread per pixel, in thread groups of 16 x 16 pixels, and each thread does the same thing: find its tile's list, walk it from the front, and stop as early as it can.
+
+## The walk
+
+```mermaid
+flowchart TD
+    A["Find the pixel's tile<br/>and its range of entries"] --> B["Next entry: fetch the splat's footprint"]
+    B --> C{"r² beyond the<br/>footprint's cut-off?"}
+    C -- yes --> B
+    C -- no --> D["alpha = opacity x falloff(r²)"]
+    D --> E["colour += remaining x alpha x splat colour<br/>remaining x= 1 - alpha"]
+    E --> F{"remaining<br/>below 1/255?"}
+    F -- no --> B
+    F -- yes --> G["Write the pixel"]
+    B -- list exhausted --> G
+```
+
+For each entry the pixel reads the splat's 32-byte [footprint](/pipeline/data#visible-splats), takes its own offset `d` from the footprint's centre, and computes `r² = dᵀ Q d` from the conic. If that is beyond the footprint's cut-off the splat does not reach this pixel and the walk moves on. Otherwise the splat's alpha here is its opacity times its falloff at that r², and it is blended over what the pixel has so far:
+
+```
+colour    += remaining x alpha x splatColour
+remaining x= 1 - alpha
+```
+
+`remaining` starts at 1 and is how much of what lies behind still shows through. When it falls below 1/255 nothing further can change an 8-bit pixel, and the walk ends. Whatever remains at the end of the list shows the background.
+
+Colours are blended in display space, as splats are trained and authored.
+
+## Why the early exit matters
+
+A hardware rasteriser cannot do this. Blended geometry has to be drawn back to front, or front to back with every fragment shaded, because the pipeline has no way to say "this pixel is finished". Splats overlap heavily, so most of that work is behind something opaque.
+
+Here a pixel on an opaque model blends the few splats that cover it at the front and stops, however many lie behind. That is the reason for the whole tile-based design, and why the [depth sort](/geometry/sorting) is worth its cost.
+
+<Note>
+  The exit helps a pixel that becomes opaque. A pixel in a gap, at a silhouette, or over a translucent cloud never does, and walks its tile's whole list, mostly rejecting splats that do not reach it. Those pixels are where the rasteriser's time goes on dense scenes. `--view walk` shows them. See [Performance](/reference/performance#where-rasterising-time-goes).
+</Note>
+
+## The surface a pixel shows
+
+Alongside its colour, each pixel remembers the last splat it blended while more than half still showed through. That splat, the one that **carries the pixel past half opacity**, is the surface the pixel shows. Its plane gives the pixel's depth and its normal the pixel's normal.
+
+A pixel that never gets past half has no surface: infinite depth and a zero normal. Everything that reads depth downstream treats it as background.
+
+This single rule is what the [G-buffer](/raster/outputs#the-g-buffer), outlines, fog, water and the identity buffer are all built on. See [What a pixel reports](/raster/outputs).
+
+## One kernel, many rasterisers
+
+The inner loop has a dozen optional parts: hard edges, shaped splats, the depth test, top-k blending, the reorder window, glass, detail tiles, ray-space evaluation and more. Checking a uniform for each on every entry would slow the common case.
+
+So each is a Metal **function constant**, and the kernel is compiled once per combination of features actually in use. A feature that is off is not a branch not taken; it is not in the compiled code at all. `Renderer.rasterKernel` keeps the compiled variants by their feature set and builds a new one the first time a combination is asked for.
+
+| Constant | Adds | Described in |
+| --- | --- | --- |
+| `HARD_EDGES`, `COVERAGE_EDGES` | Flat discs with a crisp or short-ramped rim | [Edges and shapes](/raster/edges-and-shapes) |
+| `SQUARE_SPLATS` | Rectangles and other outlines | [Edges and shapes](/raster/edges-and-shapes#shapes) |
+| `DETAIL_TILES` | A 4 x 4 tile of marks on each splat | [Edges and shapes](/raster/edges-and-shapes#detail-tiles) |
+| `OWNER_TAKES_ALL`, `DEPTH_TEST` | One splat owns the pixel | [Ordering](/raster/ordering#winner-takes-all) |
+| `TOP_K` | Blend only the nearest few surfaces | [Ordering](/raster/ordering#top-k-blending) |
+| `USE_WINDOW`, `TRACK_DEPTH` | The reorder window; per-splat depth at the pixel | [Ordering](/raster/ordering#the-reorder-window) |
+| `RAY_SPACE` | Evaluate splats along the pixel's ray | [Projection](/geometry/projection#variations-on-the-projection) |
+| `GLASS` | Gather glass apart from the blend | [Outputs](/raster/outputs#glass) |
+| `WRITE_OCCLUSION` | Record how deep each block is opaque | [Culling](/geometry/culling#occlusion-culling) |
+
+Features that change only what is written at the end (the depth and normal textures, identities, coverage) are plain uniform flags, since they cost nothing inside the loop.
+
+## Where it draws
+
+The rasteriser writes to whichever target `Renderer.draw` chose:
+
+- the **final target** at full resolution, when no art-grid option or effect is on;
+- the **art grid**, a texture several times coarser, when one is;
+- a texture at **twice the art grid's resolution**, with [supersampling](/art/grid#supersampling).
+
+It does not know which. The projection was already done for that target's size, shift and aspect, so the loop is the same in every case. Rasterising work falls with the square of the pixel size, which is why the pixel-art look is cheap to rasterise even on large scenes.

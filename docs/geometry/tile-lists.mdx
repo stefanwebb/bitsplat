@@ -1,0 +1,81 @@
+---
+title: "Tile lists"
+description: "How the one depth-sorted list becomes a short, ordered list of splats for every small square of the screen."
+icon: "table-cells-large"
+---
+
+A pixel should only have to look at splats that are near it. So the screen is divided into square **tiles**, a few pixels on a side, and each tile gets a list of the splats whose footprints reach it, nearest first. A pixel walks only its own tile's list.
+
+Small tiles make short lists, which is what the rasteriser wants. But a big splat then needs an entry in many tiles. The two stages on this page settle that trade each time the geometry passes run: choose a tile size, then build the lists.
+
+## Choosing the tile size
+
+The grid has at most 256 tiles across and down. That fixes the smallest tile a target can have: 4 pixels on small targets (the art grid, usually), 12 pixels on a target 3024 pixels wide.
+
+Eight candidate sizes are considered: 1, 1.5, 2, 3, 4, 6, 8 and 12 times the smallest.
+
+<Steps>
+  <Step title="The cull pass totals the entries each size would need">
+    As each visible splat is appended, its thread works out how many tiles its bounding box would touch at each of the eight sizes. A thread group adds its totals to the shared ones once per group, not once per splat.
+  </Step>
+  <Step title="gridChoose picks the smallest that fits">
+    A single thread takes the smallest size whose total fits the [entry buffers](/pipeline/data#capacity). If none fits, the whole screen becomes one tile, which always fits and is always slow.
+  </Step>
+</Steps>
+
+"The smallest that fits" was tested against choosing by estimated cost, and won: rasterising costs more per entry on opaque models than on clouds, so no single cost constant is right, and with a constant small enough to be safe the rule picks the smallest size anyway.
+
+`--benchmark` reports the tile size chosen and the number of entries written at each zoom level.
+
+## Building the lists by splitting
+
+The obvious way to bin splats is to scatter each one into its tiles' lists and then sort every list. Both halves are slow on this GPU: scattered writes cost several times a radix pass, and one thread sorting a dense tile's list stalls the frame. So the lists are built by **splitting**, which needs neither.
+
+The depth-sorted entries start as one list for the whole 256 x 256 grid. Each of four rounds splits every region into 4 x 4 children:
+
+```mermaid
+flowchart LR
+    A["1 region<br/>256 tiles a side"] --> B["16 regions<br/>64 a side"] --> C["256 regions<br/>16 a side"] --> D["4,096 regions<br/>4 a side"] --> E["65,536 tiles"]
+```
+
+An entry is copied to each child its box touches, with the box clipped to that child. Copies keep their relative order, so every list stays nearest first, and after four rounds a region is a single tile.
+
+### How a round is laid out
+
+A round writes its output **child number by child number**: first every region's child 0, then every region's child 1, and so on up to 15. Entries of one region stay together in that layout, so a round never needs to know where regions begin or end. It only needs, for each of the 16 child numbers, how many entries come earlier.
+
+Entries are handled in chunks of 256:
+
+| Kernel | Threads | Does |
+| --- | --- | --- |
+| `splitCount` | One per chunk | Counts the copies the chunk makes for each of the 16 child numbers. |
+| `splitScanRuns`, `splitScanChildren`, `splitScanTotals` | Few | Turn the counts into each chunk's first output position for each child number, in levels, like the sort's scans. |
+| `splitWrite` | One per chunk and child number | Copies the chunk's entries that touch that child. |
+
+`splitWrite` reads each chunk sixteen times over, once per child number, so that every thread writes one contiguous run. That looks wasteful and is not: reading the same data many times is nearly free when every thread's share is short, while one thread writing to sixteen places at once is several times slower.
+
+The last round writes only slot numbers, one word per entry, and records where each tile's list starts and ends as it goes. Several threads can contribute to one tile, each widening the tile's range with an atomic minimum and maximum.
+
+## The exact tile test
+
+A bounding box is a loose fit for a slanted ellipse: its corners are tiles the splat never reaches. The last round can test each tile against the ellipse itself, and list the splat only in tiles its footprint actually reaches. The image is the same; the lists are shorter.
+
+The test finds the smallest r² the footprint has anywhere in the rectangle spanned by the tile's pixel centres, erring on the low side for rounding, and compares it with the footprint's cut-off. `splitCount` runs it once per entry and leaves a 16-bit mask of the children that passed for `splitWrite`.
+
+It costs a footprint fetch per entry, a random read, so it only pays where splats span many tiles, which is also where boxes fit worst. The GPU decides each time: the test runs only when the chosen tile size needs eight or more entries per visible splat. `--no-tile-test` (`2` in the window) turns it off altogether.
+
+## What the rasteriser receives
+
+Two buffers: the finished entries (slot numbers, grouped by tile, nearest first within each tile) and a range per tile. A pixel finds its tile by dividing its coordinates by the tile size, reads the range, and walks.
+
+<Tip>
+  `--walk-stats` and `--view walk` show how long those walks are in practice, and where on screen the long ones fall. See [Diagnostics](/reference/diagnostics#walk-stats).
+</Tip>
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--no-tile-test` | on | List splats by bounding box only. |
+
+There are few options here because the GPU makes the decisions. The designs that were tried and dropped for these two stages (atomic scatter, per-tile sorts, carrying shapes in the entries, skipping a round, choosing the size by cost, a sub-tile mask) are recorded in [Performance](/reference/performance#what-was-ruled-out).

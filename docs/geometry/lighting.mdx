@@ -1,0 +1,161 @@
+---
+title: "Lighting"
+description: "How each splat's final colour is worked out in the cull pass: the sun, shadows, lamps, bounce light, materials and colour ramps."
+icon: "sun"
+---
+
+Lighting happens **per splat, in the cull pass**, not per pixel. By the time a splat reaches the rasteriser its colour is final, and a pixel only blends colours that are already lit.
+
+That choice has three consequences worth holding on to:
+
+- Lighting costs time per splat sent to the GPU, and nothing per pixel. A complicated light rig makes moving frames slower and leaves still frames alone.
+- A blended pixel mixes lit colours, never normals. There is no silhouette artefact from lighting a blended normal.
+- Everything has the resolution of the splats. A shadow's edge is as sharp as the lattice is fine, which under a palette is usually as sharp as the picture can show anyway.
+
+<Frame caption="A tree unlit; lit by the sun; with the sun's shadow map; and with bounce light, a warm lamp, ambient occlusion and contact shadows.">
+  <img src="/images/lighting.png" alt="Four renders of a low-poly tree on a mound, each with more lighting than the last" />
+</Frame>
+
+Lighting needs a normal, and only a flat splat has an exact one. It is meant for [mesh-bound models](/scene/mesh-bound-models) and other models made of surface-aligned splats. `--lit` turns it on (`L` in the window); the [pixel-art preset](/art/grid#the-preset) does too.
+
+## The sun
+
+One directional light. A splat's colour is multiplied by
+
+```
+ambient + (1 - ambient) x 1.4 x sun x max(n·l, 0) x sunColour
+```
+
+where `n` is the splat's normal turned to face the camera, and `l` points at the sun.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--ambient LEVEL` | 0.35 | The share of light reaching surfaces that face away: 0 leaves shadows black, 1 removes shading. `,` and `.` in the window. |
+| `--sun S` | 1 | The sun's strength. 0 is a night lit only by the ambient level and the lamps. |
+| `--sun-color R,G,B` | white | The colour of its light. A pale blue makes it a moon. |
+| `--sun-position AZ,EL` | 48, 53 | Azimuth (degrees round from +z towards +x) and elevation. |
+| `--day-length SECONDS` | off | The sun travels its track by the clock: rising, crossing the sky as high as the elevation allows, setting, and a night below the horizon. |
+
+Shading, shadows, highlights, clouds and the sky all follow the sun's position. A low sun is orange and reddens the horizon, and the sun's strength falls to nothing as it sets. With a day length the sun's position is part of the clock, so the geometry passes run every frame.
+
+## Shadows
+
+`--shadows` gives the sun a shadow map, built by two extra passes before the cull pass.
+
+<Steps>
+  <Step title="Stamp every splat into a depth map">
+    The map is 1024 x 1024, orthographic, looking along the sunlight at the scene's bounding sphere. `shadowSplats` visits every splat of every instance at its finest level, in view or not, and writes its depth over the one or two texels round its centre. Each texel keeps the nearest depth by an atomic minimum on the float's bits, whose order matches for positive floats. Only splats with opacity of 0.4 or more cast.
+  </Step>
+  <Step title="Each splat looks itself up">
+    In the cull pass a splat transforms its centre into the map and compares its depth with the map's over a 3 x 3 neighbourhood of texels, for a soft edge. The share of the nine that are no nearer than the splat is how much sun reaches it.
+  </Step>
+</Steps>
+
+The lookup is made a little way out along the splat's normal, further the more the surface slopes away from the sun, so that slopes do not shadow themselves.
+
+Because casters are stamped whether they are in view or not, and always at one level of detail, shadows do not pop as the camera turns or as levels change.
+
+### What else the shadow map gives
+
+<AccordionGroup>
+  <Accordion title="Subsurface light: --subsurface S[,DEPTH]" icon="leaf">
+    The same lookup gives how far the sunlight has travelled through whatever lies in front of the splat. With subsurface on, sunlight that has come through a thin part from behind lights it, wrapped round its shadow side, as it lights leaves, ears and wax. The light fades to a third through DEPTH of the scene's radius (0.1 by default).
+  </Accordion>
+  <Accordion title="Stained light through glass" icon="wine-glass">
+    Glass casts no shadow. Instead a **glass map** is made alongside the shadow map: per texel, the nearest glass splat's depth and colour packed into one word, so that one atomic minimum keeps both. A splat that finds glass between itself and the sun is lit in the glass's colour. See [Glass](/art/water-and-glass#glass).
+  </Accordion>
+  <Accordion title="Sunbeams" icon="cloud-sun">
+    The [fog pass](/art/atmosphere#sunbeams) marches each pixel's ray through the same map, so shadows cast shafts through the haze. `--sunbeams` builds the map even without `--shadows`.
+  </Accordion>
+</AccordionGroup>
+
+Clouds shade the sun too. With the [procedural sky](/art/atmosphere#clouds) on, the sunlight reaching each splat is traced up to the cloud plane and dimmed where there is cloud.
+
+## Lamps
+
+Any number of lamps besides the sun. Positions and sizes are in units of the scene's radius from its centre, so the same lamp suits any model.
+
+| Option | Lamp |
+| --- | --- |
+| `--lamp X,Y,Z[,R,G,B[,RANGE]]` | A point lamp, warm white unless a colour is given, fading out smoothly by RANGE (2.5 by default). |
+| `--spot X,Y,Z,TX,TY,TZ,ANGLE[,COOKIE]` | A spot lamp aimed at a point, with a half-angle in degrees and a soft edge. A cookie (`bars`, `leaves`, `dots` or `window`) is a pattern it throws, as if shone through a cut-out. |
+| `--area X,Y,Z,W,H[,R,G,B]` | A rectangular area lamp facing the scene's centre. It lights each point from the nearest point of its rectangle, which softens its fall-off as a real panel's does, and only from its front. |
+
+A lamp's light falls off as `(1 - d²/range²)²`, reaching exactly zero at its range, times how squarely the surface faces it. Lamps add their light to the splat's own colour.
+
+A scene can carry [lamps of its own](/scene/splats#what-a-scene-can-carry-besides-its-model), placed in world units so that they ride on its bones: a lantern in a hand, a flickering hearth. Each instance of the model has them, up to 64 in all.
+
+Lamps cast no shadows. They do glow in fog: see [Fog](/art/atmosphere#fog).
+
+## Bounce light
+
+`--bounce S` adds soft fill light coloured by the surroundings: green under trees, warm off brick.
+
+A 4 x 4 x 4 grid of probes spans the scene. One thread group per probe walks a sample of up to 65,536 of the scene's splats, taken from each model's coarsest level. Each splat is a small patch giving off its colour, lit by the sun from its side, seen at the solid angle its disc subtends. The probe stores what arrives from every direction as second-order spherical harmonics, nine colours.
+
+In the cull pass every splat adds the probes' irradiance for its normal, interpolated between the eight probes round it, times its own colour and S.
+
+<Note>
+  Nothing blocks bounce light, so it leaks through walls. It is fill light, not global illumination.
+</Note>
+
+## Materials
+
+One material applies to every surface.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--specular S` | off | Physically based highlights from the sun and every lamp, by GGX microfacets (Trowbridge-Reitz distribution, Smith-Schlick shadowing, Schlick Fresnel), with what the surface mirrors of the backdrop or sky added by Fresnel's law. |
+| `--roughness R` | 0.5 | How wide the highlights are. |
+| `--metallic M` | 0 | Metals take their highlights' colour from the surface and lose their diffuse light. |
+| `--clearcoat C` | 0 | A second, sharp lobe over the first. |
+| `--anisotropy A` | 0 | Stretches highlights across or along each splat's longer axis, as on brushed metal or hair. |
+| `--rim S[,R,G,B]` | off | Facing colour: towards the rim, where a surface turns away from the camera, it takes on another colour (white unless given), as velvet or a backlit edge does. |
+
+### Glow
+
+`mesh.glow`, set per face when a model is built, is the share of a face's colour that shows whatever the light does, for things that shine or let light through.
+
+### Sheen
+
+`mesh.sheen`, also per face, makes faces shine like water. They are paler where they lean towards the light, mirror the sky at glancing angles by Fresnel's law, and glint where they throw the light at the camera, under fine moving ripples that only the shading feels. It works with lighting on or off; `--no-sheen` (`;`) turns it off.
+
+## View-dependent colour
+
+A model file's spherical harmonics (degrees 1 to 3) are added to each splat's colour for the direction the camera sees it from, so colour can change with the view as it did in training. `--no-sh` draws the base colour only. Coarser levels of detail and mesh-bound models have none.
+
+## Colour ramps
+
+`--ramps` reduces the model's colours to a few base colours, each with a few shades from dark to light, and draws every splat in a shade of its base colour's ramp. It is how light becomes flat bands instead of gradients, the way pixel artists shade.
+
+<Steps>
+  <Step title="Fit the ramps, on the CPU">
+    The scene's colours are clustered into `--ramp-colors N` base colours (8 by default) by k-means in OKLab. Each gets `--ramp-steps N` shades (4 by default). Every splat is assigned the ramp whose base colour is nearest its own; the ramp's number rides in the splat record.
+  </Step>
+  <Step title="Pick a shade per splat, in the cull pass">
+    With lighting on, the light picks the shade: the more a surface faces the sun, the further up the ramp, in as many flat bands as the ramp has shades. The facing is squared so that the bands spread evenly over a rounded form. Without lighting, the splat takes the shade nearest its own colour.
+  </Step>
+</Steps>
+
+Lamps and highlights step a splat's shade **up its ramp** instead of adding their light, so they never tint it. A lamp lights a palette picture by moving colours along ramps the palette already has.
+
+`--hue-shift DEGREES` (20 by default) turns shades below the base colour towards blue-violet and those above towards yellow, by up to that many degrees at the ramp's ends, instead of only making them darker and lighter.
+
+<Frame caption="The ramps show: an area lamp steps shades up their ramps, never tinting them.">
+  <img src="/shows/ramps.png" alt="A pixel-art scene shaded in flat bands of a few colours" />
+</Frame>
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--lit`, `--no-lit` | off | Shade each splat by its normal. |
+| `--shadows` | off | Shadows from the sun. |
+| `--subsurface S[,DEPTH]` | off | Light through thin parts. |
+| `--bounce S` | off | Bounce light from the probes. |
+| `--flat-normals` | smooth | Light mesh-bound models as facets. See [Mesh-bound models](/scene/mesh-bound-models#smooth-and-flat-normals). |
+| `--no-sheen` | on | Leave water surfaces unshined. |
+| `--no-sh` | on | Ignore a model file's spherical harmonics. |
+| `--ramps` | off | Colour ramps, with `--ramp-colors`, `--ramp-steps` and `--hue-shift`. |
+
+The sun, lamp and material options are in the tables above. Effects that light the drawn image instead of the splats (ambient occlusion, contact shadows, bloom) are on [Light and colour](/art/light-and-colour).

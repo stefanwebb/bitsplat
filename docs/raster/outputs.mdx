@@ -1,0 +1,79 @@
+---
+title: "What a pixel reports"
+description: "Besides a colour, the rasteriser can write each pixel's depth, normal, identity, coverage and glass, for later passes and for a host engine."
+icon: "images"
+---
+
+A pixel's walk ends with more than a colour. The rasteriser knows which splat [carried the pixel past half opacity](/raster/blending#the-surface-a-pixel-shows), and from that splat's record it can say how deep the surface is, which way it faces and what it belongs to. Each of these is written only when something asked for it.
+
+<Frame caption="Colour, depth, normals and walk length for one frame, from --view.">
+  <img src="/images/views.png" alt="A low-poly castle rendered four ways: colour, depth, normals and walk length" />
+</Frame>
+
+## The G-buffer
+
+Depth and normal, per pixel:
+
+- **Depth** is view-space depth, from the surface splat's [plane](/geometry/projection#a-plane-for-depth) evaluated at this pixel. It is exact across the splat's footprint, not one value per splat.
+- **Normal** is the splat's view-space normal, turned to face the camera. Its fourth channel is 1 where the pixel shows a surface.
+
+A pixel with no surface has infinite depth and a zero normal.
+
+### For a host engine
+
+`Renderer.draw` takes an optional `GBuffer`, a pair of textures the size of the target. With one, the scene is drawn plain at full resolution and the two textures are filled alongside the image, for an engine to light, shadow or composite with.
+
+```swift
+let gBuffer = Renderer.makeGBuffer(device: device, width: width, height: height)!
+let commands = renderer.draw(camera: camera, target: colour, gBuffer: gBuffer)
+// gBuffer.depth  : r32Float, view-space depth
+// gBuffer.normal : rgba16Float, view-space normal; a = 1 where there is a surface
+```
+
+`--verify-gbuffer` checks that output against the model: every surface pixel must have a unit normal facing the camera and a depth inside the model's bounds.
+
+### For the art grid
+
+On the art grid the same two textures are written whenever a later pass needs them: outlines, creases and part lines, engraving and scene-fixed dither patterns, hole filling, and every effect that reads depth (ambient occlusion, contact shadows, fog, sunbeams, water).
+
+## Identity
+
+For each pixel that shows a surface: the index of the splat, the index of its instance, and the surface's depth again, as raw bits. Two passes use it.
+
+- **Dither fixed to an object** needs to know which instance a pixel belongs to, to lay its pattern in that object's own space. See [Dither space](/art/stylise#dither-space).
+- **Surface history** needs to know whether the bit of surface a pixel showed last frame is the same one, so it compares instance and depth. See [Stability](/art/stylise#stability-in-motion).
+
+There are two identity textures, this frame's and the last's, and they swap each frame.
+
+## Coverage
+
+On the art grid, the image's alpha channel is how much of the pixel the scene covers: one minus what was left showing through. The [sky](/art/atmosphere#sky) uses it to show through a fringe in proportion, and the [mixed-resolution present](/art/atmosphere#a-smooth-sky-behind-the-art-grid) uses it to find pixels that show only background.
+
+## Glass
+
+With `--glass-below A`, splats less opaque than A are glass. The cull pass marks them by storing their opacity negated, and the rasteriser **does not blend them**. Instead each pixel gathers, over the glass splats that cover it before it turns opaque:
+
+- their mean colour, weighted by alpha, and
+- their summed alpha, a measure of how thick the glass is there.
+
+Those go to a texture of their own. The [glass pass](/art/water-and-glass#glass) then bends the view of what lies behind by the slope of that thickness, and tints it.
+
+## Occlusion
+
+With [occlusion culling](/geometry/culling#occlusion-culling) on, each 16 x 16 thread group agrees, through a threadgroup atomic, on the depth by which all of its pixels had become opaque, and writes it to the occlusion buffer for the next frame's cull pass.
+
+Making each thread group one such block was needed for this, and turned out to be worth about 10% of rasterising time on its own.
+
+## Views
+
+`--view` (`V` in the window) replaces the image with one of the rasteriser's other outputs. They are the quickest way to see what a later pass is working from.
+
+| View | Shows |
+| --- | --- |
+| `color` | The image. |
+| `depth` | The surface's depth, lighter nearer, across the scene's depth range. |
+| `normals` | The surface's normal as a colour. |
+| `sortError` | The image dimmed, with pixels where splats were blended out of depth order over it: red from 0.01% of the scene's depth range, through yellow at 0.1%, to white at 1%. |
+| `walk` | How many list entries the pixel walked, on a log scale: black at 1, white at 4,096. |
+
+On a demo, add `--no-pixel-art` to see a view without the pixel-art finish on top of it.
