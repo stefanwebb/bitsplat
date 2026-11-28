@@ -14,7 +14,7 @@ In the cull pass each visible splat gets a key: its depth along the view axis, s
 key = (depth - nearest) x keyMax / (farthest - nearest)
 ```
 
-`nearest` and `farthest` come from the scene's bounding sphere, clamped to what lies beyond the near plane, so that the key's bits are spent on depths that can actually be drawn. `keyMax` is 2¹⁶ − 1 or 2²⁴ − 1.
+`nearest` and `farthest` come from the scene's bounding sphere, clamped to what lies beyond the near plane, so that the key's bits are spent on depths that can be drawn. `keyMax` is 2¹⁶ − 1 or 2²⁴ − 1.
 
 ## What is sorted
 
@@ -66,7 +66,7 @@ One pass costs about 0.33 to 0.47 nanoseconds per element on an Apple M5: roughl
 
 ## Centre order is not ray order
 
-The sort orders splats by their centres. Where large or slanted splats overlap, the order in which a given pixel's ray actually meets them can differ, and as the camera turns it flips, which shows as popping.
+The sort orders splats by their centres. Where large or slanted splats overlap, the order in which a given pixel's ray meets them can differ, and as the camera turns it flips, which shows as popping.
 
 The sort does not solve that. The rasteriser does, per pixel, with the [depth plane](/geometry/projection#a-plane-for-depth) each splat carries: see [Ordering within a pixel](/raster/ordering). `--sort-error` measures how much of that error is left in the image, and `--view sortError` shows where.
 

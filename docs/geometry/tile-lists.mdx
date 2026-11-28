@@ -58,7 +58,7 @@ The last round writes only slot numbers, one word per entry, and records where e
 
 ## The exact tile test
 
-A bounding box is a loose fit for a slanted ellipse: its corners are tiles the splat never reaches. The last round can test each tile against the ellipse itself, and list the splat only in tiles its footprint actually reaches. The image is the same; the lists are shorter.
+A bounding box is a loose fit for a slanted ellipse: its corners are tiles the splat never reaches. The last round can test each tile against the ellipse itself, and list the splat only in tiles its footprint reaches. The image is the same; the lists are shorter.
 
 The test finds the smallest r² the footprint has anywhere in the rectangle spanned by the tile's pixel centres, erring on the low side for rounding, and compares it with the footprint's cut-off. `splitCount` runs it once per entry and leaves a 16-bit mask of the children that passed for `splitWrite`.
 

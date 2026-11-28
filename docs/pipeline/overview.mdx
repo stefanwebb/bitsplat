@@ -72,7 +72,7 @@ flowchart LR
 
 ## The pixel-art finish
 
-Everything up to the rasteriser is an ordinary, if unusual, splat renderer. The pixel-art look is a second set of options layered on top. It changes what the rasteriser draws (hard-edged discs, a few nearest surfaces per pixel, an orthographic camera) and adds the art-grid passes that follow it.
+Nothing up to the rasteriser is specific to pixel art. The pixel-art look is a second set of options layered on top. It changes what the rasteriser draws (hard-edged discs, a few nearest surfaces per pixel, an orthographic camera) and adds the art-grid passes that follow it.
 
 <Frame caption="The same fox as each layer of the pixel-art look is added. From left: the plain render; drawn on a grid four times coarser; hard-edged splats and the three nearest surfaces per pixel; the full preset, with a 256-colour palette, dithering and the orthographic camera; colour ramps and outlines.">
   <img src="/images/pixel-art-buildup.png" alt="Five renders of a low-poly fox, from smooth to coarse pixels to crisp palette-reduced pixel art with outlines" />

@@ -6,10 +6,10 @@ icon: "expand"
 
 `cullSplats` is the busiest kernel in the renderer. It runs one thread per splat sent to the GPU, and each thread does everything that has to be worked out once per splat per camera move:
 
-1. **Project** the splat to a footprint on screen (this page).
-2. **Cull** it if it cannot contribute to the image ([Culling](/geometry/culling)).
-3. **Light** it and settle its final colour ([Lighting](/geometry/lighting)).
-4. **Append** it to the visible list with a depth key ([Sorting](/geometry/sorting)).
+1. Project the splat to a footprint on screen (this page).
+2. Cull it if it cannot contribute to the image ([Culling](/geometry/culling)).
+3. Light it and settle its final colour ([Lighting](/geometry/lighting)).
+4. Append it to the visible list with a depth key ([Sorting](/geometry/sorting)).
 
 A thread finds which instance its splat belongs to by a binary search over the frame's [instance records](/pipeline/data#the-scene), then calls `projectSplat`.
 

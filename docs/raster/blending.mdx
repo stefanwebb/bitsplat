@@ -54,7 +54,7 @@ This single rule is what the [G-buffer](/raster/outputs#the-g-buffer), outlines,
 
 The inner loop has a dozen optional parts: hard edges, shaped splats, the depth test, top-k blending, the reorder window, glass, detail tiles, ray-space evaluation and more. Checking a uniform for each on every entry would slow the common case.
 
-So each is a Metal **function constant**, and the kernel is compiled once per combination of features actually in use. A feature that is off is not a branch not taken; it is not in the compiled code at all. `Renderer.rasterKernel` keeps the compiled variants by their feature set and builds a new one the first time a combination is asked for.
+So each is a Metal **function constant**, and the kernel is compiled once per combination of features in use. A feature that is off is not a branch not taken; it is not in the compiled code at all. `Renderer.rasterKernel` keeps the compiled variants by their feature set and builds a new one the first time a combination is asked for.
 
 | Constant | Adds | Described in |
 | --- | --- | --- |

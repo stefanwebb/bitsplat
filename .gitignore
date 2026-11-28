@@ -6,3 +6,4 @@ Samples/stress/
 !docs/shows/*.png
 !docs/images/*.png
 !docs/logo/*.png
+.claude/skills/humanizer/

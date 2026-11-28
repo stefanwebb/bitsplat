@@ -20,8 +20,8 @@ By default a splat is a soft blob: `exp(-r²)`, or one of the [polynomial kernel
 
 The disc is solid out to about `r² = 1.55` and gone by `r² = 2.05`, where a Gaussian would have faded to about a sixth, with a narrow linear band between. Two things follow:
 
-- **It looks like geometry.** A lattice of overlapping hard discs reads as a solid surface with a clean silhouette, which is what a pixel-art look needs.
-- **It is faster.** Splats cover less than they do with soft edges, and a pixel turns opaque at the first disc that covers it.
+- It looks like geometry. A lattice of overlapping hard discs reads as a solid surface with a clean silhouette, which is what a pixel-art look needs.
+- It is faster. Splats cover less than they do with soft edges, and a pixel turns opaque at the first disc that covers it.
 
 Hard-edged splats skip [opacity compensation](/geometry/projection#the-low-pass-filter-and-opacity-compensation): a disc is meant to cover what it covers.
 

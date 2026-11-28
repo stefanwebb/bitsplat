@@ -263,9 +263,9 @@ The readout in the corner shows the frame rate, the number of splats in the scen
 
 ### Your own models
 
-**Splat files.** Give the file's path. `.ply` in the standard 3D Gaussian splatting layout (binary, little-endian), `.splat`, and `.spz` versions 1 to 3 are read, with spherical harmonics up to degree 3. `Models/pixel-dino-splats/` holds 28 models to try.
+For a splat file, give the file's path. `.ply` in the standard 3D Gaussian splatting layout (binary, little-endian), `.splat`, and `.spz` versions 1 to 3 are read, with spherical harmonics up to degree 3. `Models/pixel-dino-splats/` holds 28 models to try.
 
-**Meshes.** A mesh becomes splats in code, as the built-in scenes do: build a `SkinnedMesh` from the helpers in `Demos.swift`, or read a `.glb` file with `GLBScene`, and wrap it in a `BoundModel`. There is no command-line option that loads a mesh yet. See [Mesh-bound models](/scene/mesh-bound-models).
+A mesh becomes splats in code, as the built-in scenes do: build a `SkinnedMesh` from the helpers in `Demos.swift`, or read a `.glb` file with `GLBScene`, and wrap it in a `BoundModel`. There is no command-line option that loads a mesh yet. See [Mesh-bound models](/scene/mesh-bound-models).
 
 ### In your own code
 

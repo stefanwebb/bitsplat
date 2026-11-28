@@ -6,7 +6,7 @@ icon: "sun"
 
 Lighting happens **per splat, in the cull pass**, not per pixel. By the time a splat reaches the rasteriser its colour is final, and a pixel only blends colours that are already lit.
 
-That choice has three consequences worth holding on to:
+That choice has three consequences:
 
 - Lighting costs time per splat sent to the GPU, and nothing per pixel. A complicated light rig makes moving frames slower and leaves still frames alone.
 - A blended pixel mixes lit colours, never normals. There is no silhouette artefact from lighting a blended normal.

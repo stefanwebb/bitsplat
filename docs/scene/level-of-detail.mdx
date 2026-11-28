@@ -23,7 +23,7 @@ Every model carries several versions of itself, finest first, each a run of spla
 
     A merged splat sits at its cell's centre of mass, with the covariance of the combined spread (by matching second moments) and an opacity that keeps opacity times area the same, never much fainter than what went into it.
 
-    Its **colour** depends on the model. A model painted in at most 256 distinct colours keeps them: the merged splat takes the colour that holds most of its cell, as a pixel artist shrinking a sprite picks a pixel instead of averaging. A model with more colours, a captured scene for instance, is averaged.
+    Its colour depends on the model. A model painted in at most 256 distinct colours keeps them: the merged splat takes the colour that holds most of its cell, as a pixel artist shrinking a sprite picks a pixel instead of averaging. A model with more colours, a captured scene for instance, is averaged.
   </Tab>
 </Tabs>
 
@@ -82,7 +82,7 @@ An instance whose bounding sphere lies wholly outside the view is skipped before
 This turns `--lod-pixels` from a quality setting into a guarantee on what the geometry passes have to handle, which is what a moving frame's cost depends on.
 
 <Note>
-  The budget counts splats sent to the cull pass, not splats that end up visible. Levels step in factors of about four, so a frame usually lands well under the budget, not on it.
+  The budget counts splats sent to the cull pass, not splats that end up visible. Levels step in factors of about four, so a frame usually lands well under the budget.
 </Note>
 
 ## Options

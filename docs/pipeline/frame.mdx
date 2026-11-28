@@ -72,12 +72,12 @@ The rasteriser runs every frame. Everything after it runs only on the art grid, 
 | 22 | [Present](/art/grid#presenting) | `presentArt`, `presentWithSky` or `presentASCII` | Enlarge the art grid onto the target without smoothing. |
 
 <Tip>
-  The order of steps 11 to 19 is fixed, and it matters. All of them run before the palette, so whatever they add (a fog bank, a bloom halo, a caustic) is matched to the palette and dithered like the rest of the picture. The effects in step 21 run after it, on pixels that are already palette colours.
+  The order of steps 11 to 19 is fixed. All of them run before the palette, so whatever they add (a fog bank, a bloom halo, a caustic) is matched to the palette and dithered like the rest of the picture. The effects in step 21 run after it, on pixels that are already palette colours.
 </Tip>
 
 ## One encoder, counts on the GPU
 
-All of the above goes into one compute command encoder. That has a consequence worth knowing when reading the code: the CPU never learns how many splats survived culling or how many tile entries a frame needs, because it has encoded the later passes before the earlier ones have run.
+All of the above goes into one compute command encoder. As a result, the CPU never learns how many splats survived culling or how many tile entries a frame needs, because it has encoded the later passes before the earlier ones have run.
 
 So counts live on the GPU. `cullSplats` adds to a shared count with an atomic add; a one-thread kernel, `countPrepare`, then turns the count into the arguments later passes are dispatched with, and those passes use indirect dispatch. `CountState` in `GPUSort.swift` is the record that carries a count and its dispatch arguments. The sort and every splitting round work the same way, each leaving a `CountState` for the next.
 

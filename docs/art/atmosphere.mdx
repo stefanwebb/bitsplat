@@ -26,7 +26,7 @@ The sky is a gradient from the horizon up to the zenith and down to the ground, 
 
 The sky follows [the sun](/geometry/lighting#the-sun): it reddens at the horizon when the sun is low and darkens to night when it has set.
 
-With the sky on, it also becomes what surfaces **reflect**. Splats with [highlights](/geometry/lighting#materials) and water with a [sheen](/geometry/lighting#sheen) mirror the sky in the cull pass instead of the plain backdrop, and the [water pass](/art/water-and-glass#water) reflects it where its ray march finds nothing.
+With the sky on, it also becomes what surfaces reflect. Splats with [highlights](/geometry/lighting#materials) and water with a [sheen](/geometry/lighting#sheen) mirror the sky in the cull pass instead of the plain backdrop, and the [water pass](/art/water-and-glass#water) reflects it where its ray march finds nothing.
 
 <Note>
   Under the orthographic camera the sky is still drawn along a perspective camera's rays. Parallel rays would all see one point of it.
@@ -54,7 +54,7 @@ Clouds cast shadows. In the cull pass, the sunlight reaching each splat is trace
 
 `--fog D` adds exponential height fog. Its density is D per scene radius at and below a base height, thinning to a third over `--fog-falloff H` radii of height.
 
-The fog along each pixel's ray is **integrated exactly**, in closed form, from the camera to the pixel's surface. Where a pixel shows no surface the integral runs on into the distance, so mist does not stop at the model's edge. It lies over the scene's water, if there is any.
+The fog along each pixel's ray is integrated exactly, in closed form, from the camera to the pixel's surface. Where a pixel shows no surface the integral runs on into the distance, so mist does not stop at the model's edge. It lies over the scene's water, if there is any.
 
 | Option | Default | Effect |
 | --- | --- | --- |

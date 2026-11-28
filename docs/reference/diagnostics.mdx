@@ -28,9 +28,9 @@ toadstool.ply: 29656 splats, 735-29656 visible, up to 2877051 tile entries; cull
 
 Renders from several viewpoints and checks the GPU's work against a CPU reference:
 
-- **Culling**: the set of splats that reached the visible list is the set that should have.
-- **Depth order**: the sorted entries are in order of their keys.
-- **Tile lists**: every tile's list holds exactly the splats that reach it, nearest first, with the exact tile test allowed its rounding.
+- Culling: the set of splats that reached the visible list is the set that should have.
+- Depth order: the sorted entries are in order of their keys.
+- Tile lists: every tile's list holds exactly the splats that reach it, nearest first, with the exact tile test allowed its rounding.
 
 Run it with the options you changed. It honours them all: `--kernel linear`, `--grid 4 --spin`, `--splat-budget`, `--perspective`.
 
@@ -139,7 +139,7 @@ Two measurements of how steady the picture is in motion. They are for the [pixel
     fox demo: turning 0.0015 rad a frame for 60 frames, 0.187% of pixels changed per frame and 0.005% changed and changed straight back
     ```
 
-    Turns the camera slowly. A turn legitimately changes pixels, so the second figure is the one that matters: pixels that change and change **straight back** on the next frame. That is what the eye reads as flicker.
+    Turns the camera slowly. A turn legitimately changes pixels, so judge by the second figure: pixels that change and change straight back on the next frame. That is what the eye reads as flicker.
   </Tab>
 </Tabs>
 

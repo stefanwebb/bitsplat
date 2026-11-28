@@ -12,8 +12,6 @@ Most of the pipeline's shape is a consequence of a few measurements. This page c
 
 ## What this GPU is fast and slow at
 
-These measurements explain most of the design decisions.
-
 | Operation | Measured | Consequence |
 | --- | --- | --- |
 | One thread walking a long list | About 15 million items a second | Anything where a single thread handles a whole tile's or region's list stalls on dense regions. |
@@ -44,7 +42,7 @@ Three design rules follow, and you can see each one all over the kernels:
 
 The [geometry passes](/pipeline/frame#geometry-passes) run when something moves; the rasteriser runs every frame. On the galaxy, framed, a moving frame is 15.2 ms and a still one 2.5 ms.
 
-The geometry passes scale with **splats, not pixels**. At low resolution the galaxy's moving frames cost almost as much as at full resolution. That is why [level of detail](/scene/level-of-detail) and culling are worth more than a smaller window, and why an animated scene costs as much with the camera still as moving.
+The geometry passes scale with splats, not pixels. At low resolution the galaxy's moving frames cost almost as much as at full resolution. That is why [level of detail](/scene/level-of-detail) and culling are worth more than a smaller window, and why an animated scene costs as much with the camera still as moving.
 
 ### Where rasterising time goes
 
@@ -109,7 +107,7 @@ Each of these was built or measured, and lost. They are here so that the next go
     Three rounds suffice when tiles are large, but that never applied in any benchmark case. Choosing the tile size by estimated cost picked larger tiles and was slower or no faster everywhere, because no single cost constant suits both clouds and opaque models.
   </Accordion>
   <Accordion title="Choosing each splat's palette colour in the cull pass" icon="palette">
-    Deciding palette colours per splat, with a dither threshold of each splat's own, made flicker worse, not better: pixels changing and changing straight back rose from 0.005% to 0.016% on the fox and from 0.028% to 0.076% on the castle. The per-pixel path with snapping and hysteresis is already steadier.
+    Deciding palette colours per splat, with a dither threshold of each splat's own, made flicker worse: pixels changing and changing straight back rose from 0.005% to 0.016% on the fox and from 0.028% to 0.076% on the castle. The per-pixel path with snapping and hysteresis is already steadier.
   </Accordion>
   <Accordion title="Porting other papers' kernels as published" icon="file-lines">
     3D Convex Splatting renders 4.6 to 5.4 times slower than standard splatting in its own results. StopThePop's three-level queue depends on NVIDIA warp intrinsics. The 2D Gaussian Splatting ray-splat intersection runs at 40 to 60% of standard speed. None was ported as is; the ideas were taken instead.
