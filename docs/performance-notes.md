@@ -119,6 +119,10 @@ The splatting literature's defocus is closed-form: a splat seen through a lens i
 
 The reason is that this content is surfaces of overlapping opaque splats. Blurring is linear, and blending front to back is not: many faint, widened splats one over another close up again, so a blurred edge stays nearly solid out to where it should have faded, and things in front of the focus come out as fat blobs. A trained scene has that built into its opacities; an authored one does not. The effect that was kept gathers on the drawn image instead (`--dof`), which scored 4 to 8 dB above no blur on the same test.
 
+### A Kuwahara filter before the palette
+
+A 2026 non-photorealistic pipeline for splats abstracts the picture with a Kuwahara filter (each pixel takes the mean of whichever of the four square regions meeting at it varies least) before finding edges. Tried as a scene effect before the palette, hoping the flattening would also steady the palette match: it doubled flicker instead (pixels changing and changing straight back: castle 0.028% to 0.063%, meadow 0.090% to 0.183%, market 0.54% to 1.12%, at a radius of one art pixel). Which region varies least is a discontinuous choice, and it flips as the picture moves. Not kept.
+
 ### Choosing each splat's palette colour in the cull pass
 
 The 2026 pixel-art material suggests deciding palette colours per splat, with a dither threshold of each splat's own, so that colour decisions ride on the surface and cannot crawl per pixel. Implemented (each splat took its nearest entry, or its second nearest by a hashed threshold, before rasterising) and measured with `--flicker` on the pixel-art preset at 960x600: it made pixels that change and change straight back more common, not less (fox 0.005% to 0.016%, castle 0.028% to 0.076%, tavern 0.208% to 0.259%, meadow 0.091% to 0.128%), and with dithering off it was neutral on the fox and still worse on the castle (0.004% to 0.008%). The splat-sized dither patches change with coverage, and the per-pixel path, with the orthographic camera, snapping and hysteresis, is already very stable. Not kept.

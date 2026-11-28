@@ -66,6 +66,13 @@ Each entry names the papers the idea came from by their citation keys in `index.
 
 ## Not kept
 
+### A Kuwahara filter before the palette
+
+- **From:** `na2026b` (a three-stage non-photorealistic post-process for splats: a Kuwahara filter abstracts colour into painterly regions before edges are found).
+- **Built:** the classic filter as a scene effect before the palette: each art pixel takes the mean of whichever of the four square regions meeting at it varies least. The hope was that flattening detail would also steady the palette match.
+- **Measured:** `--flicker` on the pixel-art preset at 960x600, pixels changing and changing straight back, without and with a radius of 1: fox 0.005% to 0.013%, castle 0.028% to 0.063%, meadow 0.090% to 0.183%, market 0.54% to 1.12%. A radius of 2 was no better.
+- **Verdict:** not kept. Which region varies least is a choice, and it flips from frame to frame as the picture moves, taking a whole patch's colour with it. The existing clean-up (`--clean-pixels`) and hysteresis do the steadying without that.
+
 ### Depth of field by widening each splat's footprint
 
 - **From:** `dai2026j`.
