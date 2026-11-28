@@ -55,6 +55,8 @@ The lookup is made a little way out along the splat's normal, further the more t
 
 Because casters are stamped whether they are in view or not, and always at one level of detail, shadows do not pop as the camera turns or as levels change.
 
+Nothing in the map depends on the camera, so it is kept from frame to frame while the scene, the sun and any procedural motion stay as they were, and a camera move in a still scene does not make it again. The bounce-light probes are kept the same way. `--no-light-cache` makes both afresh on every camera move.
+
 ### What else the shadow map gives
 
 <AccordionGroup>

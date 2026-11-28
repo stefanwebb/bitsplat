@@ -1837,6 +1837,17 @@ final class Renderer {
     private static let shadowSize = 1024
     private var shadowBuffer: MTLBuffer?
     private var shadowFrame: (viewToLight: simd_float4x4, bias: Float, glassScale: Float)?     // how the last shadow map was made
+    /// What a shadow map or a set of bounce-light probes was made from:
+    /// everything they depend on, which the camera is not part of.
+    private struct LightKey: Equatable {
+        var scene: Int
+        var light: SIMD3<Float>
+        var clock: Float
+        var motion: SIMD3<Float>
+        var glassBelow: Float
+    }
+    private var shadowMadeFor: LightKey?
+    private var bounceMadeFor: LightKey?
     private var glassMap: MTLBuffer?            // per shadow-map texel: the nearest glass's depth and colour
     private var glass: MTLTexture?              // per pixel: the tint and thickness of glass in front
     private lazy var glassKernel = try? makeKernel("glass")
@@ -1958,6 +1969,21 @@ final class Renderer {
         uniforms.shadowBias = 3 / texels
         uniforms.glassDepthScale = 65535 / (2 * radius + 1e-6)
         shadowFrame = (uniforms.viewToLight, uniforms.shadowBias, uniforms.glassDepthScale)
+        defer {
+            if !options.shadows && !options.effects.needsShadowMap { uniforms.shadowBias = .infinity }
+            if !options.shadows && options.effects.needsShadowMap && options.subsurface == 0 { uniforms.shadowSize = 0 }     // the map is only wanted for how thick things are
+            uniforms.subsurface = options.subsurface
+            uniforms.subsurfaceDepth = options.subsurfaceDepth * radius
+        }
+        // The map is of the scene as the sun sees it, which the camera has no
+        // part in: while neither the scene nor the sun has changed, the one
+        // made for an earlier frame is still right, and a camera move need
+        // not stamp every splat again.
+        let made = LightKey(scene: sceneVersion, light: towards, clock: options.motion != .none ? time : 0,
+                            motion: SIMD3(Float(options.motion.code), options.motionSpeed, options.motionAmount),
+                            glassBelow: options.effects.glassBelow)
+        if options.cacheLightMaps, shadowMadeFor == made { return }
+        shadowMadeFor = made
         var count = UInt32(side * side), instanceCount = UInt32(placed.count), total = UInt32(first)
         var far = Float.infinity.bitPattern, none = UInt32.max
         encoder.setComputePipelineState(clear)
@@ -1977,10 +2003,6 @@ final class Renderer {
         encoder.setBytes(&instanceCount, length: 4, index: 4)
         encoder.setBytes(&total, length: 4, index: 5)
         encoder.dispatchThreads(MTLSize(width: first, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-        if !options.shadows && !options.effects.needsShadowMap { uniforms.shadowBias = .infinity }
-        if !options.shadows && options.effects.needsShadowMap && options.subsurface == 0 { uniforms.shadowSize = 0 }     // the map is only wanted for how thick things are
-        uniforms.subsurface = options.subsurface
-        uniforms.subsurfaceDepth = options.subsurfaceDepth * radius
     }
 
     /// Every lamp as the shaders read it. The command line's lamps are placed
@@ -2036,6 +2058,10 @@ final class Renderer {
             first += level.count
         }
         guard let instanceBuffer = placed.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
+        // Like the shadow map, the probes hold nothing the camera changes.
+        let made = LightKey(scene: sceneVersion, light: lightDirection, clock: 0, motion: .zero, glassBelow: 0)
+        if options.cacheLightMaps, bounceMadeFor == made { return }
+        bounceMadeFor = made
         var instanceCount = UInt32(placed.count)
         var sampling = SIMD2(UInt32(first), UInt32(max(1, first / 65_536)))
         var sun = lightDirection
