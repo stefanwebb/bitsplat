@@ -21,6 +21,12 @@ struct RenderOptions: Equatable {
     /// splat is cut where its alpha is still 4.7/255; 5.54 cuts it at 1/255,
     /// for softer edges and 38% more area.
     var cutoff: Float = 4
+    /// The shape a soft splat falls off by: the Gaussian, or a polynomial in
+    /// r² that reaches zero at its own edge (r² = 2 linear, 3 quadratic),
+    /// holding as much in total and peaking at the same opacity. Hard-edged
+    /// splats are unaffected.
+    var kernel = Kernel.gaussian
+    enum Kernel: String, CaseIterable { case gaussian, linear, quadratic }
     /// Shade each splat by its normal with one directional light. Off by
     /// default: models usually come with their shading painted in, and only
     /// flat splats have a meaningful normal.
@@ -56,7 +62,7 @@ struct RenderOptions: Equatable {
     var show = Show.color
 
     enum Show: UInt32, CaseIterable {
-        case color, depth, normals, sortError
+        case color, depth, normals, sortError, walk
     }
 
     /// Each pixel holds back four splats so that it can blend them in the
@@ -80,6 +86,13 @@ struct RenderOptions: Equatable {
     /// `lodPixels` apart on screen.
     var levelOfDetail = true
     var lodPixels: Float = 3
+    /// On mesh-bound models, choose the level per cluster of nearby
+    /// triangles by its own distance (and skip clusters out of view),
+    /// instead of one level for the whole instance.
+    var clusterLOD = true
+    /// The most splats a frame may send to the cull pass: past it, every
+    /// level choice is made coarser together until it fits. 0 for no limit.
+    var splatBudget = 0
     /// On mesh-bound models, light each splat by the surface's direction at
     /// its own spot, blended across its triangle, instead of the triangle's
     /// one flat normal. Off, the mesh shows as facets.
@@ -167,7 +180,7 @@ struct RenderOptions: Equatable {
 
     /// Bit flags as the shaders read them. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 {
-        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0) | (sheen ? 1024 : 0) | (radialSort ? 8192 : 0) | (raySpace && !orthographic ? 16384 : 0) | (effects.sky.on ? 65536 : 0) | pixel.flags
+        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (kernel == .linear ? 262144 : kernel == .quadratic ? 524288 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0) | (sheen ? 1024 : 0) | (radialSort ? 8192 : 0) | (raySpace && !orthographic ? 16384 : 0) | (effects.sky.on ? 65536 : 0) | pixel.flags
     }
 
     /// One line per option, for the viewer's overlay.
@@ -224,6 +237,11 @@ struct RenderOptions: Equatable {
             }
             show = choice
         case "--window": sortWindow = true
+        case "--kernel":
+            guard let name = value(), let choice = Kernel(rawValue: name) else {
+                throw LoadError("--kernel expects one of: \(Kernel.allCases.map(\.rawValue).joined(separator: ", "))")
+            }
+            kernel = choice
         case "--no-instance-culling": cullInstances = false
         case "--no-backface-culling": cullBackFaces = false
         case "--occlusion-culling": occlusionCulling = true
@@ -282,6 +300,10 @@ struct RenderOptions: Equatable {
             guard let v = Float(value() ?? ""), (0...64).contains(v) else { throw LoadError("--min-splat-pixels expects a size from 0 to 64 pixels") }
             minSplatPixels = v
         case "--no-lod": levelOfDetail = false
+        case "--no-cluster-lod": clusterLOD = false
+        case "--splat-budget":
+            guard let v = value().flatMap({ Int($0) }), v >= 0 else { throw LoadError("--splat-budget expects a number of splats") }
+            splatBudget = v
         case "--lod-pixels":
             guard let v = Float(value() ?? ""), (0.1...64).contains(v) else { throw LoadError("--lod-pixels expects a spacing between 0.1 and 64 pixels") }
             lodPixels = v
@@ -303,7 +325,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--stable-order SHARE] [--ray-space] [--orthographic] [--perspective] [--no-pixel-art] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--sun-color R,G,B] [--sun-position AZIMUTH,ELEVATION] [--day-length SECONDS] [--shadows] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--kernel gaussian|linear|quadratic] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError|walk] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--no-cluster-lod] [--splat-budget N] [--flat-normals] [--no-sheen] [--radial-sort] [--stable-order SHARE] [--ray-space] [--orthographic] [--perspective] [--no-pixel-art] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--sun-color R,G,B] [--sun-position AZIMUTH,ELEVATION] [--day-length SECONDS] [--shadows] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {

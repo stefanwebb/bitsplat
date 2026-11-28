@@ -371,6 +371,8 @@ struct Instance {
 #define FLAG_SH 32768u         // add each splat's higher spherical-harmonic bands to its colour
 #define FLAG_SKY 65536u        // the procedural sky is what surfaces mirror, and its clouds shade them
 #define FLAG_COVERAGE 131072u  // write how much of each pixel is covered in the image's alpha
+#define FLAG_KERNEL_LINEAR 262144u      // soft splats fall off as max(0, 1 - r^2 / 2) instead of exp(-r^2)
+#define FLAG_KERNEL_QUADRATIC 524288u   // or as max(0, 1 - r^2 / 3)^2
 
 // A splat's spherical-harmonic coefficients of degrees 1 to 3, rgb each.
 // Must match SplatCloud.shStride (48 halves).
@@ -411,6 +413,7 @@ struct RayGaussian {
 #define SHOW_DEPTH 1u
 #define SHOW_NORMALS 2u
 #define SHOW_SORT_ERROR 3u
+#define SHOW_WALK 4u         // the depth texture receives how many list entries the pixel walked
 
 // The rasteriser is compiled once per combination of these, so that a
 // feature that is off costs nothing.
@@ -453,6 +456,30 @@ struct Projected {
     float cut;             // the footprint ends where r^2 exceeds this
     half4 color;       // rgb (display space), a = opacity
 };
+
+// A soft splat's alpha at r^2, as a share of its opacity. The Gaussian
+// exp(-r^2) never reaches zero, so its footprint is cut where it is still
+// visible and every pixel costs an exponential. The polynomial kernels reach
+// exactly zero at r^2 = 2 (linear) or 3 (quadratic), which is where they are
+// cut: no step at the rim, no exponential, and a footprint about half or
+// three quarters of the Gaussian's at the default cut-off of 4. Each holds
+// as much as the Gaussian in total (the integral of (1 - r^2/c)^b over the
+// plane is pi c / (b + 1), and of exp(-r^2) pi), so a surface keeps its
+// weight; they peak at 1, so an opaque splat still closes a pixel.
+static inline float kernelFalloff(float r2, uint flags) {
+    if (flags & FLAG_KERNEL_LINEAR) return max(1.0 - 0.5 * r2, 0.0);
+    if (flags & FLAG_KERNEL_QUADRATIC) { float t = max(1.0 - r2 / 3.0, 0.0); return t * t; }
+    return exp(-r2);
+}
+
+// Where a soft splat of this opacity stops being visible (alpha 1/255), and
+// where its kernel ends at the latest.
+static inline float kernelCut(float opacity, uint flags, bool opacityAware) {
+    float a = max(255.0 * opacity, 1e-6);
+    if (flags & FLAG_KERNEL_LINEAR) return opacityAware ? 2.0 * (1.0 - 1.0 / a) : 2.0;
+    if (flags & FLAG_KERNEL_QUADRATIC) return opacityAware ? 3.0 * (1.0 - rsqrt(a)) : 3.0;
+    return opacityAware ? log(a) : INFINITY;
+}
 
 #define SORT_GROUP 256u    // threads per group; equals SORT_RADIX so thread t owns digit t
 #define SORT_RADIX 256u
@@ -791,7 +818,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // everywhere, or if the bounding box of its ellipse misses the viewport.
     float cut = u.maxCut;
     if (u.flags & (FLAG_HARD | FLAG_OWNER)) cut = min(cut, HARD_EDGE + HARD_BAND);
-    else if (u.flags & FLAG_OPACITY_CUT) cut = min(cut, log(255.0 * opacity));
+    else cut = min(cut, kernelCut(opacity, u.flags, u.flags & FLAG_OPACITY_CUT));
     if (cut <= 0.0) return false;
     // A rectangle is as wide as the ellipse along each axis, so its corners
     // lie on the ellipse of twice the r^2. The footprint kept here stays an
@@ -1681,7 +1708,9 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
     float3 glassTint = float3(0);      // summed, weighted by alpha
     float glassThickness = 0.0;
 
+    uint walked = 0;        // list entries this pixel looked at, for SHOW_WALK
     for (uint i = range.x; i < range.y; i++) {
+        walked++;
         uint slot = entrySlots[i];
         Projected p = projected[slot];
         float2 d = point - p.centre;
@@ -1721,7 +1750,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         // Coverage edges: solid where the Gaussian is above about a quarter,
         // gone below a sixth, with a short smooth ramp between, which keeps
         // surfaces hard-edged without the rim aliasing of a crisp disc.
-        float falloff = HARD_EDGES ? (COVERAGE_EDGES ? smoothstep(0.16, 0.30, exp(-r2)) : saturate((HARD_EDGE + HARD_BAND - r2) / (2.0 * HARD_BAND))) : exp(-r2);
+        float falloff = HARD_EDGES ? (COVERAGE_EDGES ? smoothstep(0.16, 0.30, exp(-r2)) : saturate((HARD_EDGE + HARD_BAND - r2) / (2.0 * HARD_BAND))) : kernelFalloff(r2, u.flags);
         if (GLASS && float(p.color.a) < 0.0) {
             // A glass splat is not blended: it tints what lies behind it and
             // adds to how thick the glass is here, which the glass pass then
@@ -1880,7 +1909,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         }
         if (u.flags & FLAG_GBUFFER) {
             // Measuring sort error borrows the depth texture for the raw figure.
-            depthTarget.write(float4(TRACK_DEPTH && u.show == SHOW_SORT_ERROR ? error : depth), pixel);
+            depthTarget.write(float4(TRACK_DEPTH && u.show == SHOW_SORT_ERROR ? error : u.show == SHOW_WALK ? float(walked) : depth), pixel);
             normalTarget.write(float4(normal, solid ? 1 : 0), pixel);
         }
         if (TRACK_DEPTH && u.show == SHOW_SORT_ERROR) {
@@ -1894,6 +1923,9 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
             color = float3(1.0 - 0.9 * saturate((depth - u.depthNear) / (u.depthFar - u.depthNear)));
         } else if (solid && u.show == SHOW_NORMALS) {
             color = normal * 0.5 + 0.5;
+        } else if (u.show == SHOW_WALK) {
+            // Entries walked, on a log scale: black at 1, white at 4096.
+            color = float3(saturate(log2(float(max(walked, 1u))) / 12.0));
         } else if (u.show != SHOW_COLOR) {
             color = u.background.rgb;
         }

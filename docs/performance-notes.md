@@ -92,6 +92,27 @@ The tile size is the smallest that fits the entry buffers. The alternative tried
 
 With the build cost set from the galaxy's measurements (worth 175 pixels of rasterising), it chose larger tiles for big splats and was slower or no faster in every case: for example 25 graveyards at one zoom level went from 13.2 to 15.8 ms per moving frame, because entries fell from 7.0M to 4.3M (saving about 0.9 ms of building) while rasterising rose by 3.5 ms. Rasterising costs more per entry and pixel on opaque models than on the galaxy, by about 3.5 times, so no single constant is right; and with a constant small enough to be safe the rule picks the smallest size anyway. The smallest size that fits is already the best simple rule here.
 
+### Chunked blending of dense tiles
+
+Three 2026 papers (HiGS, Ryu and Yoo, CaT-GS; see `reports/Gaussian splatting 2026 papers.md`) split a long tile list into chunks blended in parallel and composited in order. Measured first with `--walk-stats`, which reports per-pixel walk lengths at the benchmark's zoom levels:
+
+| Scene, framed (zoom 1) at 3024x1890 | Mean entries walked | Longest | Steps past each pixel's 256th | Block time in the top 1% of 16x16 blocks |
+| --- | --- | --- | --- | --- |
+| 25 graveyards (`halloween-wraith.ply --grid 5`) | 41.8 | 12,089 | 64.9% | 38.3% |
+| galaxy | 15.6 | 2,690 | 23.8% | 31.5% |
+| meadow, plain render | 22.5 | 1,954 | 22.3% | 19.9% |
+
+So there is a tail on game content, not only the galaxy, and it is costly: capping every walk at 256 entries (a wrong image, as an upper bound on any gain) took the graveyards' still frame from 8.89 to 1.89 ms and the galaxy's from 2.52 to 1.48 ms. But the tail is total work, not imbalance: two thirds of all steps on the graveyards come after a pixel's 256th, and pixels walk them because almost nothing they meet covers them (a mean of 2 overlapping splats per pixel against 42 entries walked; at most 319 overlapping against 12,089 walked). They are pixels in gaps and at silhouettes, which never become opaque and so walk the whole list of their tile. Chunking moves that work to other threads without removing any of it, and the GPU is already full, so it was not built. Two attempts to make each wasted step cheaper failed:
+
+- **A sub-tile mask per entry**: the last splitting round recorded which of the tile's 4 x 4 sub-cells each entry's ellipse reaches, so a pixel could skip an entry with one 16-bit load instead of fetching its footprint. Still frames barely moved (graveyards 8.89 to 8.07 ms) and computing the masks, a footprint fetch and 16 tests per finished entry, doubled moving frames (galaxy 61.7 to 123.5 ms summed). The step itself, not the fetch, is what costs.
+- **Fetching the next entry while blending this one** (a one-deep software pipeline in the raster loop): much slower (graveyards' still frame 8.89 to 14.97 ms), presumably because the extra live registers cut occupancy, which is how this GPU hides load latency in the first place.
+
+What would remove the work is smaller tiles (fewer entries that miss a pixel), which at 3024 pixels wide needs a fifth splitting round; that was not tried.
+
+### Choosing each splat's palette colour in the cull pass
+
+The 2026 pixel-art material suggests deciding palette colours per splat, with a dither threshold of each splat's own, so that colour decisions ride on the surface and cannot crawl per pixel. Implemented (each splat took its nearest entry, or its second nearest by a hashed threshold, before rasterising) and measured with `--flicker` on the pixel-art preset at 960x600: it made pixels that change and change straight back more common, not less (fox 0.005% to 0.016%, castle 0.028% to 0.076%, tavern 0.208% to 0.259%, meadow 0.091% to 0.128%), and with dithering off it was neutral on the fox and still worse on the castle (0.004% to 0.008%). The splat-sized dither patches change with coverage, and the per-pixel path, with the orthographic camera, snapping and hysteresis, is already very stable. Not kept.
+
 ## Smaller findings
 
 - Laying the radix sort's count table out group by group, not digit by digit, saved 0.6 to 1.4 ms per moving frame.
@@ -99,3 +120,5 @@ With the build cost set from the galaxy's measurements (worth 175 pixels of rast
 - Folding the tile-size measurement into the cull pass saved about 1 ms.
 - Recording each tile's range during the final split, instead of writing a tile number per entry and scanning for boundaries, saved about 0.7 ms.
 - At low resolution the galaxy's moving frames cost almost as much as at full resolution: the camera-dependent passes scale with splats, not pixels.
+- A polynomial kernel that reaches zero at its own edge (`--kernel linear`) cut the toadstool's tile entries from 2.88M to 1.20M at the verifier's worst view and summed moving frames by 13 to 40% on soft models (see the README). The gain is from the smaller footprint, which matches the 2026 paper's finding that tighter culling, not the cheaper function, is what pays.
+- Choosing levels of detail per cluster of triangles adds a few hundred instance records per frame and some CPU work on posed models (a sphere per cluster round every bone that moves it); neither showed in frame times.

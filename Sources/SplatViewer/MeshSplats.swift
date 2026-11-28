@@ -115,6 +115,20 @@ struct BoundModel {
     /// spacing it was built with. The renderer draws an instance with the
     /// coarsest level whose spacing is still small on screen.
     var levels: [(splats: Range<Int>, spacing: Float)] = []
+    /// The mesh divided into clusters of nearby triangles, so that the
+    /// renderer can choose a level of detail for each part of a large model
+    /// by its own distance, not one for the whole. Every level lays out its
+    /// splats cluster by cluster, in this order.
+    var clusters: [Cluster] = []
+    /// Per level: where each cluster's splats begin in `splats`, and one
+    /// more entry where the last one ends.
+    var clusterStarts: [[Int]] = []
+
+    struct Cluster {
+        var center: SIMD3<Float>
+        var radius: Float                       // reaches every vertex of its triangles in the rest pose
+        var bones: [UInt32]                     // every bone that moves any of its vertices
+    }
     /// How far beyond its rest pose the model can reach when posed, as a
     /// multiple of the rest pose's radius. Used for framing and sort range.
     var reach: Float = 1
@@ -132,18 +146,68 @@ struct BoundModel {
     init(mesh: SkinnedMesh, spacing: Float, coverage: Float = 2.0, opacity: Float = 1, reach: Float = 1, maxLevels: Int = 4) {
         self.mesh = mesh
         self.reach = reach
+        let order = makeClusters()
         var levelSpacing = spacing
         for _ in 0..<max(maxLevels, 1) {
             let first = splats.count
-            addLattice(spacing: levelSpacing, coverage: coverage, opacity: opacity)
+            let starts = addLattice(spacing: levelSpacing, coverage: coverage, opacity: opacity, order: order)
             let added = splats.count - first
             if let finer = levels.last, added * 10 > finer.splats.count * 9 {
                 splats.removeSubrange(first...)         // barely fewer splats than the level before: not worth having
                 break
             }
             levels.append((first..<splats.count, levelSpacing))
+            clusterStarts.append(starts)
             levelSpacing *= 2
         }
+    }
+
+    /// The triangles in an order that keeps nearby ones together (by the
+    /// Morton code of their centres within the model's box), cut into runs
+    /// of about equal size, at most `clusterCount` of them. Returns the
+    /// triangles of each cluster in turn.
+    private mutating func makeClusters(clusterCount: Int = 256) -> [[Int]] {
+        let triangles = mesh.triangles
+        guard !triangles.isEmpty else { return [] }
+        let lower = mesh.positions.reduce(SIMD3<Float>(repeating: .infinity)) { simd_min($0, $1) }
+        let upper = mesh.positions.reduce(SIMD3<Float>(repeating: -.infinity)) { simd_max($0, $1) }
+        let size = simd_max(upper - lower, SIMD3(repeating: 1e-6))
+        func spread(_ value: UInt32) -> UInt32 {           // 10 bits to every third of 30
+            var x = value & 0x3ff
+            x = (x | x << 16) & 0x030000ff
+            x = (x | x << 8) & 0x0300f00f
+            x = (x | x << 4) & 0x030c30c3
+            x = (x | x << 2) & 0x09249249
+            return x
+        }
+        let codes: [(code: UInt32, face: Int)] = triangles.enumerated().map { face, t in
+            let centre = (mesh.positions[Int(t.x)] + mesh.positions[Int(t.y)] + mesh.positions[Int(t.z)]) / 3
+            let q = SIMD3<UInt32>(simd_clamp((centre - lower) / size, .zero, SIMD3(repeating: 1)) * 1023)
+            return (spread(q.x) | spread(q.y) << 1 | spread(q.z) << 2, face)
+        }.sorted { $0.code < $1.code }
+        let perCluster = max(16, (triangles.count + clusterCount - 1) / clusterCount)
+        var runs: [[Int]] = []
+        for start in stride(from: 0, to: codes.count, by: perCluster) {
+            runs.append(codes[start..<min(start + perCluster, codes.count)].map(\.face))
+        }
+        clusters = runs.map { faces in
+            var vertices = Set<UInt32>()
+            for face in faces { let t = triangles[face]; vertices.formUnion([t.x, t.y, t.z]) }
+            let points = vertices.map { mesh.positions[Int($0)] }
+            let lo = points.reduce(SIMD3<Float>(repeating: .infinity)) { simd_min($0, $1) }
+            let hi = points.reduce(SIMD3<Float>(repeating: -.infinity)) { simd_max($0, $1) }
+            let center = (lo + hi) / 2
+            var bones = Set<UInt32>()
+            for v in vertices {
+                let index = Int(v)
+                let b = index < mesh.bones.count ? mesh.bones[index] : .zero
+                let w = index < mesh.weights.count ? mesh.weights[index] : SIMD4(1, 0, 0, 0)
+                for k in 0..<4 where w[k] > 0 { bones.insert(b[k]) }
+            }
+            return Cluster(center: center, radius: points.reduce(Float(1e-6)) { max($0, simd_distance($1, center)) },
+                           bones: bones.sorted())
+        }
+        return runs
     }
 
     /// One level of detail. Each triangle is divided into n x n smaller
@@ -153,8 +217,12 @@ struct BoundModel {
     /// small triangle (the Gaussian with the same second moments), enlarged
     /// by `coverage` so that neighbours overlap into a surface that is opaque
     /// on its own, without help from whatever lies behind it.
-    private mutating func addLattice(spacing: Float, coverage: Float, opacity: Float) {
-        for (face, triangle) in mesh.triangles.enumerated() {
+    private mutating func addLattice(spacing: Float, coverage: Float, opacity: Float, order: [[Int]]) -> [Int] {
+        var starts: [Int] = []
+        for faces in order {
+          starts.append(splats.count)
+          for face in faces {
+            let triangle = mesh.triangles[face]
             let a = mesh.positions[Int(triangle.x)], b = mesh.positions[Int(triangle.y)], c = mesh.positions[Int(triangle.z)]
             let longest = max(simd_distance(a, b), simd_distance(b, c), simd_distance(c, a))
             guard longest > 0, simd_length(simd_cross(b - a, c - a)) > 1e-12 else { continue }
@@ -177,7 +245,10 @@ struct BoundModel {
                     if i + j < n - 1 { add((Float(i) + 2 / 3) / Float(n), (Float(j) + 2 / 3) / Float(n)) }   // inverted one
                 }
             }
+          }
         }
+        starts.append(splats.count)
+        return starts
     }
 
     /// A sphere around the rest pose, enlarged by `reach`.

@@ -225,6 +225,12 @@ final class Renderer {
         var levels: [(first: Int, count: Int, spacing: Float)] = []
         var largestLevel: Int { levels.map(\.count).max() ?? count }
         var framing: (center: SIMD3<Float>, radius: Float)   // a looser sphere that ignores outliers
+        // A mesh-bound model's clusters of nearby triangles, in its rest
+        // pose, and per level where each cluster's splats begin in the
+        // splat buffer (with one more entry where the last ends). Empty for
+        // models loaded from files, which choose one level for the whole.
+        var clusters: [BoundModel.Cluster] = []
+        var clusterStarts: [[Int]] = []
     }
 
     /// The farthest a splat with this covariance trace can be drawn from its
@@ -762,7 +768,9 @@ final class Renderer {
                                    surface: true,
                                    stray: Renderer.reach(covarianceTrace: usual) * 0.5,
                                    levels: model.levels.map { (all.count + $0.splats.lowerBound, $0.splats.count, $0.spacing) },
-                                   framing: model.framing ?? bounds))
+                                   framing: model.framing ?? bounds,
+                                   clusters: model.clusters,
+                                   clusterStarts: model.clusterStarts.map { $0.map { all.count + $0 } }))
             all.append(contentsOf: [GPUSplat](repeating: .empty,
                                               count: model.splats.count))
         }
@@ -904,10 +912,73 @@ final class Renderer {
     /// What the cull pass needs for each instance it has to look at under a
     /// given view. An instance whose bounding sphere lies wholly outside the
     /// view is left out, if instance culling is on.
-    private func gpuInstances(view: simd_float4x4, uniforms: Uniforms) -> [GPUInstance] {
+    private func gpuInstances(view: simd_float4x4, uniforms: Uniforms, remember: Bool = false) -> [GPUInstance] {
+        // With a budget, coarsen every level choice together until what
+        // reaches the cull pass fits: the number of splats falls with the
+        // square of their spacing, so the threshold grows by the square root
+        // of how far over the budget the frame is.
+        var threshold = options.lodPixels
+        var placed = gpuInstances(view: view, uniforms: uniforms, threshold: threshold)
+        if options.levelOfDetail && options.splatBudget > 0 {
+            for _ in 0..<6 {
+                let total = placed.reduce(0) { $0 + Int($1.count) }
+                guard total > options.splatBudget else { break }
+                threshold *= (Float(total) / Float(options.splatBudget)).squareRoot() * 1.05
+                placed = gpuInstances(view: view, uniforms: uniforms, threshold: threshold)
+            }
+        }
+        if remember { lodHistory = lodChoices }
+        return placed
+    }
+
+    // Per instance and cluster, the level drawn last frame and the level
+    // chosen this time; a cluster changes level only once the threshold is
+    // passed by a margin, so that one sitting on it does not flip back and
+    // forth as the camera drifts.
+    private var lodHistory: [Int: [Int]] = [:]
+    private var lastPlaced: [GPUInstance] = []     // what the last prepared frame sent to the cull pass
+    private var lodChoices: [Int: [Int]] = [:]
+    private static let lodHysteresis: Float = 1.15
+
+    // Each skinned model's cluster spheres as posed, by pose version.
+    private var posedClusters: [Int: (version: Int, spheres: [(center: SIMD3<Float>, radius: Float)])] = [:]
+
+    /// A model's cluster spheres where its pose has carried them. A vertex
+    /// skinned by linear blending lies in the convex hull of where each of
+    /// its bones alone would take it, so a sphere round every bone's copy of
+    /// the cluster's rest sphere holds the posed cluster.
+    private func clusterSpheres(of modelIndex: Int) -> [(center: SIMD3<Float>, radius: Float)] {
+        let model = models[modelIndex]
+        if let cached = posedClusters[modelIndex], cached.version == model.poseVersion { return cached.spheres }
+        let pose = skinned.first(where: { $0.model == modelIndex })?.pose ?? []
+        let spheres: [(center: SIMD3<Float>, radius: Float)] = model.clusters.map { cluster in
+            let copies: [(SIMD3<Float>, Float)] = cluster.bones.compactMap { bone in
+                guard Int(bone) < pose.count else { return nil }
+                let m = pose[Int(bone)]
+                let c = m * SIMD4(cluster.center, 1)
+                return (SIMD3(c.x, c.y, c.z), cluster.radius * m.linear.largestStretch)
+            }
+            guard !copies.isEmpty else { return (cluster.center, cluster.radius) }
+            let centre = copies.reduce(SIMD3<Float>.zero) { $0 + $1.0 } / Float(copies.count)
+            return (centre, copies.reduce(Float(0)) { max($0, simd_distance($1.0, centre) + $1.1) })
+        }
+        posedClusters[modelIndex] = (model.poseVersion, spheres)
+        return spheres
+    }
+
+    private func gpuInstances(view: simd_float4x4, uniforms: Uniforms, threshold: Float) -> [GPUInstance] {
         // The view's side planes, a few pixels out to allow for the low-pass filter.
         let slope = (uniforms.viewport * 0.5 + 8) / (uniforms.focal * SIMD2(uniforms.stretch, 1))
         let slant = (1 + slope * slope).squareRoot()
+        func outside(_ centre: SIMD4<Float>, _ radius: Float) -> Bool {
+            let depth = -centre.z
+            if depth + radius < uniforms.near { return true }
+            if uniforms.ortho > 0 {
+                return abs(centre.x) - uniforms.ortho * slope.x > radius || abs(centre.y) - uniforms.ortho * slope.y > radius
+            }
+            return abs(centre.x) - depth * slope.x > radius * slant.x || abs(centre.y) - depth * slope.y > radius * slant.y
+        }
+        lodChoices = [:]
         var placed: [GPUInstance] = []
         var first = 0
         for (index, instance) in instances.enumerated() {
@@ -927,6 +998,62 @@ final class Renderer {
                     if abs(centre.x) - uniforms.ortho * slope.x > radius || abs(centre.y) - uniforms.ortho * slope.y > radius { continue }
                 } else if abs(centre.x) - depth * slope.x > radius * slant.x || abs(centre.y) - depth * slope.y > radius * slant.y { continue }
             }
+            let normal = modelView.linear.inverse.transpose
+            func place(splat: Int, count: Int) {
+                placed.append(GPUInstance(modelView: modelView,
+                                          normal0: SIMD4(normal.columns.0, 0), normal1: SIMD4(normal.columns.1, 0),
+                                          normal2: SIMD4(normal.columns.2, 0),
+                                          eye: modelView.inverse.columns.3,
+                                          first: UInt32(first), splat: UInt32(splat), count: UInt32(count),
+                                          flags: (model.oriented && options.cullBackFaces ? 1 : 0) | (moved ? 2 : 0) | (model.surface ? 4 : 0),
+                                          index: UInt32(index), bounds: SIMD4(model.center, model.radius)))
+                first += count
+            }
+            if options.levelOfDetail && options.clusterLOD && !model.clusters.isEmpty && model.clusterStarts.count == model.levels.count {
+                // Each cluster of nearby triangles takes the coarsest level
+                // whose splats are close enough together at its own nearest
+                // point, and is skipped if it is out of view. Every level
+                // covers each triangle on its own, so neighbouring clusters
+                // at different levels still meet without a gap. Neighbours
+                // at the same level lie next to each other in the splat
+                // buffer and go to the GPU as one run.
+                let spheres = clusterSpheres(of: instance.model)
+                let previous = lodHistory[index]
+                var chosen = [Int](repeating: -1, count: spheres.count)
+                var run: (level: Int, start: Int, end: Int)?
+                for (c, sphere) in spheres.enumerated() {
+                    let centre = modelView * SIMD4(sphere.center, 1)
+                    let reach = (sphere.radius + model.margin) * stretch
+                    if options.cullInstances && outside(centre, reach) {
+                        if let r = run { place(splat: r.start, count: r.end - r.start); run = nil }
+                        continue
+                    }
+                    // Judged at the cluster's nearest point (its triangles; the margin for wide splats is only for culling).
+                    let pixelsPerUnit = uniforms.focal * stretch / (uniforms.ortho > 0 ? uniforms.ortho : max(-centre.z - sphere.radius * stretch, uniforms.near))
+                    var level = 0
+                    for l in model.levels.indices.dropFirst() where model.levels[l].spacing * pixelsPerUnit <= threshold { level = l }
+                    if let was = previous?[c], was >= 0, was != level {
+                        // Coarser only once it is well inside the threshold; finer only once the old level is well outside it.
+                        if level > was, model.levels[level].spacing * pixelsPerUnit * Renderer.lodHysteresis > threshold {
+                            level = was
+                            while level < model.levels.count - 1, model.levels[level + 1].spacing * pixelsPerUnit * Renderer.lodHysteresis <= threshold { level += 1 }
+                        } else if level < was, model.levels[was].spacing * pixelsPerUnit <= threshold * Renderer.lodHysteresis {
+                            level = was
+                        }
+                    }
+                    chosen[c] = level
+                    let starts = model.clusterStarts[level]
+                    if let r = run, r.level == level, r.end == starts[c] {
+                        run = (level, r.start, starts[c + 1])
+                    } else {
+                        if let r = run { place(splat: r.start, count: r.end - r.start) }
+                        run = (level, starts[c], starts[c + 1])
+                    }
+                }
+                if let r = run { place(splat: r.start, count: r.end - r.start) }
+                lodChoices[index] = chosen
+                continue
+            }
             // Level of detail: the coarsest level whose splats, towards the
             // instance's near side, are close enough together on screen.
             var level = model.levels[0]
@@ -935,17 +1062,9 @@ final class Renderer {
                 // very nearest point, a model that fills the view would
                 // never be coarsened.)
                 let pixelsPerUnit = uniforms.focal * stretch / (uniforms.ortho > 0 ? uniforms.ortho : max(depth - 0.5 * radius, uniforms.near))
-                for coarser in model.levels.dropFirst() where coarser.spacing * pixelsPerUnit <= options.lodPixels { level = coarser }
+                for coarser in model.levels.dropFirst() where coarser.spacing * pixelsPerUnit <= threshold { level = coarser }
             }
-            let normal = modelView.linear.inverse.transpose
-            placed.append(GPUInstance(modelView: modelView,
-                                      normal0: SIMD4(normal.columns.0, 0), normal1: SIMD4(normal.columns.1, 0),
-                                      normal2: SIMD4(normal.columns.2, 0),
-                                      eye: modelView.inverse.columns.3,
-                                      first: UInt32(first), splat: UInt32(level.first), count: UInt32(level.count),
-                                      flags: (model.oriented && options.cullBackFaces ? 1 : 0) | (moved ? 2 : 0) | (model.surface ? 4 : 0),
-                                      index: UInt32(index), bounds: SIMD4(model.center, model.radius)))
-            first += level.count
+            place(splat: level.first, count: level.count)
         }
         return placed
     }
@@ -1538,8 +1657,9 @@ final class Renderer {
     private func encodePrepare(_ encoder: MTLComputeCommandEncoder, uniforms: inout Uniforms, view: simd_float4x4) -> Bool {
         // The instances get a fresh buffer each time: an earlier frame's
         // commands may not have run yet and must still see their own.
-        var placed = gpuInstances(view: view, uniforms: uniforms)
-        instanceCounts = (placed.count, instances.count)
+        var placed = gpuInstances(view: view, uniforms: uniforms, remember: true)
+        lastPlaced = placed
+        instanceCounts = (Set(placed.map(\.index)).count, instances.count)
         // With nothing in view there is still a list to build, an empty one;
         // one instance, whose splats will all be culled, keeps every pass in business.
         if placed.isEmpty, let any = instances.first {
@@ -1941,6 +2061,20 @@ final class Renderer {
         return (total / Double(errors.count), Double(errors.filter { $0 > 1e-4 }.count) / Double(errors.count))
     }
 
+    /// Renders offscreen and returns, per pixel, how many tile-list entries
+    /// the rasteriser walked before the pixel became opaque or its list ran
+    /// out (row by row, width x height).
+    func walkLengths(camera: Camera, width: Int, height: Int) -> [Float]? {
+        let shown = options.show
+        options.show = .walk
+        defer { options.show = shown }
+        guard count > 0, let gBuffer = Renderer.makeGBuffer(device: device, width: width, height: height),
+              renderOffscreen(camera: camera, width: width, height: height, gBuffer: gBuffer) != nil else { return nil }
+        var walked = [Float](repeating: 0, count: width * height)
+        gBuffer.depth.getBytes(&walked, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        return walked
+    }
+
     /// Renders offscreen with a G-buffer and checks it against the model:
     /// every surface pixel must have a unit normal facing the camera and a
     /// depth inside the model's bounding sphere. Returns nil if it could not
@@ -2020,7 +2154,9 @@ final class Renderer {
         preparedFor = (view, size, options, sceneVersion)
 
         let splats = splatBuffer.contents().bindMemory(to: GPUSplat.self, capacity: models.reduce(0) { $0 + $1.count })
-        let placed = gpuInstances(view: view, uniforms: self.uniforms(camera: camera, size: size))
+        // What the frame was drawn with: choosing again would see this
+        // frame's level choices as history and could choose differently.
+        let placed = lastPlaced
         let projected = projectedBuffer.contents().bindMemory(to: ProjectedSplat.self, capacity: count)
         let seeds = sortedSeeds.contents().bindMemory(to: SIMD2<UInt32>.self, capacity: count)
         let keys = keyBuffers[depthPasses % 2].contents().bindMemory(to: UInt32.self, capacity: count)

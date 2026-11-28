@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 //   SplatViewer model.ply --verify-sort                         (check the GPU culling, depth sort and tile lists)
 //   SplatViewer model.ply --benchmark [--size 1920x1440]        (GPU frame times at several zoom levels)
 //   SplatViewer model.ply --verify-gbuffer                      (check the depth and normal output)
+//   SplatViewer model.ply --walk-stats                          (measure how long the lists are that pixels walk)
 //   SplatViewer model.ply --sort-error                          (measure the depth-order error left in the image)
 //   SplatViewer model.ply --shimmer                             (measure how much a slow pan makes the picture crawl)
 //   SplatViewer model.ply --flicker                             (measure pixels that flip colour and flip back in a slow turn)
@@ -29,6 +30,7 @@ var verifySort = false
 var benchmark = false
 var verifyGBuffer = false
 var measureSortError = false
+var measureWalks = false
 var measureShimmer = false
 var measureFlicker = false
 var gridSide = 1                    // show the model as a grid of this many instances a side
@@ -68,6 +70,8 @@ while let argument = arguments.popFirst() {
         benchmark = true
     case "--verify-gbuffer":
         verifyGBuffer = true
+    case "--walk-stats":
+        measureWalks = true
     case "--sort-error":
         measureSortError = true
     case "--shimmer":
@@ -234,6 +238,63 @@ if verifyGBuffer {
                          step, result.coverage * 100, result.depths.lowerBound, result.depths.upperBound, camera.distance))
         }
         print("\(cloud.name): depths and normals are consistent")
+        exit(0)
+    } catch {
+        fail(error.localizedDescription)
+    }
+}
+
+// MARK: Walk lengths
+
+// How long the lists are that pixels actually walk, at the benchmark's zoom
+// levels: whether a few blocks of pixels walk far longer lists than the rest,
+// which is the case splitting dense tiles into chunks would help. A SIMD group
+// (16 x 2 pixels of a 16 x 16 thread group) runs as long as its longest walk,
+// and a thread group as long as its slowest SIMD group.
+if measureWalks {
+    do {
+        let scene = try loadScene(for: "--walk-stats")
+        let (width, height) = snapshotSize
+        print("\(scene.name) at \(width)x\(height): list entries walked per pixel")
+        print("  zoom   mean    p99     max   SIMD use   block mean  block max  beyond 256  heaviest blocks' share")
+        for zoom: Float in [1, 0.5, 0.25, 0.1] {
+            var camera = Camera()
+            camera.frame(center: renderer.sceneBounds().center, radius: renderer.sceneBounds().radius)
+            camera.distance *= zoom
+            camera.yaw += 0.2
+            guard let walked = renderer.walkLengths(camera: camera, width: width, height: height) else {
+                fail("the measurement did not run")
+            }
+            let sorted = walked.sorted()
+            let mean = walked.reduce(0.0) { $0 + Double($1) } / Double(walked.count)
+            // Per SIMD group and per 16 x 16 block, the longest walk in it.
+            let blocksX = (width + 15) / 16, blocksY = (height + 15) / 16
+            var simdCost = 0.0
+            var blockCost = [Double](repeating: 0, count: blocksX * blocksY)
+            for by in 0..<blocksY {
+                for bx in 0..<blocksX {
+                    var slowest = 0.0
+                    for row in stride(from: 0, to: min(16, height - by * 16), by: 2) {
+                        var longest: Float = 0
+                        for y in (by * 16 + row)..<min(by * 16 + row + 2, height) {
+                            for x in (bx * 16)..<min(bx * 16 + 16, width) { longest = max(longest, walked[y * width + x]) }
+                        }
+                        simdCost += 32 * Double(longest)
+                        slowest = max(slowest, Double(longest))
+                    }
+                    blockCost[by * blocksX + bx] = slowest
+                }
+            }
+            let blockMean = blockCost.reduce(0, +) / Double(blockCost.count)
+            let byCost = blockCost.sorted(by: >)
+            let top = max(1, byCost.count / 100)
+            let topShare = byCost.prefix(top).reduce(0, +) / max(blockCost.reduce(0, +), 1)
+            // Of all the steps pixels take, the share past their 256th.
+            let beyond = walked.reduce(0.0) { $0 + Double(max($1 - 256, 0)) } / max(walked.reduce(0.0) { $0 + Double($1) }, 1)
+            print(String(format: "  %4.2fx  %5.1f  %6.0f  %6.0f   %5.1f%%   %9.1f  %9.0f   %8.1f%%   %5.1f%% of block time in the top 1%%",
+                         zoom, mean, Double(sorted[sorted.count * 99 / 100]), Double(sorted.last ?? 0),
+                         100 * walked.reduce(0.0) { $0 + Double($1) } / max(simdCost, 1), blockMean, byCost.first ?? 0, 100 * beyond, 100 * topShare))
+        }
         exit(0)
     } catch {
         fail(error.localizedDescription)

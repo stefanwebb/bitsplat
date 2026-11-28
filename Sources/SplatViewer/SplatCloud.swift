@@ -183,8 +183,17 @@ extension SplatCloud {
         var cell = max(widths[widths.count / 2] * 1.5, 1e-6)
         var levels: [(splats: [GPUSplat], cell: Float)] = []
         var current = splats
+        // A model painted in a few flat colours (most authored and
+        // pixel-art models) keeps them: a merged splat takes the colour that
+        // holds most of its cell, as a pixel artist shrinking a sprite picks
+        // a pixel rather than averaging, so no colour appears that the model
+        // does not have. A model with many colours, a captured scene, say,
+        // is averaged.
+        var distinct = Set<UInt32>()
+        for splat in splats where distinct.count <= SplatCloud.flatColorLimit { distinct.insert(splat.color & 0xFFFFFF) }
+        let keepColors = distinct.count <= SplatCloud.flatColorLimit
         for _ in 0..<most {
-            let merged = SplatCloud.merge(current, cell: cell)
+            let merged = SplatCloud.merge(current, cell: cell, keepColors: keepColors)
             // Not worth keeping unless it is a good deal smaller than the level before.
             if merged.count * 3 <= current.count * 2 {
                 levels.append((merged, cell))
@@ -200,8 +209,12 @@ extension SplatCloud {
     /// what they covered: their centre of mass, the covariance of their
     /// combined spread (by matching second moments), their mean colour, and
     /// an opacity that keeps opacity times area the same.
-    private static func merge(_ splats: [GPUSplat], cell: Float) -> [GPUSplat] {
+    /// At most this many distinct colours makes a model flat-coloured.
+    static let flatColorLimit = 256
+
+    private static func merge(_ splats: [GPUSplat], cell: Float, keepColors: Bool) -> [GPUSplat] {
         struct Sum {
+            var colors: [(rgb: UInt32, weight: Float)] = []   // with keepColors: how much of each colour the cell holds
             var weight: Float = 0
             var position = SIMD3<Float>.zero
             var outer = simd_float3x3()        // of position
@@ -226,6 +239,11 @@ extension SplatCloud {
             sum.outer += weight * simd_float3x3(columns: (position * position.x, position * position.y, position * position.z))
             sum.covariance += weight * (scaled * scaled.transpose)
             sum.color += weight * rgba
+            if keepColors {
+                let rgb = splat.color & 0xFFFFFF
+                if let at = sum.colors.firstIndex(where: { $0.rgb == rgb }) { sum.colors[at].weight += weight }
+                else { sum.colors.append((rgb, weight)) }
+            }
             sum.coverage += rgba.w * splat.area
             sum.members += 1
             cells[key] = sum
@@ -245,7 +263,10 @@ extension SplatCloud {
             let widen: Float = sum.members == 1 ? 1 : 1.6
             let extents = simd_max(eigen.values, SIMD3(repeating: 0)).squareRoot() * widen
             let area = extents.x * extents.y * extents.z / max(extents.min(), 1e-20) + 1e-20
-            let color = sum.color / sum.weight
+            var color = sum.color / sum.weight
+            if let most = sum.colors.max(by: { $0.weight < $1.weight }) {
+                color = SIMD4(Float(most.rgb & 255) / 255, Float((most.rgb >> 8) & 255) / 255, Float((most.rgb >> 16) & 255) / 255, color.w)
+            }
             // Keeping opacity times area leaves a cell that holds little of
             // an opaque surface (two splats at its edge, say) with a faint
             // splat. Blended softly that is right on average, but drawn with
