@@ -521,6 +521,8 @@ struct StyliseUniforms {
     var cycleLength: UInt32 = 0
     var cycleShift: UInt32 = 0
     var stretch: Float = 1          // the grid's horizontal focal length over `focal`
+    var ortho: Float = 0            // orthographic projection: the depth points are projected as if at
+    var padA: Float = 0, padB: Float = 0, padC: Float = 0
 }
 
 /// Must match `Resolve` in Effects.metal.

@@ -278,6 +278,8 @@ struct Finish {
     uint visionSimulate;   // and to show the picture as seen with
     uint lampCount;        // lamps, for their glow in the fog
     float stretch;         // the grid's horizontal focal length over `focal`: below 1 when art pixels are wider than tall
+    float ortho;           // orthographic projection: the depth points are projected as if at, 0 for perspective
+    float padA, padB, padC;
 };
 
 // A lamp as the cull pass reads it (`Lamp` in Shaders.metal), in view space.
@@ -292,11 +294,27 @@ struct FogLamp {
 // The view-space point a pixel's surface lies at, from its depth.
 static inline float3 viewPoint(uint2 pixel, float depth, constant Finish &f) {
     float2 point = float2(float(pixel.x) + 0.5 - 0.5 * float(f.size.x), 0.5 * float(f.size.y) - float(pixel.y) - 0.5) - f.shift;
-    return float3(point * depth / float2(f.focal * f.stretch, f.focal), -depth);
+    return float3(point * (f.ortho > 0.0 ? f.ortho : depth) / float2(f.focal * f.stretch, f.focal), -depth);
 }
 
 // The direction of a pixel's ray in view space.
 static inline float3 viewRay(uint2 pixel, constant Finish &f) {
+    float2 point = float2(float(pixel.x) + 0.5 - 0.5 * float(f.size.x), 0.5 * float(f.size.y) - float(pixel.y) - 0.5) - f.shift;
+    if (f.ortho > 0.0) return float3(0, 0, -1);
+    return normalize(float3(point / float2(f.focal * f.stretch, f.focal), -1.0));
+}
+
+// Where a pixel's ray starts in view space: the camera, or in an orthographic
+// view the point of the camera's plane straight in front of the pixel.
+static inline float3 viewOrigin(uint2 pixel, constant Finish &f) {
+    if (f.ortho <= 0.0) return float3(0);
+    float2 point = float2(float(pixel.x) + 0.5 - 0.5 * float(f.size.x), 0.5 * float(f.size.y) - float(pixel.y) - 0.5) - f.shift;
+    return float3(point * f.ortho / float2(f.focal * f.stretch, f.focal), 0);
+}
+
+// The ray a perspective camera would have at the pixel. The sky is drawn
+// along it in either projection: parallel rays would all see one point of it.
+static inline float3 skyRay(uint2 pixel, constant Finish &f) {
     float2 point = float2(float(pixel.x) + 0.5 - 0.5 * float(f.size.x), 0.5 * float(f.size.y) - float(pixel.y) - 0.5) - f.shift;
     return normalize(float3(point / float2(f.focal * f.stretch, f.focal), -1.0));
 }
@@ -360,7 +378,7 @@ kernel void contactShadows(uint2 pixel [[thread_position_in_grid]],
         for (uint i = 0; i < 16; i++) {
             float3 q = p + f.light.xyz * step * (float(i) + jitter);
             if (-q.z <= 0.0) break;
-            float2 at = float2(f.focal * f.stretch, f.focal) * q.xy / -q.z + f.shift;
+            float2 at = float2(f.focal * f.stretch, f.focal) * q.xy / (f.ortho > 0.0 ? f.ortho : -q.z) + f.shift;
             int2 texel = int2(floor(float2(at.x + 0.5 * float(f.size.x), 0.5 * float(f.size.y) - at.y)));
             if (any(texel < 0) || any(texel >= int2(f.size))) break;
             float there = depth.read(uint2(texel)).r;
@@ -389,7 +407,7 @@ kernel void drawSky(uint2 pixel [[thread_position_in_grid]],
     float4 c = color.read(pixel);
     float open = 1.0 - c.a;
     if (open > 0.0) {
-        float3 d = normalize((f.viewToWorld * float4(viewRay(pixel, f), 0)).xyz);
+        float3 d = normalize((f.viewToWorld * float4(skyRay(pixel, f), 0)).xyz);
         c.rgb = max(c.rgb + open * (skyColor(d, sky) - f.background.rgb), 0.0);
     }
     out.write(c, pixel);
@@ -414,7 +432,8 @@ kernel void fog(uint2 pixel [[thread_position_in_grid]],
     float d = depth.read(pixel).r;
     float3 ray = viewRay(pixel, f);
     float3 worldRay = (f.viewToWorld * float4(ray, 0)).xyz;
-    float3 eye = f.viewToWorld[3].xyz;
+    float3 origin = viewOrigin(pixel, f);
+    float3 eye = (f.viewToWorld * float4(origin, 1)).xyz;
     bool surface = d < INFINITY;
     float distance = surface ? d / max(-ray.z, 1e-4) : 4.0 * f.sceneRadius;
     // Where the pixel shows the scene's water, the fog lies over the water,
@@ -442,7 +461,7 @@ kernel void fog(uint2 pixel [[thread_position_in_grid]],
     if (f.fogDensity > 0.0) {
         float reach = surface ? distance : 8.0 * f.sceneRadius;
         for (uint i = 0; i < f.lampCount; i++) {
-            float3 p = lamps[i].position.xyz;
+            float3 p = lamps[i].position.xyz - origin;
             float along = dot(p, ray);
             float h = max(length(p - ray * along), f.sceneRadius * 0.01);
             float seen = (atan((reach - along) / h) - atan(-along / h)) / h;
@@ -456,7 +475,7 @@ kernel void fog(uint2 pixel [[thread_position_in_grid]],
         float jitter = hash2(int2(pixel));
         float3 lit = float3(0);
         for (uint i = 0; i < 24; i++) {
-            float3 p = ray * (step * (float(i) + jitter));
+            float3 p = origin + ray * (step * (float(i) + jitter));
             float3 at = (f.viewToLight * float4(p, 1)).xyz;
             int2 texel = int2(floor(at.xy));
             // Only within the scene: the haze beyond it would be one even
@@ -526,7 +545,8 @@ kernel void water(uint2 pixel [[thread_position_in_grid]],
     float4 c = color.read(pixel);
     float3 ray = viewRay(pixel, f);
     float3 worldRay = (f.viewToWorld * float4(ray, 0)).xyz;
-    float3 eye = f.viewToWorld[3].xyz;
+    float3 origin = viewOrigin(pixel, f);
+    float3 eye = (f.viewToWorld * float4(origin, 1)).xyz;
     if (worldRay.y >= -1e-4 || eye.y <= f.waterLevel) { out.write(c, pixel); return; }
     float t = (f.waterLevel - eye.y) / worldRay.y;           // along the (unit) ray
     float d = depth.read(pixel).r;
@@ -557,13 +577,13 @@ kernel void water(uint2 pixel [[thread_position_in_grid]],
     // What it mirrors: the reflected ray marched through the depth buffer.
     float3 reflected = reflect(worldRay, n);
     float3 mirrored = sky.on > 0.0 ? skyColor(reflected, sky) : f.background.rgb;
-    float3 start = ray * t;
+    float3 start = origin + ray * t;
     float3 viewReflected = normalize((transpose(f.viewToWorld) * float4(reflected, 0)).xyz);
     float stride = f.sceneRadius * 0.06;
     for (uint i = 1; i <= 32; i++) {
         float3 q = start + viewReflected * stride * float(i) * (1.0 + 0.1 * float(i));
         if (-q.z <= 0.0) break;
-        float2 at = float2(f.focal * f.stretch, f.focal) * q.xy / -q.z + f.shift;
+        float2 at = float2(f.focal * f.stretch, f.focal) * q.xy / (f.ortho > 0.0 ? f.ortho : -q.z) + f.shift;
         int2 texel = int2(floor(float2(at.x + 0.5 * float(f.size.x), 0.5 * float(f.size.y) - at.y)));
         if (any(texel < 0) || any(texel >= int2(f.size))) break;
         float there = depth.read(uint2(texel)).r;

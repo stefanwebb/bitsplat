@@ -106,7 +106,7 @@ struct Uniforms {
     float anisotropy;         // and highlights stretched along each splat's longer axis, -1 to 1
     float rim;                // facing colour: how much of rimColor shows at grazing angles
     float stretch;            // the horizontal focal length over `focal`: below 1 when art pixels are wider than tall
-    float pad7;
+    float ortho;              // orthographic projection: the depth every point is projected as if it lay at (the camera's distance), 0 for perspective
     float4 rimColor;
     float4x4 viewToLight;     // view space to the sun's shadow map: x, y in texels, z depth from the sun
     uint shadowSize;          // the shadow map's side in texels, 0 for no shadows
@@ -672,6 +672,14 @@ static inline void applyMotion(thread float3 &p, thread float3x3 &R, thread floa
 
 // MARK: Projection and culling
 
+// The depth a surface's plane has at a point of the screen. In perspective
+// the plane holds inverse depth, which is what is linear across the screen
+// there; in an orthographic view, depth itself.
+static inline float planeDepth(float3 plane, float3 at, constant Uniforms &u) {
+    float value = dot(plane, at);
+    return u.ortho > 0.0 ? max(value, 1e-6) : 1.0 / max(value, 1e-12);
+}
+
 // Projects a splat to its screen ellipse and that ellipse's bounding box in
 // pixels (y down, clamped to the viewport: x0, y0, x1, y1). Returns false if
 // the splat cannot contribute to the image.
@@ -699,12 +707,17 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // On a closed surface whose normals point outwards, a splat facing away
     // from the camera is hidden behind the near side. Splats only just
     // facing away are kept: they are what the silhouette is made of.
-    if ((instance.flags & INSTANCE_CULL_BACK) && dot(normal, v) > BACK_FACING * length(v)) return false;
+    // Orthographic: every ray runs straight down the view axis, and a point
+    // lands where it would in perspective if it lay at the camera's distance.
+    bool ortho = u.ortho > 0.0;
+    float w = ortho ? u.ortho : depth;
+    float3 toward = ortho ? float3(0, 0, -1) : v;      // along the ray to the splat
+    if ((instance.flags & INSTANCE_CULL_BACK) && dot(normal, toward) > BACK_FACING * length(toward)) return false;
     // (The shift slides the whole image by part of a pixel, to keep a fixed
     // point of the scene on the art grid; everything below works from the
     // shifted position.)
     float2 focal = float2(u.focal * u.stretch, u.focal);
-    float2 centre = focal * v.xy / depth + u.shift;
+    float2 centre = focal * v.xy / w + u.shift;
     if (u.flags & FLAG_SNAP_SPLATS) {
         // On the pixel centre it falls in: small splats then cover whole
         // pixels in fixed patterns, and do not crawl by fractions of one.
@@ -724,9 +737,9 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // distance from the camera, which does not change as the camera turns
     // in place, so splats do not swap order then.
     viewDepth = (u.flags & FLAG_RADIAL_SORT) ? length(v) : depth;
-    float f = u.focal / depth;
-    float3 t0 = u.stretch * float3(f, 0, f * v.x / depth) * W;   // rows of J * W
-    float3 t1 = float3(0, f, f * v.y / depth) * W;
+    float f = u.focal / w;
+    float3 t0 = u.stretch * float3(f, 0, ortho ? 0.0 : f * v.x / depth) * W;   // rows of J * W
+    float3 t1 = float3(0, f, ortho ? 0.0 : f * v.y / depth) * W;
     float3 s0 = extent * (t0 * R), s1 = extent * (t1 * R);
     float a = dot(s0, s0);
     float b = dot(s0, s1);
@@ -802,9 +815,9 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
         float3 before = (u.reproject * float4(v, 1)).xyz;
         float beforeDepth = -before.z;
         if (beforeDepth > u.near) {
-            float2 at = float2(u.previousFocal * u.stretch, u.previousFocal) * before.xy / beforeDepth + u.previousShift;
+            float2 at = float2(u.previousFocal * u.stretch, u.previousFocal) * before.xy / (ortho ? u.ortho : beforeDepth) + u.previousShift;
             at = float2(at.x + 0.5 * u.previousViewport.x, 0.5 * u.previousViewport.y - at.y);
-            float2 size = reach * (depth / beforeDepth) * (u.previousFocal / u.focal) + 1.0;
+            float2 size = reach * (ortho ? 1.0 : depth / beforeDepth) * (u.previousFocal / u.focal) + 1.0;
             float2 now = float2(centre.x + 0.5 * u.viewport.x, 0.5 * u.viewport.y - centre.y);
             int margin = 1 + int(ceil(1.5 * distance(at, now) / float(OCCLUSION_BLOCK)));
             int2 lo = int2(floor((at - size) / float(OCCLUSION_BLOCK))) - margin;
@@ -812,7 +825,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
             int2 span = hi - lo + 1;
             if (all(lo >= 0) && all(hi < int2(u.blocks)) && span.x * span.y <= 64) {
                 // The nearest any part of the splat can be, with a little to spare.
-                float nearest = (beforeDepth - max(reach.x / u.stretch, reach.y) * depth / u.focal) * 0.98;
+                float nearest = (beforeDepth - max(reach.x / u.stretch, reach.y) * w / u.focal) * 0.98;
                 bool hidden = true;
                 for (int y = lo.y; y <= hi.y; y++) {
                     for (int x = lo.x; x <= hi.x; x++) {
@@ -831,7 +844,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
                        q1.y * q1.y + q2.y * q2.y);
     // The surface. Its normal for shading is the splat's own, turned to face
     // the camera.
-    bool turned = dot(normal, v) > 0.0;
+    bool turned = dot(normal, toward) > 0.0;
     if (turned) normal = -normal;
     surface.normal = packNormal(normal);
     float3 rgb = authored.rgb;
@@ -861,7 +874,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // Highlights: the sun's and each lamp's, by the microfacet model, and
     // what the surface mirrors of the backdrop by Fresnel's law.
     float3 shine = float3(0);
-    float3 toEyeView = -normalize(v);
+    float3 toEyeView = -normalize(toward);
     float3 longest = extent.x >= extent.y ? (extent.x >= extent.z ? R[0] : R[2]) : (extent.y >= extent.z ? R[1] : R[2]);
     float3 tangent = normalize(W * longest);
     tangent = normalize(tangent - normal * dot(tangent, normal) + 1e-6);
@@ -887,7 +900,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
         float3 worldNormal = normalize((u.viewToWorld * float4(normal, 0)).xyz);
         lamped += u.bounce * bounceLight((u.viewToWorld * float4(v, 1)).xyz, worldNormal, u, probes);
     }
-    if (u.flags & FLAG_SH) rgb = saturate(rgb + harmonicColor(harmonics[splatIndex], normalize(position - instance.eye.xyz)));
+    if (u.flags & FLAG_SH) rgb = saturate(rgb + harmonicColor(harmonics[splatIndex], normalize(ortho ? float3(0, 0, -1) * N : position - instance.eye.xyz)));
     if (u.flags & FLAG_RAMPS) {
         // The colour is one of the shades of the splat's ramp. Lit, the
         // light picks the shade: the more a surface faces it, the further
@@ -936,7 +949,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
             // Fresnel reflection); and where it throws the light straight
             // at the camera, it glints.
             float sheen = float(extras & 15u) / 15.0;
-            float3 toEye = -normalize(v);
+            float3 toEye = -normalize(toward);
             // Ripples, too fine for the mesh to carry: a few trains of
             // small waves crossing in the model's horizontal plane, each
             // bent a little so their crests are not ruled lines. Only the
@@ -970,12 +983,19 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // splat's own plane; for a round one it faces the camera. A little is
     // added to Sigma so that perfectly flat splats can be inverted: in the
     // splat's own axes that is just a little added to each squared extent.
-    float3 d = position - instance.eye.xyz;
+    // (In model space; a view-space direction goes back through the transpose of the normal matrix.)
+    float3 d = ortho ? float3(0, 0, -1) * N : position - instance.eye.xyz;
     float pad = 1e-4 * dot(extent, extent) + 1e-20;
     float3 across = N * (R * ((d * R) / (extent * extent + pad)));
-    float through = dot(across, v);                 // positive: d^T Sigma^-1 d
-    float3 plane = float3(0, 0, 1.0 / depth);
-    if (through > 0.0) {
+    float through = dot(across, toward);            // positive: d^T Sigma^-1 d
+    float3 plane = float3(0, 0, ortho ? depth : 1.0 / depth);
+    if (ortho && through > 0.0) {
+        // Along parallel rays it is depth itself that is linear across the screen.
+        float2 slope = -across.xy * u.ortho / (focal * through);
+        float steep = dot(abs(slope), reach) / depth;
+        if (steep > 0.5) slope *= 0.5 / steep;
+        plane = float3(slope, depth - dot(slope, centre));
+    } else if (through > 0.0) {
         float2 slope = across.xy / (focal * through);
         // Seen nearly edge-on, the plane's depth runs away across the
         // footprint; keep it within half the centre's depth either way.
@@ -1004,7 +1024,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
 
     // Facing colour: towards the rim, where the surface turns away from the
     // camera, it takes on another colour, as velvet or a backlit edge does.
-    if (u.rim > 0.0) rgb = mix(rgb, u.rimColor.rgb, u.rim * pow(1.0 - saturate(dot(normal, -normalize(v))), 3.0));
+    if (u.rim > 0.0) rgb = mix(rgb, u.rimColor.rgb, u.rim * pow(1.0 - saturate(dot(normal, -normalize(toward))), 3.0));
     out.cut = cut;
     out.color = half4(float4(min(rgb * motionGlow, 1.0), glass ? -max(opacity, 1e-3) : opacity));
     float2 pixel = float2(centre.x + 0.5 * u.viewport.x, 0.5 * u.viewport.y - centre.y);
@@ -1735,12 +1755,12 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
             // left out, or they would use up the k places.
             if (f.color.a < TOP_K_ALPHA) continue;
             float3 plane = float3(surfaces[slot].plane);
-            float centreDepth = 1.0 / max(dot(plane, float3(p.centre, 1)), 1e-12);
+            float centreDepth = planeDepth(plane, float3(p.centre, 1), u);
             float farthest = u.topK >= 4 ? heldDepth.w : u.topK == 3 ? heldDepth.z : u.topK == 2 ? heldDepth.y : heldDepth.x;
             // Nothing later can be among the k nearest once centres are
             // farther than the k-th by more than a surface strays from its centre.
             if (centreDepth - u.reach > farthest) { more = true; break; }
-            f.depth = clamp(1.0 / max(dot(plane, float3(point, 1)), 1e-12), centreDepth - u.reach, centreDepth + u.reach);
+            f.depth = clamp(planeDepth(plane, float3(point, 1), u), centreDepth - u.reach, centreDepth + u.reach);
             if (f.depth >= farthest) { more = true; continue; }
             if (farthest < INFINITY) more = true;       // the k-th is pushed out
             // Each place keeps what it has if that is nearer than the
@@ -1774,18 +1794,18 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
                 // pattern. Going by the ray, discs divide along the lines
                 // where they cross, which are fixed in the scene.
                 float3 plane = float3(surfaces[slot].plane);
-                float centreDepth = 1.0 / max(dot(plane, float3(p.centre, 1)), 1e-12);
+                float centreDepth = planeDepth(plane, float3(p.centre, 1), u);
                 // No later splat can be nearer once centres are farther than
                 // the nearest surface by more than a surface strays from its centre.
                 if (centreDepth - u.reach > nearest.depth) break;
-                float depth = clamp(1.0 / max(dot(plane, float3(point, 1)), 1e-12), centreDepth - u.reach, centreDepth + u.reach);
+                float depth = clamp(planeDepth(plane, float3(point, 1), u), centreDepth - u.reach, centreDepth + u.reach);
                 if (depth < nearest.depth) { nearest = f; nearest.depth = depth; }
                 continue;
             }
             blendOver(blend, f);
             break;
         }
-        if (TRACK_DEPTH) f.depth = 1.0 / max(dot(float3(surfaces[slot].plane), float3(point, 1)), 1e-12);
+        if (TRACK_DEPTH) f.depth = planeDepth(float3(surfaces[slot].plane), float3(point, 1), u);
         if (USE_WINDOW && !TOP_K && f.depth > heldDepth.x) {
             // The window's nearest goes next and the newcomer takes its
             // place in order: each position gets the fragment after it if
@@ -1833,7 +1853,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         // farther comes later in the list and is never reached here.
         float closed = INFINITY;
         if (blend.remaining < 1.0 / 255.0) {
-            closed = 1.0 / max(dot(float3(surfaces[blend.last].plane), float3(projected[blend.last].centre, 1)), 1e-12);
+            closed = planeDepth(float3(surfaces[blend.last].plane), float3(projected[blend.last].centre, 1), u);
         }
         atomic_fetch_max_explicit(&opaqueBy, as_type<uint>(closed), memory_order_relaxed);
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -1851,7 +1871,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         float3 normal = float3(0);
         if (solid) {
             Surface surface = surfaces[blend.front];
-            depth = 1.0 / max(dot(float3(surface.plane), float3(point, 1)), 1e-12);
+            depth = planeDepth(float3(surface.plane), float3(point, 1), u);
             normal = unpackNormal(surface.normal);
         }
         if (u.flags & FLAG_IDS) {
@@ -1927,6 +1947,8 @@ struct Stylise {
     uint cycleLength;    // how many entries it has (0 for no cycling),
     uint cycleShift;     // and how far round they have turned
     float stretch;       // the grid's horizontal focal length over `focal`
+    float ortho;         // orthographic projection: the depth points are projected as if at, 0 for perspective
+    float padA, padB, padC;
 };
 
 
@@ -2099,9 +2121,9 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
             // was there, at the same depth: otherwise it has just come into view.
             float depth = as_type<float>(id.b);
             float2 point = float2(float(pixel.x) + 0.5 - 0.5 * float(s.size.x), 0.5 * float(s.size.y) - float(pixel.y) - 0.5) - s.shift;
-            float3 then = (historyInstances[id.g - 1] * float4(point * depth / float2(s.focal * s.stretch, s.focal), -depth, 1)).xyz;
+            float3 then = (historyInstances[id.g - 1] * float4(point * (s.ortho > 0.0 ? s.ortho : depth) / float2(s.focal * s.stretch, s.focal), -depth, 1)).xyz;
             if (-then.z > 0.0) {
-                float2 was = float2(s.previousFocal * s.stretch, s.previousFocal) * then.xy / -then.z + s.previousShift;
+                float2 was = float2(s.previousFocal * s.stretch, s.previousFocal) * then.xy / (s.ortho > 0.0 ? s.ortho : -then.z) + s.previousShift;
                 int2 from = int2(floor(float2(was.x + 0.5 * s.previousSize.x, 0.5 * s.previousSize.y - was.y)));
                 if (all(from >= 0) && all(from < int2(s.previousSize))) {
                     uint4 old = idsBefore.read(uint2(from));
@@ -2158,7 +2180,7 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
             float depth = depths.read(pixel).r;
             if (s.ditherSpace != SPACE_SCREEN && depth < INFINITY) {
                 float2 point = float2(float(pixel.x) + 0.5 - 0.5 * float(s.size.x), 0.5 * float(s.size.y) - float(pixel.y) - 0.5) - s.shift;
-                float3 v = float3(point * depth / float2(s.focal * s.stretch, s.focal), -depth);
+                float3 v = float3(point * (s.ortho > 0.0 ? s.ortho : depth) / float2(s.focal * s.stretch, s.focal), -depth);
                 if (s.ditherSpace == SPACE_VIEW) {
                     float3 q = (s.viewToSnapped * float4(v, 1)).xyz;
                     cell = int2(floor(q.xy / s.cell));
@@ -2169,8 +2191,8 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
                 }
                 // The dither footprint: the long axis of an art pixel laid on
                 // the surface, against the lattice's cell.
-                float facing = max(abs(dot(normals.read(pixel).xyz, normalize(v))), 0.15);
-                float across = depth / (s.focal * facing) / s.cell;
+                float facing = max(abs(dot(normals.read(pixel).xyz, s.ortho > 0.0 ? float3(0, 0, -1) : normalize(v))), 0.15);
+                float across = (s.ortho > 0.0 ? s.ortho : depth) / (s.focal * facing) / s.cell;
                 strength = saturate(2.0 - across);
             }
             float3 surfaceNormal = normals.read(pixel).xyz;

@@ -48,7 +48,7 @@ struct Uniforms {
     var anisotropy: Float = 0
     var rim: Float = 0
     var stretch: Float = 1
-    var pad7: Float = 0
+    var ortho: Float = 0
     var rimColor = SIMD4<Float>(1, 1, 1, 1)
     var viewToLight = matrix_identity_float4x4
     var shadowSize: UInt32 = 0
@@ -922,7 +922,10 @@ final class Renderer {
             let depth = -centre.z
             if options.cullInstances {
                 if depth + radius < uniforms.near { continue }
-                if abs(centre.x) - depth * slope.x > radius * slant.x || abs(centre.y) - depth * slope.y > radius * slant.y { continue }
+                if uniforms.ortho > 0 {
+                    // The view is a box: as wide everywhere as at the camera's distance.
+                    if abs(centre.x) - uniforms.ortho * slope.x > radius || abs(centre.y) - uniforms.ortho * slope.y > radius { continue }
+                } else if abs(centre.x) - depth * slope.x > radius * slant.x || abs(centre.y) - depth * slope.y > radius * slant.y { continue }
             }
             // Level of detail: the coarsest level whose splats, towards the
             // instance's near side, are close enough together on screen.
@@ -931,7 +934,7 @@ final class Renderer {
                 // (Halfway from its centre to its near side: judged by the
                 // very nearest point, a model that fills the view would
                 // never be coarsened.)
-                let pixelsPerUnit = uniforms.focal * stretch / max(depth - 0.5 * radius, uniforms.near)
+                let pixelsPerUnit = uniforms.focal * stretch / (uniforms.ortho > 0 ? uniforms.ortho : max(depth - 0.5 * radius, uniforms.near))
                 for coarser in model.levels.dropFirst() where coarser.spacing * pixelsPerUnit <= options.lodPixels { level = coarser }
             }
             let normal = modelView.linear.inverse.transpose
@@ -1000,6 +1003,7 @@ final class Renderer {
                         specular: options.material.specular, roughness: options.material.roughness,
                         metallic: options.material.metallic, clearcoat: options.material.clearcoat,
                         anisotropy: options.material.anisotropy, rim: options.material.rim, stretch: stretch,
+                        ortho: options.orthographic ? camera.distance : 0,
                         rimColor: SIMD4(options.material.rimColor, 1),
                         viewToWorld: view.inverse,
                         glassBelow: options.effects.glassBelow,
@@ -1036,7 +1040,7 @@ final class Renderer {
             // pixels grow and shrink on screen with it, like a sprite's.
             if pixel.tiedToModel {
                 let bounds = sceneBounds()
-                let depth = max(-(camera.viewMatrix * SIMD4(bounds.center, 1)).z, camera.distance * 0.01)
+                let depth = options.orthographic ? camera.distance : max(-(camera.viewMatrix * SIMD4(bounds.center, 1)).z, camera.distance * 0.01)
                 let onScreen = 2 * bounds.radius * Float(finalTarget.height) / (2 * tan(camera.fovY / 2)) / depth
                 // Turned on without a number, it keeps the look of the moment.
                 if options.pixel.pixelsAcross == nil { options.pixel.pixelsAcross = max(onScreen / Float(pixel.pixelSize), 1) }
@@ -1068,7 +1072,7 @@ final class Renderer {
         if onArtGrid {
             let centre = camera.viewMatrix * SIMD4(sceneBounds().center, 1)
             if -centre.z > uniforms.near {
-                let at = uniforms.focal * SIMD2(centre.x * uniforms.stretch, centre.y) / -centre.z
+                let at = uniforms.focal * SIMD2(centre.x * uniforms.stretch, centre.y) / (uniforms.ortho > 0 ? uniforms.ortho : -centre.z)
                 let whole = at.rounded(.toNearestOrEven)
                 // In texel coordinates: x across, y down, from the grid's corner.
                 anchor = SIMD2(Int32(whole.x + size.x / 2), Int32(size.y / 2 - whole.y))
@@ -1150,7 +1154,7 @@ final class Renderer {
         if recordOcclusion { features.insert(.occlusion) }
         if pixel.hardEdges || pixel.coverageEdges { features.insert(.hardEdges) }
         if pixel.coverageEdges { features.insert(.coverageEdges) }
-        if options.raySpace { features.insert(.raySpace) }
+        if options.raySpace && !options.orthographic { features.insert(.raySpace) }
         if options.detailTiles > 0 { features.insert(.detailTiles) }
         let glassing = onArtGrid && options.effects.glassBelow > 0
         if glassing { features.insert(.glass) }
@@ -1242,6 +1246,7 @@ final class Renderer {
                                     aoStrength: effects.ambientOcclusion, aoRadius: effects.aoRadius,
                                     contactStrength: effects.contactShadows, contactReach: effects.contactReach)
         finish.stretch = uniforms.stretch
+        finish.ortho = uniforms.ortho
         func runEffect(_ kernel: MTLComputePipelineState) {
             guard let current = sceneColor, let surface = sceneSurface, let spare = spareColor else { return }
             encoder.setTexture(current, index: 0)
@@ -1362,6 +1367,7 @@ final class Renderer {
                                           focal: nativeFocal, shift: nativeShift, viewToWorld: view.inverse,
                                           match: pixel.paletteMatch.code)
             stylise.stretch = uniforms.stretch
+            stylise.ortho = uniforms.ortho
             if let cycle = pixel.cycle, cycle.start < paletteCount {
                 stylise.cycleStart = UInt32(cycle.start)
                 stylise.cycleLength = UInt32(min(cycle.length, paletteCount - cycle.start))

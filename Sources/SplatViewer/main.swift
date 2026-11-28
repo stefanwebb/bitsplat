@@ -46,6 +46,7 @@ var recordSeconds: Double = 20
 var recordHold: Double = 3          // seconds the camera stays put before it starts to turn
 var recordTurn: Float = 0.1         // radians a second it then turns (the viewer's P turns the model at 0.8)
 var recordAudio: String?            // a sound file to lay under it
+var showDemoPending = false         // the next --demo is a show's own, and takes no preset
 var showName: String?               // the show the arguments began with, for the window to step on from
 var renderOptions = RenderOptions()
 var arguments = CommandLine.arguments.dropFirst()
@@ -85,6 +86,7 @@ while let argument = arguments.popFirst() {
         }
         arguments = (show.arguments + arguments)[...]
         showName = name
+        showDemoPending = true
     case "--shows":
         for show in Show.all { print("\(show.name.padding(toLength: 14, withPad: " ", startingAt: 0)) \(show.about)") }
         exit(0)
@@ -93,7 +95,12 @@ while let argument = arguments.popFirst() {
             fail("--demo expects one of: \(SceneContent.demos.joined(separator: ", "))")
         }
         demo = name
-        arguments = (DemoModel.defaultArguments(for: name) + arguments)[...]      // what the scene asks for, then whatever follows
+        // A demo starts out in the pixel-art preset; then come the options its
+        // scene asks for, then whatever follows. A show's demo does not: a show
+        // is its own look, spelled out in full.
+        let preset = showDemoPending ? [] : ["--pixel-art"]
+        showDemoPending = false
+        arguments = (preset + DemoModel.defaultArguments(for: name) + arguments)[...]
     case "--yaw":
         guard let angle = Float(arguments.popFirst() ?? "") else { fail("--yaw expects radians") }
         snapshotYaw = angle

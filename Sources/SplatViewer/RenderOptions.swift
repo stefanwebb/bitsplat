@@ -96,6 +96,11 @@ struct RenderOptions: Equatable {
     /// Stable order: a splat keeps last frame's sort depth while its depth
     /// stays within this share of the scene's depth range of it. 0 for off.
     var stableOrder: Float = 0
+    /// An orthographic camera: every ray runs parallel to the view axis, so
+    /// nothing gets smaller with distance and parallel edges stay parallel,
+    /// as in isometric pixel art. The picture is as large as a perspective
+    /// camera at the same distance shows what it looks at.
+    var orthographic = false
     /// Evaluate each splat as a 3D Gaussian at its densest along the
     /// pixel's own ray, instead of as its projected screen ellipse.
     var raySpace = false
@@ -162,7 +167,7 @@ struct RenderOptions: Equatable {
 
     /// Bit flags as the shaders read them. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 {
-        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0) | (sheen ? 1024 : 0) | (radialSort ? 8192 : 0) | (raySpace ? 16384 : 0) | (effects.sky.on ? 65536 : 0) | pixel.flags
+        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0) | (sheen ? 1024 : 0) | (radialSort ? 8192 : 0) | (raySpace && !orthographic ? 16384 : 0) | (effects.sky.on ? 65536 : 0) | pixel.flags
     }
 
     /// One line per option, for the viewer's overlay.
@@ -177,6 +182,7 @@ struct RenderOptions: Equatable {
          "8  backdrop \(sky != nil && showSky ? "sky" : lightBackdrop ? "light" : "dark")",
          "V  view: \(show)",
          "W  reorder window \(sortWindow ? "on" : "off")",
+         "\\  camera \(orthographic ? "orthographic" : "perspective")",
          "B  depth key \(depthBits) bits",
          "4  instance culling \(cullInstances ? "on" : "off")",
          "5  back-face culling \(cullBackFaces ? "on" : "off")",
@@ -188,9 +194,11 @@ struct RenderOptions: Equatable {
 
     /// Handles a command-line flag. Returns false if it is not a render option.
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
-        // The preset is lit, softly; --no-lit or --ambient after it changes that.
+        // The preset is lit, softly, and seen through an orthographic camera;
+        // --no-lit, --ambient or --perspective after it changes that.
         if flag == "--pixel-art" {
             lit = true
+            orthographic = true
             if !ambientGiven { ambient = RenderOptions.presetAmbient }
         }
         if try pixel.parse(flag, value: value) { return true }
@@ -226,6 +234,12 @@ struct RenderOptions: Equatable {
             guard let v = Float(value() ?? ""), (0...0.1).contains(v) else { throw LoadError("--stable-order expects a share of the depth range from 0 to 0.1") }
             stableOrder = v
         case "--ray-space": raySpace = true
+        case "--orthographic": orthographic = true
+        case "--perspective": orthographic = false
+        // Undoes the preset, for a demo, which starts out with it.
+        case "--no-pixel-art":
+            (pixel, orthographic) = (PixelArtOptions(), false)
+            if !ambientGiven { ambient = RenderOptions().ambient }
         case "--no-sh": sphericalHarmonics = false
         case "--motion":
             guard let choice = Motion(rawValue: value() ?? "") else {
@@ -289,13 +303,14 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--stable-order SHARE] [--ray-space] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--sun-color R,G,B] [--sun-position AZIMUTH,ELEVATION] [--day-length SECONDS] [--shadows] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-lod] [--lod-pixels SPACING] [--flat-normals] [--no-sheen] [--radial-sort] [--stable-order SHARE] [--ray-space] [--orthographic] [--perspective] [--no-pixel-art] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--sun-color R,G,B] [--sun-position AZIMUTH,ELEVATION] [--day-length SECONDS] [--shadows] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
         if pixel.handleKey(key) {
-            if key == "0" {         // the preset's lighting goes on and off with it
+            if key == "0" {         // the preset's lighting and its camera go on and off with it
                 lit = pixel != PixelArtOptions()
+                orthographic = lit
                 if !ambientGiven { ambient = lit ? RenderOptions.presetAmbient : RenderOptions().ambient }
             }
             return true
@@ -312,6 +327,7 @@ struct RenderOptions: Equatable {
             else if !lightBackdrop { lightBackdrop = true }
             else { (showSky, lightBackdrop) = (true, false) }
         case "w": sortWindow.toggle()
+        case "\\": orthographic.toggle()
         case "4": cullInstances.toggle()
         case "5": cullBackFaces.toggle()
         case "6": occlusionCulling.toggle()
