@@ -64,7 +64,21 @@ Each entry names the papers the idea came from by their citation keys in `index.
 - **Measured:** PSNR against 256 lens samples at 960x720, sharp picture then with `--dof`: castle 28.8 and 36.6 dB, nine graveyards 24.5 and 32.0, tavern show 35.6 and 40.2, market 21.5 and 26.0, T-Rex at aperture 0.2 27.7 and 33.2. About 4 ms at 1920x1200, 0.5 ms on the pixel-art grid.
 - **Verdict:** kept, as an option; the `miniature` show uses it.
 
+### A measure of popping (`--popping`)
+
+- **From:** the ordering papers measure popping before treating it: `radl2024` (StopThePop), `younes2026` (3DSS), `gendrin2026` (Gala), `na2026c` (which measures temporal stability of hatching).
+- **Built:** a very slow turn (0.0005 rad a frame), and per pixel the second difference in time: how much a frame's change differs from the changes before and after it. A pixel jumps when that exceeds four levels a channel.
+- **Found:** popping is already rare on the test models with plain blending (0.007% to 0.05% of pixels a frame). The existing reorder window (`--window`), which cuts depth-order error 4 to 10 times, makes four of five models jump more: toadstool 0.008% to 0.093%, T-Rex 0.007% to 0.020%, soft castle 0.052% to 0.193%, opal 0.030% to 0.058%; graveyard 0.029% to 0.019%.
+- **Verdict:** kept, as a diagnostic, and the window's documentation now says what it measured.
+
 ## Not kept
+
+### Surface layers: averaging the splats of one surface
+
+- **From:** `younes2026` (3DSS: surfels grouped into surface layers by overlap in depth, each composited with a coverage opacity from its accumulated weight), `gendrin2026` (Gala: overlapping Gaussians of one surface accumulated by weighted average, alpha blending kept between surfaces).
+- **Built:** in the rasteriser, a layer gathers the splats whose surfaces meet the pixel's ray within one thickness of the layer's first; their colours are averaged by alpha and the layer blended over what is behind with their summed alpha.
+- **Measured:** `--popping`, pixels that jump, plain blending then layers: toadstool 0.008% and 0.080%, T-Rex 0.009% and 0.035%, soft castle 0.051% and 0.097%, graveyard 0.029% and 0.064%, opal 0.029% and 0.004%.
+- **Verdict:** not kept. Order within a layer stops mattering, but membership of the layer is a threshold that splats cross as the camera turns, which jumps more often than the order flips it removed. A soft membership might do better; the abstracts do not say how either paper decides it.
 
 ### A Kuwahara filter before the palette
 

@@ -123,6 +123,12 @@ The reason is that this content is surfaces of overlapping opaque splats. Blurri
 
 A 2026 non-photorealistic pipeline for splats abstracts the picture with a Kuwahara filter (each pixel takes the mean of whichever of the four square regions meeting at it varies least) before finding edges. Tried as a scene effect before the palette, hoping the flattening would also steady the palette match: it doubled flicker instead (pixels changing and changing straight back: castle 0.028% to 0.063%, meadow 0.090% to 0.183%, market 0.54% to 1.12%, at a radius of one art pixel). Which region varies least is a discontinuous choice, and it flips as the picture moves. Not kept.
 
+### Averaging the splats of one surface instead of blending them in order
+
+Two 2026 papers (3DSS, Gala) group the splats that meet a pixel's ray at one depth into a surface layer, average them by their weights, which does not depend on their order, and blend layer over layer. Built as an option in the rasteriser, with a layer as thick as a splat's surface can stray from its centre. By `--popping` it made four of five models jump more, not less (toadstool 0.008% of pixels to 0.080%, T-Rex 0.009% to 0.035%, soft castle 0.051% to 0.097%, graveyard 0.029% to 0.064%) and helped only the opal (0.029% to 0.004%). The order inside a layer no longer matters, but whether a splat is in the layer is a threshold, and splats cross it as the camera turns. Not kept.
+
+The same measure says the existing reorder window makes most models jump more as well (see the README's `--window` row): its hard lines where planes cross move with the camera.
+
 ### Choosing each splat's palette colour in the cull pass
 
 The 2026 pixel-art material suggests deciding palette colours per splat, with a dither threshold of each splat's own, so that colour decisions ride on the surface and cannot crawl per pixel. Implemented (each splat took its nearest entry, or its second nearest by a hashed threshold, before rasterising) and measured with `--flicker` on the pixel-art preset at 960x600: it made pixels that change and change straight back more common, not less (fox 0.005% to 0.016%, castle 0.028% to 0.076%, tavern 0.208% to 0.259%, meadow 0.091% to 0.128%), and with dithering off it was neutral on the fox and still worse on the castle (0.004% to 0.008%). The splat-sized dither patches change with coverage, and the per-pixel path, with the orthographic camera, snapping and hysteresis, is already very stable. Not kept.

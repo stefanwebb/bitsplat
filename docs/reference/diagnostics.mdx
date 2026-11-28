@@ -14,7 +14,7 @@ The renderer checks and measures itself from the command line. Every tool below 
 | Which stage of a moving frame costs what? | [`--profile`](#profile) |
 | Where does the rasteriser's time go? | [`--walk-stats`](#walk-stats), `--view walk` |
 | Are splats blended in the right order? | [`--sort-error`](#sort-error), `--view sortError` |
-| Is the picture steady in motion? | [`--shimmer`, `--flicker`](#shimmer-and-flicker) |
+| Is the picture steady in motion? | [`--shimmer`, `--flicker`, `--popping`](#shimmer-and-flicker) |
 | What does a pass see? | [`--view`](/raster/outputs#views), `--snapshot` |
 
 ## Verify sort
@@ -168,6 +168,17 @@ Two measurements of how steady the picture is in motion. They are for the [pixel
     ```
 
     Turns the camera slowly. A turn legitimately changes pixels, so judge by the second figure: pixels that change and change straight back on the next frame. That is what the eye reads as flicker.
+  </Tab>
+  <Tab title="Popping: a very slow turn">
+    ```sh
+    swift run -c release SplatViewer Samples/toadstool.ply --popping
+    ```
+
+    ```text
+    toadstool.ply: turning 0.0005 rad a frame for 40 frames, pixels change by 0.022 levels a frame and that change by 0.032 (145% of it); 0.008% of pixels jump
+    ```
+
+    For soft, blended pictures, where every pixel changes a little every frame and `--flicker` has nothing to count. The turn is slow enough that an edge takes many frames to cross a pixel, so a pixel's colour should drift evenly. A pixel **jumps** when it changes in one frame by four levels a channel more than its drift before and after accounts for (the second difference in time): that is splats swapping places in the blending order, or any other choice that flips. The last figure is the one to compare. The first two are near the rounding of an 8-bit picture and say little.
   </Tab>
 </Tabs>
 

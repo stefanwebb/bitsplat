@@ -49,6 +49,18 @@ Soft models come out crisper with top-k, because the long tail of faint splats b
 
 It cuts depth-order error 4 to 10 times, and with it the popping of overlapping splats as the camera turns. It roughly doubles rasterising time. On curved surfaces of flat splats it has a side effect: soft colour boundaries turn into the hard lines where neighbouring splats' planes cross.
 
+Those lines move as the camera turns, and `--popping` counts what that does. In a very slow turn at 960 x 720, the share of pixels that jump in one frame:
+
+| Model | Plain blending | With the window |
+| --- | --- | --- |
+| Toadstool | 0.008% | 0.093% |
+| T-Rex | 0.007% | 0.020% |
+| Castle, soft | 0.052% | 0.193% |
+| Opal | 0.030% | 0.058% |
+| Graveyard | 0.029% | 0.019% |
+
+So the window lowers depth-order error everywhere but makes the picture steadier only where that error was what showed, as on the graveyard. It is a tool for such models, not a default.
+
 <Note>
   A wider window was measured and dropped. Eight entries cut the error further (0.0084% of the depth range with no window, 0.0028% with four, 0.0012% with eight, on one test scene) but as arrays it took 10 to 20 times as long to rasterise.
 </Note>

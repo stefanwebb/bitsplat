@@ -13,6 +13,7 @@ import UniformTypeIdentifiers
 //   SplatViewer model.ply --walk-stats                          (measure how long the lists are that pixels walk)
 //   SplatViewer model.ply --sort-error                          (measure the depth-order error left in the image)
 //   SplatViewer model.ply --shimmer                             (measure how much a slow pan makes the picture crawl)
+//   SplatViewer model.ply --popping                             (measure how unevenly a soft picture changes through a slow turn)
 //   SplatViewer model.ply --flicker                             (measure pixels that flip colour and flip back in a slow turn)
 // In place of a model file, --demo NAME shows a built-in generated model
 // (see SceneContent.demos), and --show NAME a scene with a set of options (see Shows.swift).
@@ -35,6 +36,7 @@ var measureSortError = false
 var measureWalks = false
 var measureShimmer = false
 var measureFlicker = false
+var measurePopping = false
 var gridSide = 1                    // show the model as a grid of this many instances a side
 var spin = false                    // keep the instances turning
 var demo: String?                   // a built-in animated model instead of a file
@@ -84,6 +86,8 @@ while let argument = arguments.popFirst() {
         measureShimmer = true
     case "--flicker":
         measureFlicker = true
+    case "--popping":
+        measurePopping = true
     case "--grid":
         guard let side = Int(arguments.popFirst() ?? ""), (1...64).contains(side) else { fail("--grid expects a number from 1 to 64") }
         gridSide = side
@@ -495,6 +499,58 @@ if profile {
             }
             print("  " + name.padding(toLength: 19, withPad: " ", startingAt: 0) + cells.joined())
         }
+        exit(0)
+    } catch {
+        fail(error.localizedDescription)
+    }
+}
+
+// MARK: Popping
+
+// Turns the camera slowly and compares how much each pixel changes from one
+// frame to the next with how much that change itself changes. Through a
+// smooth turn a pixel's colour drifts evenly, and the second difference
+// (frame before, minus twice this frame, plus frame after) is small beside
+// the first. Where splats swap places in the blending order a pixel jumps
+// in one frame and is still in the next, and the second difference is as
+// large as the first. This is for soft, blended pictures; `--flicker` is the
+// measure for palette pictures, whose every change is a jump.
+if measurePopping {
+    do {
+        let scene = try loadScene(for: "--popping")
+        var camera = Camera()
+        let framing = renderer.sceneBounds()
+        camera.frame(center: framing.center, radius: framing.radius)
+        camera.distance *= snapshotZoom
+        if let snapshotYaw { camera.yaw = snapshotYaw }
+        if let snapshotPitch { camera.pitch = snapshotPitch }
+        let (width, height) = snapshotSize
+        var frames: [[UInt8]] = []
+        var first = 0.0, second = 0.0, jumps = 0.0, samples = 0.0
+        let count = 40
+        for _ in 0..<count {
+            if scene.isAnimated { scene.pose(in: renderer, time: poseTime) }
+            guard let pixels = renderer.snapshot(camera: camera, width: width, height: height) else { fail("render failed") }
+            frames.append(pixels)
+            if frames.count == 3 {
+                for i in stride(from: 0, to: pixels.count, by: 4) {
+                    var step = 0.0, bend = 0.0
+                    for c in 0..<3 {
+                        let a = Double(frames[0][i + c]), b = Double(frames[1][i + c]), d = Double(frames[2][i + c])
+                        step += abs(d - b)
+                        bend += abs(a - 2 * b + d)
+                    }
+                    first += step
+                    second += bend
+                    if bend >= 12 { jumps += 1 }        // four levels a channel, out of step with its neighbours in time
+                    samples += 1
+                }
+                frames.removeFirst()
+            }
+            camera.yaw += 0.0005
+        }
+        print(String(format: "%@: turning 0.0005 rad a frame for %d frames, pixels change by %.3f levels a frame and that change by %.3f (%.0f%% of it); %.3f%% of pixels jump",
+                     scene.name, count, first / samples / 3, second / samples / 3, 100 * second / max(first, 1e-9), 100 * jumps / samples))
         exit(0)
     } catch {
         fail(error.localizedDescription)
