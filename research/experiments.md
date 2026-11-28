@@ -43,4 +43,11 @@ Each entry names the papers the idea came from by their citation keys in `index.
 
 ## Not kept
 
+### A cheaper exponential in the blend loop
+
+- **From:** `luo2026u` (RoofGS: a bit-level fast exponential with an error bound), `ding2026j` (SHARP-GS: forward differencing in place of per-pixel exponent evaluation), `mueller2026` (polynomial kernels).
+- **Built:** `exp(-r²)` replaced by `max(0, 1 − r²/16)^16`, four squarings, which is within 0.012 of it everywhere.
+- **Measured:** still frames at 3024x1890. Galaxy 2.93, 6.04, 5.86, 6.11 ms became 2.79, 5.80, 6.06, 6.43 (faster framed, slower close up); the T-Rex's 0.69, 2.04, 3.86, 3.77 ms became 0.79, 2.44, 4.51, 4.41, 17% slower.
+- **Verdict:** not kept. The exponential is not what a blended splat costs on this GPU; the earlier kernel result (the gain is the smaller footprint, not the cheaper function) holds. Forward differencing needs a thread to walk a row of pixels, and here every pixel is its own thread.
+
 ## Not tried, and why

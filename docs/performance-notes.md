@@ -109,6 +109,10 @@ So there is a tail on game content, not only the galaxy, and it is costly: cappi
 
 What would remove the work is smaller tiles (fewer entries that miss a pixel), which at 3024 pixels wide needs a fifth splitting round; that was not tried.
 
+### A cheaper exponential
+
+RoofGS and SHARP-GS (2026) both replace the per-pixel exponential, by a bit-level approximation or by forward differencing along a row. Tried here as `max(0, 1 − r²/16)^16`, four squarings and within 0.012 of `exp(-r²)`: still frames at 3024x1890 were 5% faster on the galaxy framed, 4% slower on it close up, and 17% slower on the T-Rex (3.86 to 4.51 ms). The exponential is not what a blended splat costs here. Forward differencing has no row to run along when every pixel is its own thread. Not kept.
+
 ### Choosing each splat's palette colour in the cull pass
 
 The 2026 pixel-art material suggests deciding palette colours per splat, with a dither threshold of each splat's own, so that colour decisions ride on the surface and cannot crawl per pixel. Implemented (each splat took its nearest entry, or its second nearest by a hashed threshold, before rasterising) and measured with `--flicker` on the pixel-art preset at 960x600: it made pixels that change and change straight back more common, not less (fox 0.005% to 0.016%, castle 0.028% to 0.076%, tavern 0.208% to 0.259%, meadow 0.091% to 0.128%), and with dithering off it was neutral on the fox and still worse on the castle (0.004% to 0.008%). The splat-sized dither patches change with coverage, and the per-pixel path, with the orthographic camera, snapping and hysteresis, is already very stable. Not kept.
