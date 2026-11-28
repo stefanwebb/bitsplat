@@ -93,6 +93,6 @@ Because of the two rates of work, a frame's cost depends on what moved. These ar
 | --- | --- | --- | --- |
 | Galaxy stress scene | 3,000,000 | 15.2 ms | 2.5 ms |
 | 25 instances of an 84,000-splat model | 2,100,000 | 17.1 ms | 8.9 ms |
-| Tavern, pixel-art preset | 3,100,000 | 9.1 ms | 10.8 ms with the scene animating |
+| Tavern, pixel-art preset | 3,100,000 | 8.0 ms | 8.8 ms with the scene animating |
 
-An animated scene pays for the geometry passes every frame even with the camera still, which is why the last row's two figures are alike. [Performance](/reference/performance) explains where the time goes and what was tried to reduce it.
+An animated scene pays for the geometry passes every frame even with the camera still, which is why the last row's two figures are alike. What it pays on top is posing and shadows, and only for what moved: before the splats of still clusters were left alone and still casters kept a shadow map of their own, the same two figures were 9.1 and 10.8 ms. [Performance](/reference/performance) explains where the time goes and what was tried to reduce it.
