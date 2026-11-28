@@ -128,7 +128,7 @@ struct Show {
              "--demo mill --pixel-art --perspective --top-k 0 --palette ega --palette-match hue --dither 0 --pixels-high 200 --pixel-aspect 2 --supersample --outlines --step-fps 10 --yaw 0 --pitch 0.1 --time 0.55"),
         Show("stones", "Standing stones at dusk in the same sixteen colours at 320 by 200, pairs of them mixed by a checkerboard dither",
              "--demo stones --pixel-art --perspective --top-k 0 --palette ega --palette-match hue --dither 1 --dither-pattern checker --pixels-high 200 --supersample --step-fps 10 --yaw 0 --pitch 0.08 --time 1"),
-        Show("mire", "A mire by moonlight in the same sixteen colours: a ferryman poling a punt past islets, a heron and a hut on stilts",
+        Show("mire", "A mire by moonlight in few of the same sixteen colours: black trees hung with moss frame a ferryman poling a punt past lit islets",
              "--demo mire --pixel-art --perspective --top-k 0 --palette ega --palette-match hue --dither 1 --dither-pattern checker --pixels-high 200 --supersample --step-fps 10 --yaw 0 --pitch 0.08 --time 1"),
 
         // The finished picture
