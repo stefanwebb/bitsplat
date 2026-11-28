@@ -1835,6 +1835,7 @@ final class Renderer {
 
     // The sun's shadow map: one depth per texel, as the bits of a float.
     private static let shadowSize = 1024
+    private static let shadowLODSpacing: Float = 1.5     // texels apart a level's splats may be and still be stamped
     private var shadowBuffer: MTLBuffer?
     private var shadowFrame: (viewToLight: simd_float4x4, bias: Float, glassScale: Float)?     // how the last shadow map was made
     /// What a shadow map or a set of bounce-light probes was made from:
@@ -1845,6 +1846,7 @@ final class Renderer {
         var clock: Float
         var motion: SIMD3<Float>
         var glassBelow: Float
+        var coarse = false          // stamped from coarser levels of detail
     }
     private var shadowMadeFor: LightKey?
     private var bounceMadeFor: LightKey?
@@ -1957,7 +1959,14 @@ final class Renderer {
         var placed: [GPUInstance] = []
         var first = 0
         for (index, instance) in instances.enumerated() {
-            let model = models[instance.model], level = model.levels[0]
+            let model = models[instance.model]
+            // A level of detail whose splats are about a texel apart covers
+            // the map as well as the finest does, with far fewer to stamp.
+            var level = model.levels[0]
+            if options.shadowLOD && options.levelOfDetail {
+                let texelsPerUnit = texels * instance.transform.linear.largestStretch
+                for coarser in model.levels.dropFirst() where coarser.spacing * texelsPerUnit <= Renderer.shadowLODSpacing { level = coarser }
+            }
             placed.append(GPUInstance(modelView: rotation * instance.transform, normal0: .zero, normal1: .zero, normal2: .zero, eye: .zero,
                                       first: UInt32(first), splat: UInt32(level.first), count: UInt32(level.count),
                                       index: UInt32(index), bounds: SIMD4(model.center, model.radius)))
@@ -1981,7 +1990,7 @@ final class Renderer {
         // not stamp every splat again.
         let made = LightKey(scene: sceneVersion, light: towards, clock: options.motion != .none ? time : 0,
                             motion: SIMD3(Float(options.motion.code), options.motionSpeed, options.motionAmount),
-                            glassBelow: options.effects.glassBelow)
+                            glassBelow: options.effects.glassBelow, coarse: options.shadowLOD && options.levelOfDetail)
         if options.cacheLightMaps, shadowMadeFor == made { return }
         shadowMadeFor = made
         var count = UInt32(side * side), instanceCount = UInt32(placed.count), total = UInt32(first)

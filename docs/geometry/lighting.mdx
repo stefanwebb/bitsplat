@@ -44,7 +44,7 @@ Shading, shadows, highlights, clouds and the sky all follow the sun's position. 
 
 <Steps>
   <Step title="Stamp every splat into a depth map">
-    The map is 1024 x 1024, orthographic, looking along the sunlight at the scene's bounding sphere. `shadowSplats` visits every splat of every instance at its finest level, in view or not, and writes its depth over the one or two texels round its centre. Each texel keeps the nearest depth by an atomic minimum on the float's bits, whose order matches for positive floats. Only splats with opacity of 0.4 or more cast.
+    The map is 1024 x 1024, orthographic, looking along the sunlight at the scene's bounding sphere. `shadowSplats` visits every splat of every instance, in view or not, and writes its depth over the one or two texels round its centre. Each texel keeps the nearest depth by an atomic minimum on the float's bits, whose order matches for positive floats. Only splats with opacity of 0.4 or more cast.
   </Step>
   <Step title="Each splat looks itself up">
     In the cull pass a splat transforms its centre into the map and compares its depth with the map's over a 3 x 3 neighbourhood of texels, for a soft edge. The share of the nine that are no nearer than the splat is how much sun reaches it.
@@ -54,6 +54,8 @@ Shading, shadows, highlights, clouds and the sky all follow the sun's position. 
 The lookup is made a little way out along the splat's normal, further the more the surface slopes away from the sun, so that slopes do not shadow themselves.
 
 Because casters are stamped whether they are in view or not, and always at one level of detail, shadows do not pop as the camera turns or as levels change.
+
+Which level that is depends on the map, not the camera: the coarsest whose splats are no more than a texel and a half apart in it, since a stamp covers three to five texels. Most scenes use their finest level. A scene that runs far beyond its subject, like the desert with its dunes out to the horizon, has many splats to a texel there, and stamps 61,000 in place of 2.2 million. `--no-shadow-lod` stamps the finest level always.
 
 Nothing in the map depends on the camera, so it is kept from frame to frame while the scene, the sun and any procedural motion stay as they were, and a camera move in a still scene does not make it again. The bounce-light probes are kept the same way. `--no-light-cache` makes both afresh on every camera move.
 

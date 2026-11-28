@@ -128,6 +128,7 @@ Each of these was built or measured, and lost. They are here so that the next go
 | [Per-cluster level of detail](/scene/level-of-detail#per-cluster-selection) | Up to 18% on deep scenes with a perspective camera |
 | A [splat budget](/scene/level-of-detail#a-splat-budget) | Frame cost held flat across zoom levels |
 | Keeping the [shadow map and bounce probes](/geometry/lighting#shadows) between frames | 18 to 22% of moving frames in still scenes with shadows (market, tavern) |
+| Stamping the shadow map from a level of detail matched to its texels | 9% of the desert's animated frames; nothing where the finest level is already a texel apart |
 
 ## Measuring a change
 
