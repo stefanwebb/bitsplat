@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: kq4-wizard-study
+expected_outcome: |
+  A new bitsplat demo of a one-point wizard's study, started from the skill's interior template or example, rendered through sierra_render.mjs with a KQ4-like camera (horizon near row 77, hero about 33 rows), a flat look and the checker's comparison reported.

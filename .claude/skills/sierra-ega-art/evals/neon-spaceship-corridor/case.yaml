@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: neon-spaceship-corridor
+expected_outcome: |
+  A new bitsplat demo of a deep one-point corridor drawn on its side walls, floor and ceiling, rendered through sierra_render.mjs in magenta and blue on a large share of black, with exactly vertical edges and the checker's comparison reported.

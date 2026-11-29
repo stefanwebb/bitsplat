@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: painterly-throne-room
+expected_outcome: |
+  A new bitsplat demo of a one-point throne-room interior, rendered through the skill's sierra_render.mjs into a 320x190 EGA picture and a 4:3 preview, with the vanishing point on the centre column, a dithered (painterly) look of roughly a third to two thirds of the picture, and the checker's comparison reported.
