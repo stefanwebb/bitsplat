@@ -115,6 +115,18 @@ For the scene-fixed spaces, each pixel finds its surface point from its depth, a
 
 The lattice's cell is an art pixel at the scene's distance, rounded to a power of two so that cells keep their size while the camera moves a little. Where an art pixel laid on the surface is more than a cell across (far off, or seen edge-on) the pattern would only alias into noise, so there it fades out.
 
+### Pair dithering
+
+Dithering between the nearest two entries reaches only the pairs that are neighbours: in the EGA's 16 colours, 45 of the 120 pairs in any one match, and none with black. The 16-colour adventure games of the late 1980s drew with any pair, as a flat 50% checkerboard fill, chosen like a colour.
+
+`--dither-pairs` does the same. Besides each entry, every even mix of two entries is a candidate, matched at the midpoint of the two in the match space, and the pixel takes the nearest candidate: one entry, or an even mix of two laid out by the pattern (with `checker`, a checkerboard). In the EGA palette that is 136 candidates, 16 entries and 120 pairs. Each has a colour of its own to ask for it by, the two entries' midpoint in OKLab:
+
+```sh
+SplatViewer --palette ega --pair-colors      # the colour to author for each entry and pair
+```
+
+In Swift, `PaletteBuilder.pairColor(a, b)` gives the same colour. A surface of that colour, unlit, comes out as exactly that pair, even after the colour is stored in 8 bits. The pair colours are exact for the `perceptual` and `hue` matches, whose spaces are OKLab scaled; for `rgb` and `brightness` some pairs share a midpoint (black and cyan mix to the same colour as blue and green), so they cannot all be told apart. `--dither A` does not apply, since a pixel is always one entry or an even mix, and hysteresis holds on less, since pairs lie closer together than entries.
+
 ### Error diffusion
 
 `--error-diffusion` replaces the pattern with Floyd-Steinberg error diffusion. Each pixel takes its nearest entry and passes what that got wrong to the pixels not yet done: 7/16 to the right, and 3, 5 and 1/16 below.
@@ -162,6 +174,7 @@ Check with these, not by eye. On the preset a slow turn of the fox changes 0.19%
 | `--dither A` | 0.5 | How wide a band between two entries is mixed. |
 | `--dither-pattern NAME` | `bayer` | The threshold pattern. |
 | `--dither-space NAME` | `screen` | What the pattern is fixed to. |
+| `--dither-pairs` | off | Every 50% mix of two entries is a colour of its own, asked for by its own colour (`--pair-colors`). |
 | `--error-diffusion` | off | Floyd-Steinberg in place of a pattern. |
 | `--hysteresis` | off | Keep last frame's entry near a boundary, across pans. |
 | `--surface-history` | off | The same, following turns and moving objects. |

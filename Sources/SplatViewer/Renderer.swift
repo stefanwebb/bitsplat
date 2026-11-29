@@ -313,7 +313,7 @@ final class Renderer {
         let color: MTLTexture                   // the scene on the art grid
         let styled: MTLTexture                  // after the pass that works on finished art pixels
         let surface: GBuffer                    // depth and normal on the art grid, for outlines
-        let chosen: [MTLTexture]                // each pixel's palette entry, this frame and last, taking turns
+        let chosen: [MTLTexture]                // each pixel's palette entry (a + 64 b for a pair, b = a for one entry), this frame and last, taking turns
         let ids: [MTLTexture]                   // which splat of which instance each pixel shows, and how deep: this frame and last, taking turns
         let spareColor: MTLTexture              // for passes that cannot work in place: a second of each
         let spareSurface: GBuffer
@@ -657,7 +657,7 @@ final class Renderer {
         }
         guard let color = texture(.rgba16Float), let styled = texture(Renderer.colorFormat),
               let surface = Renderer.makeGBuffer(device: device, width: width, height: height),
-              let first = texture(.r8Uint), let second = texture(.r8Uint), let ids = texture(.rgba32Uint), let idsBefore = texture(.rgba32Uint),
+              let first = texture(.r16Uint), let second = texture(.r16Uint), let ids = texture(.rgba32Uint), let idsBefore = texture(.rgba32Uint),
               let spareColor = texture(.rgba16Float), let spareStyled = texture(Renderer.colorFormat),
               let spareSurface = Renderer.makeGBuffer(device: device, width: width, height: height) else { return nil }
         art = ArtTargets(color: color, styled: styled, surface: surface, chosen: [first, second], ids: [ids, idsBefore],
@@ -1588,6 +1588,7 @@ final class Renderer {
                                           match: pixel.paletteMatch.code)
             stylise.stretch = uniforms.stretch
             stylise.ortho = uniforms.ortho
+            stylise.pairs = pixel.ditherPairs ? 1 : 0
             if let cycle = pixel.cycle, cycle.start < paletteCount {
                 stylise.cycleStart = UInt32(cycle.start)
                 stylise.cycleLength = UInt32(min(cycle.length, paletteCount - cycle.start))
