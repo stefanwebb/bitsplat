@@ -48,7 +48,19 @@ case "$palette" in
     *) echo "render.sh: --palette expects hercules, hercules-amber, cga, ega, ega64 or vga" >&2; exit 2 ;;
 esac
 
+# --demo NAME and --show NAME go first. A demo applies the pixel-art preset and
+# its scene's defaults when it is read, and a show stands for its whole set of
+# options, so anything given before them is reset; after them, the look below
+# replaces what they set, and the caller's own options, last, still win.
+scene=() rest=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --demo|--show) [ $# -ge 2 ] || { echo "render.sh: $1 needs a name" >&2; exit 2; }; scene+=("$1" "$2"); shift 2 ;;
+        *) rest+=("$1"); shift ;;
+    esac
+done
+
 viewer=.build/release/SplatViewer
 [ -x "$viewer" ] || swift build -c release >&2
-"$viewer" --pixel-art --top-k 0 --supersample "${look[@]}" --pixels-high "$high" --pixel-aspect "$aspect" \
-    --size "$size" --snapshot "$out" "$@"
+"$viewer" ${scene[@]+"${scene[@]}"} --pixel-art --top-k 0 --supersample "${look[@]}" --pixels-high "$high" --pixel-aspect "$aspect" \
+    --size "$size" --snapshot "$out" ${rest[@]+"${rest[@]}"}

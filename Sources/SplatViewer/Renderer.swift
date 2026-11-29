@@ -313,7 +313,7 @@ final class Renderer {
         let color: MTLTexture                   // the scene on the art grid
         let styled: MTLTexture                  // after the pass that works on finished art pixels
         let surface: GBuffer                    // depth and normal on the art grid, for outlines
-        let chosen: [MTLTexture]                // each pixel's palette entry, this frame and last, taking turns
+        let chosen: [MTLTexture]                // each pixel's palette entry (a + 64 b for a pair, b = a for one entry), this frame and last, taking turns
         let ids: [MTLTexture]                   // which splat of which instance each pixel shows, and how deep: this frame and last, taking turns
         let spareColor: MTLTexture              // for passes that cannot work in place: a second of each
         let spareSurface: GBuffer
@@ -657,7 +657,7 @@ final class Renderer {
         }
         guard let color = texture(.rgba16Float), let styled = texture(Renderer.colorFormat),
               let surface = Renderer.makeGBuffer(device: device, width: width, height: height),
-              let first = texture(.r8Uint), let second = texture(.r8Uint), let ids = texture(.rgba32Uint), let idsBefore = texture(.rgba32Uint),
+              let first = texture(.r16Uint), let second = texture(.r16Uint), let ids = texture(.rgba32Uint), let idsBefore = texture(.rgba32Uint),
               let spareColor = texture(.rgba16Float), let spareStyled = texture(Renderer.colorFormat),
               let spareSurface = Renderer.makeGBuffer(device: device, width: width, height: height) else { return nil }
         art = ArtTargets(color: color, styled: styled, surface: surface, chosen: [first, second], ids: [ids, idsBefore],
@@ -1015,7 +1015,8 @@ final class Renderer {
 
     private func gpuInstances(view: simd_float4x4, uniforms: Uniforms, threshold: Float) -> [GPUInstance] {
         // The view's side planes, a few pixels out to allow for the low-pass filter.
-        let slope = (uniforms.viewport * 0.5 + 8) / (uniforms.focal * SIMD2(uniforms.stretch, 1))
+        // A lens shift moves the picture off the axis; widening both sides by it keeps the test safe.
+        let slope = (uniforms.viewport * 0.5 + abs(uniforms.shift) + 8) / (uniforms.focal * SIMD2(uniforms.stretch, 1))
         let slant = (1 + slope * slope).squareRoot()
         func outside(_ centre: SIMD4<Float>, _ radius: Float) -> Bool {
             let depth = -centre.z
@@ -1136,8 +1137,9 @@ final class Renderer {
         let nearest = max(centreDepth - radius, near)
         let depthRange = max(centreDepth + radius - nearest, radius * 1e-6)
         let light = view * SIMD4(lightDirection, 0)
-        return Uniforms(viewport: size,
-                        focal: focal ?? size.y / (2 * tan(camera.fovY / 2)),
+        let focal = focal ?? size.y / (2 * tan(camera.fovY / 2))
+        var uniforms = Uniforms(viewport: size,
+                        focal: focal,
                         near: near,
                         background: options.background,
                         light: SIMD4(simd_normalize(SIMD3(light.x, light.y, light.z)), options.ambient),
@@ -1175,6 +1177,12 @@ final class Renderer {
                         glassBelow: options.effects.glassBelow,
                         stableOrder: options.stableOrder * depthRange,
                         sunColor: SIMD4(options.sunColor, 1))
+        // Lens shift moves the whole picture by a share of its height (in raster pixels, x across in the
+        // art grid's own pixels). Everything that projects or casts rays goes through `shift`, so it all
+        // follows: the rasteriser, rays for the sky, fog and water, the dither lattice, history.
+        let pictureHeight = focal * 2 * tan(camera.fovY / 2)
+        uniforms.shift = -camera.lensShift * pictureHeight * SIMD2(stretch, 1)
+        return uniforms
     }
 
     /// The smallest tile that divides the target into at most 256 tiles
@@ -1239,7 +1247,7 @@ final class Renderer {
         if onArtGrid {
             let centre = camera.viewMatrix * SIMD4(sceneBounds().center, 1)
             if -centre.z > uniforms.near {
-                let at = uniforms.focal * SIMD2(centre.x * uniforms.stretch, centre.y) / (uniforms.ortho > 0 ? uniforms.ortho : -centre.z)
+                let at = uniforms.focal * SIMD2(centre.x * uniforms.stretch, centre.y) / (uniforms.ortho > 0 ? uniforms.ortho : -centre.z) + uniforms.shift
                 let whole = at.rounded(.toNearestOrEven)
                 // In texel coordinates: x across, y down, from the grid's corner.
                 anchor = SIMD2(Int32(whole.x + size.x / 2), Int32(size.y / 2 - whole.y))
@@ -1262,7 +1270,7 @@ final class Renderer {
                         camera.target += (x * (leftover.x / uniforms.stretch) + y * leftover.y) * perPixel
                         uniforms = self.uniforms(camera: camera, size: size, focal: focal, stretch: onArtGrid ? 1 / pixel.pixelAspect : 1)
                     } else {
-                        uniforms.shift = -leftover
+                        uniforms.shift -= leftover
                     }
                 }
             }
@@ -1588,6 +1596,7 @@ final class Renderer {
                                           match: pixel.paletteMatch.code)
             stylise.stretch = uniforms.stretch
             stylise.ortho = uniforms.ortho
+            stylise.pairs = pixel.ditherPairs ? 1 : 0
             if let cycle = pixel.cycle, cycle.start < paletteCount {
                 stylise.cycleStart = UInt32(cycle.start)
                 stylise.cycleLength = UInt32(min(cycle.length, paletteCount - cycle.start))

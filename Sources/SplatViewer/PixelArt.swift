@@ -115,6 +115,9 @@ struct PixelArtOptions: Equatable {
     var surfaceHistory = false
     /// Floyd-Steinberg error diffusion to the palette instead of a pattern.
     var errorDiffusion = false
+    /// Pair dithering: every 50% checkerboard of two palette entries is a colour of its own, matched at the
+    /// two entries' midpoint, so that each pair can be asked for by colour (`PaletteBuilder.pairColor`).
+    var ditherPairs = false
     /// Fill pinholes: a pixel that shows nothing, or something far behind,
     /// between two neighbours on one surface takes the nearer one's colour.
     var fillHoles = false
@@ -334,7 +337,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--pixels-high N] [--pixel-aspect A] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--splat-shape circle|square|diamond|hexagon|triangle|star|cross] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--no-snap] [--no-eye-snap] [--snap-splats] [--palette none|model|pico8|sweetie16|gameboy|hercules|hercules-amber|cga|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--cycle START,LENGTH[,RATE]] [--dither AMOUNT] [--surface-history] [--error-diffusion] [--fill-holes] [--clean-pixels] [--supersample] [--no-supersample] [--dither-pattern bayer|blue|checker|diagonal|halftone|engraving|stipple] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--pixels-high N] [--pixel-aspect A] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--splat-shape circle|square|diamond|hexagon|triangle|star|cross] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--no-snap] [--no-eye-snap] [--snap-splats] [--palette none|model|pico8|sweetie16|gameboy|hercules|hercules-amber|cga|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--cycle START,LENGTH[,RATE]] [--dither AMOUNT] [--dither-pairs] [--no-dither-pairs] [--surface-history] [--error-diffusion] [--fill-holes] [--clean-pixels] [--supersample] [--no-supersample] [--dither-pattern bayer|blue|checker|diagonal|halftone|engraving|stipple] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges || coverageEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) | (snapSplats ? 4096 : 0) }
@@ -411,6 +414,8 @@ struct PixelArtOptions: Equatable {
             cycle = PaletteCycle(start: Int(numbers[0]), length: Int(numbers[1]), rate: numbers.count == 3 ? numbers[2] : 8)
         case "--surface-history": surfaceHistory = true
         case "--error-diffusion": errorDiffusion = true
+        case "--dither-pairs": ditherPairs = true
+        case "--no-dither-pairs": ditherPairs = false
         case "--fill-holes": fillHoles = true
         case "--clean-pixels": cleanPixels = true
         case "--supersample": supersample = true
@@ -529,7 +534,8 @@ struct StyliseUniforms {
     var cycleShift: UInt32 = 0
     var stretch: Float = 1          // the grid's horizontal focal length over `focal`
     var ortho: Float = 0            // orthographic projection: the depth points are projected as if at
-    var padA: Float = 0, padB: Float = 0, padC: Float = 0
+    var pairs: UInt32 = 0          // pair dithering
+    var padB: Float = 0, padC: Float = 0
 }
 
 /// Must match `Resolve` in Effects.metal.
@@ -576,6 +582,13 @@ enum OKLab {
 enum PaletteBuilder {
     static func colors(hex: [UInt32]) -> [SIMD3<Float>] {
         hex.map { SIMD3(Float(($0 >> 16) & 255), Float(($0 >> 8) & 255), Float($0 & 255)) / 255 }
+    }
+
+    /// The colour to give a surface that pair dithering (`--dither-pairs`) is to draw as a 50% checkerboard of
+    /// palette entries `a` and `b`, in display space: their midpoint in OKLab. It is exact for the perceptual and
+    /// hue matches, whose match spaces are OKLab scaled. `pairColor(a, a)` is `a`.
+    static func pairColor(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> SIMD3<Float> {
+        simd_clamp(OKLab.toSRGB((OKLab.from(srgb: a) + OKLab.from(srgb: b)) / 2), SIMD3(repeating: 0), SIMD3(repeating: 1))
     }
 
     /// A palette of `count` colours that represents a set of colours well:

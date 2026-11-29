@@ -2146,8 +2146,18 @@ struct Stylise {
     uint cycleShift;     // and how far round they have turned
     float stretch;       // the grid's horizontal focal length over `focal`
     float ortho;         // orthographic projection: the depth points are projected as if at, 0 for perspective
-    float padA, padB, padC;
+    uint pairs;          // pair dithering: every 50% mix of two entries is a candidate too
+    float padB, padC;
 };
+
+// With pair dithering a pixel's candidate is an entry or an even mix of two, coded a + 64 b (b = a for a single
+// entry) as the chosen-entry textures store it, and matched at the midpoint of the two entries' match points.
+static inline float candidateDistance(float3 at, uint code, const device PaletteEntry *palette, constant Stylise &s) {
+    uint a = code & 63u, b = code >> 6;
+    float3 d = at - 0.5 * (matchPoint(palette[a].lab.xyz, palette[a].day.rgb, s.match, s.chromaWeight) +
+                           matchPoint(palette[b].lab.xyz, palette[b].day.rgb, s.match, s.chromaWeight));
+    return dot(d, d);
+}
 
 
 #define DITHER_BAYER 0u
@@ -2303,6 +2313,21 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
                 next = distance; second = i;
             }
         }
+        // Pair dithering: besides each entry, each 50% checkerboard of two entries is a colour of its own, matched
+        // at the midpoint of the two. Then every pair can be reached, each from its own colour, instead of only
+        // the pairs that happen to be nearest neighbours; and a pixel is always either one entry or an even mix.
+        uint partner = best;
+        if (s.pairs != 0u) {
+            for (uint i = 0; i < s.paletteCount; i++) {
+                for (uint j = i + 1; j < s.paletteCount; j++) {
+                    float distance = candidateDistance(at, i + 64u * j, palette, s);
+                    if (distance < nearest) { nearest = distance; best = i; partner = j; }
+                }
+            }
+        }
+        // Pairs lie closer together than entries, and the colours meant for them are exact, so they hold on less.
+        float holdScale = s.pairs != 0u ? 1.2 : HYSTERESIS, holdSlack = s.pairs != 0u ? 2e-6 : 2e-5;
+        uint code = best + 64u * partner;
         // Hysteresis: a pixel whose colour lies near the boundary between
         // two entries would flip between them from frame to frame as the
         // picture shifts by a hair. If the entry this bit of the scene had
@@ -2326,12 +2351,12 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
                 if (all(from >= 0) && all(from < int2(s.previousSize))) {
                     uint4 old = idsBefore.read(uint2(from));
                     uint before = chosenBefore.read(uint2(from)).r;
-                    if (old.g == id.g && abs(as_type<float>(old.b) / -then.z - 1.0) < 0.04 && before < s.paletteCount && before != best) {
-                        float3 d = at - matchPoint(palette[before].lab.xyz, palette[before].day.rgb, s.match, s.chromaWeight);
-                        float distance = dot(d, d);
-                        if (distance <= nearest * HYSTERESIS + 2e-5) {
+                    if (old.g == id.g && abs(as_type<float>(old.b) / -then.z - 1.0) < 0.04 && (before & 63u) < s.paletteCount &&
+                        (before >> 6) < s.paletteCount && before != code) {
+                        float distance = candidateDistance(at, before, palette, s);
+                        if (distance <= nearest * holdScale + holdSlack) {
                             second = best; next = nearest;
-                            best = before; nearest = distance;
+                            best = before & 63u; partner = before >> 6; nearest = distance;
                         }
                     }
                 }
@@ -2340,17 +2365,16 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
             int2 from = int2(pixel) - s.history;
             if (all(from >= 0) && all(from < int2(s.size))) {
                 uint before = chosenBefore.read(uint2(from)).r;
-                if (before < s.paletteCount && before != best) {
-                    float3 d = at - matchPoint(palette[before].lab.xyz, palette[before].day.rgb, s.match, s.chromaWeight);
-                    float distance = dot(d, d);
-                    if (distance <= nearest * HYSTERESIS + 2e-5) {
+                if ((before & 63u) < s.paletteCount && (before >> 6) < s.paletteCount && before != code) {
+                    float distance = candidateDistance(at, before, palette, s);
+                    if (distance <= nearest * holdScale + holdSlack) {
                         second = best; next = nearest;
-                        best = before; nearest = distance;
+                        best = before & 63u; partner = before >> 6; nearest = distance;
                     }
                 }
             }
         }
-        chosen.write(uint4(best), pixel);
+        chosen.write(uint4(best + 64u * partner), pixel);
         // Dither between the two nearest entries. How far the pixel lies
         // from the nearest towards the second, 0 to a half, is how often the
         // second should show; the pattern decides which pixels those are.
@@ -2358,11 +2382,18 @@ kernel void styliseArt(uint2 pixel [[thread_position_in_grid]],
         // strengths narrow the band around the midpoint where mixing happens.
         // Empty background is left out: it is one flat colour, and should
         // become one palette colour, not a checkerboard of two.
-        if (s.dither > 0.0 && s.paletteCount > 1 && !empty) {
-            float3 from = matchPoint(palette[best].lab.xyz, palette[best].day.rgb, s.match, s.chromaWeight);
-            float3 span = matchPoint(palette[second].lab.xyz, palette[second].day.rgb, s.match, s.chromaWeight) - from;
-            float along = dot(at - from, span) / max(dot(span, span), 1e-9);
-            float share = 0.5 + (along - 0.5) / s.dither;
+        // With pair dithering the choice is already made: one entry, or an even mix of two.
+        bool mixing = s.pairs != 0u ? partner != best : s.dither > 0.0 && s.paletteCount > 1;
+        if (mixing && !empty) {
+            float share = 0.5;
+            if (s.pairs != 0u) {
+                second = partner;
+            } else {
+                float3 from = matchPoint(palette[best].lab.xyz, palette[best].day.rgb, s.match, s.chromaWeight);
+                float3 span = matchPoint(palette[second].lab.xyz, palette[second].day.rgb, s.match, s.chromaWeight) - from;
+                float along = dot(at - from, span) / max(dot(span, span), 1e-9);
+                share = 0.5 + (along - 0.5) / s.dither;
+            }
             // The pattern is laid out from the scene's anchor, so that it
             // moves with the scene when the camera pans instead of the scene
             // sliding underneath it. Or it is fixed to the scene itself: to

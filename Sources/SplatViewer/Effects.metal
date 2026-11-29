@@ -1107,7 +1107,7 @@ kernel void diffuseErrors(uint row [[thread_index_in_threadgroup]],
                     if (x + 1 < int(width)) below[x + 1].rgb += error * (1.0 / 16.0);
                 }
                 out.write(float4(palette[best].rgb.rgb, 1), at);
-                chosen.write(uint4(best), at);
+                chosen.write(uint4(best * 65u), at);   // coded as the stylise pass codes a single entry: a + 64 a
             }
             threadgroup_barrier(mem_flags::mem_device);
         }

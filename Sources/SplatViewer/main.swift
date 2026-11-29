@@ -45,6 +45,7 @@ var orbitFrames = 0                 // frames of camera movement rendered before
 var orbitStep: Float = 0.02         // radians the camera turns per such frame
 var dofReference = 0                // lens samples a snapshot averages over, as the reference for --dof
 var animateFrames = 0               // frames of the scene's animation rendered before a snapshot's moment is reached
+var printPairColors = false        // --pair-colors: list the colour to author for each pair, and stop
 var snapshotYaw: Float?             // the snapshot camera's direction, in place of the default
 var snapshotPitch: Float?
 var snapshotTarget: SIMD3<Float>?   // what the camera looks at, in place of the scene's centre
@@ -125,6 +126,17 @@ while let argument = arguments.popFirst() {
         let numbers = (arguments.popFirst() ?? "").split(separator: ",").compactMap { Float($0) }
         guard numbers.count == 3 else { fail("--target expects X,Y,Z") }
         snapshotTarget = SIMD3(numbers[0], numbers[1], numbers[2])
+    case "--fov":
+        guard let degrees = Float(arguments.popFirst() ?? ""), (5...150).contains(degrees) else {
+            fail("--fov expects a vertical field of view from 5 to 150 degrees")
+        }
+        Camera.fieldOfView = degrees * .pi / 180
+    case "--lens-shift":
+        let numbers = (arguments.popFirst() ?? "").split(separator: ",").compactMap { Float($0) }
+        guard numbers.count == 2, numbers.allSatisfy({ abs($0) <= 2 }) else {
+            fail("--lens-shift expects X,Y in picture heights, each from -2 to 2")
+        }
+        Camera.lensShift = SIMD2(numbers[0], numbers[1])
     case "--turned":
         guard let seconds = Float(arguments.popFirst() ?? "") else { fail("--turned expects seconds of turning") }
         turnedTime = seconds
@@ -158,8 +170,10 @@ while let argument = arguments.popFirst() {
     case "--time":
         guard let time = Float(arguments.popFirst() ?? "") else { fail("--time expects a number of seconds") }
         poseTime = time
+    case "--pair-colors":
+        printPairColors = true
     case "-h", "--help":
-        print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--target X,Y,Z] [--turned SECONDS]] [--verify-sort] [--benchmark]")
+        print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--target X,Y,Z] [--turned SECONDS] [--fov DEGREES] [--lens-shift X,Y]] [--verify-sort] [--benchmark]")
         print("shows: [--show \(Show.all.map(\.name).joined(separator: "|"))] [--shows]   (a scene with the options that bring out a group of features)")
         print("scene: [--demo \(SceneContent.demos.joined(separator: "|")) [--time SECONDS]] [--grid N] [--spin]")
         print("snapshot: [--orbit FRAMES [--orbit-step RADIANS]] [--animate FRAMES]   (turn the camera into the view first; run the animation up to the moment first)")
@@ -174,6 +188,23 @@ while let argument = arguments.popFirst() {
             }
         } catch { fail(error.localizedDescription) }
     }
+}
+
+// The colour to author for each entry and each 50% pair of the chosen palette, for --dither-pairs.
+if printPairColors {
+    guard let hex = renderOptions.pixel.palette.hex else { fail("--pair-colors needs a fixed palette, such as --palette ega") }
+    let colors = PaletteBuilder.colors(hex: hex)
+    func code(_ c: SIMD3<Float>) -> String {
+        let v = simd_clamp(c, SIMD3(repeating: 0), SIMD3(repeating: 1)) * 255 + 0.5
+        return String(format: "%02x%02x%02x", Int(v.x), Int(v.y), Int(v.z))
+    }
+    print("entry a  entry b  author as")
+    for a in colors.indices {
+        for b in a..<colors.count {
+            print(String(format: "%2d %@  %2d %@  %@", a, code(colors[a]), b, code(colors[b]), code(PaletteBuilder.pairColor(colors[a], colors[b]))))
+        }
+    }
+    exit(0)
 }
 
 // Catch a mistyped path here, in the terminal, before any window opens.
@@ -362,7 +393,8 @@ if measureShimmer {
         func centreOnScreen() -> SIMD2<Float> {
             let v = camera.viewMatrix * SIMD4(framing.center, 1)
             let focal = Float(height) / (2 * tan(camera.fovY / 2))
-            return SIMD2(Float(width) / 2 + focal * v.x / -v.z, Float(height) / 2 - focal * v.y / -v.z)
+            let shift = -camera.lensShift * Float(height)
+            return SIMD2(Float(width) / 2 + focal * v.x / -v.z + shift.x, Float(height) / 2 - focal * v.y / -v.z - shift.y)
         }
         let background = (UInt8(renderer.options.background.z * 255), UInt8(renderer.options.background.y * 255), UInt8(renderer.options.background.x * 255))
         var previous: (pixels: [UInt8], centre: SIMD2<Float>)?

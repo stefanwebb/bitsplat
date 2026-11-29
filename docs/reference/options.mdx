@@ -33,6 +33,8 @@ swift run -c release SplatViewer --show lake --snapshot lake.png         # a sho
 | `--yaw RADIANS`, `--pitch RADIANS` | 0.6, 0.35 | Where the camera looks from. |
 | `--zoom Z` | 1 | Camera distance as a multiple of the distance that frames the scene; below 1 is closer. |
 | `--target X,Y,Z` | the scene's centre | What the camera looks at. |
+| `--fov DEGREES` | 40.1 | The vertical field of view, top of the picture to bottom. The framing distance follows it, so the scene still fills the view. |
+| `--lens-shift X,Y` | 0,0 | Move the picture off the camera's axis by X picture heights to the right and Y up, as a shift lens does: the camera can look level, keeping verticals vertical, and still frame what is above or below. |
 | `--turned SECONDS` | 0 | How far the model has been turned, as the window's `P` turns it. |
 | `--orthographic`, `--perspective` | perspective | The projection. See [The camera](/scene/splats#the-camera). |
 
@@ -230,6 +232,8 @@ Explained on [Outlines, palette and dither](/art/stylise).
 | `--dither A` | 0.5 | Width of the band between two entries that is mixed. |
 | `--dither-pattern NAME` | `bayer` | `bayer`, `blue`, `checker`, `diagonal`, `halftone`, `engraving` or `stipple`. |
 | `--dither-space NAME` | `screen` | `screen`, `world`, `object` or `view`. |
+| `--dither-pairs`, `--no-dither-pairs` | off | Pair dithering: every 50% mix of two entries is a candidate of its own, so every pair can be reached. See [Pair dithering](/art/stylise#pair-dithering). |
+| `--pair-colors` | | Print the colour to author for each entry and each pair of the chosen fixed palette, and stop. |
 | `--error-diffusion` | off | Floyd-Steinberg in place of a pattern. |
 | `--hysteresis` | off | Keep last frame's palette entry near a boundary. |
 | `--surface-history` | off | The same, following turns and moving objects. |
