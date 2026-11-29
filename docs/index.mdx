@@ -145,6 +145,41 @@ Every picture here is a **show**: a scene built into the package, generated in c
     swift run -c release SplatViewer --pixel-art --top-k 0 --supersample \
         --palette hercules --dither 1 --pixels-high 348 --show market
     ```
+
+    Six scenes drawn as the backgrounds of Sierra's SCI0 adventure games were drawn (1988 to 1990): 320 x 190 art pixels, each 1.2 times as tall as wide, in the EGA's sixteen colours and 50% checkerboards of exact pairs, unlit, with a camera that looks level and shifts its lens so that verticals stay vertical. Every shape is laid out on the picture first, by row and column, and then onto the planes of the scene (`Scenes/SierraKit.swift`). Each demo's defaults hold the whole picture, look and camera.
+
+    <Columns cols={3}>
+      <Card title="A throne room" img="/images/ega-throne.png">
+        A pillared hall in torchlight, framed by a dark stone arch, the floor and walls dithered throughout.
+
+        `--demo ega-throne`
+      </Card>
+      <Card title="A cove at sunset" img="/images/ega-cove.png">
+        A jetty out over a calm bay, a fishing village on the shore and a sky of red and magenta bands.
+
+        `--demo ega-cove`
+      </Card>
+      <Card title="A starship corridor" img="/images/ega-corridor.png">
+        A one-point corridor of bulkhead frames running back to a window on the stars.
+
+        `--demo ega-corridor`
+      </Card>
+      <Card title="A graveyard by moonlight" img="/images/ega-graveyard.png">
+        Crooked stones, mist in the hollow beyond an iron gate and a ruined chapel, under a dead tree.
+
+        `--demo ega-graveyard`
+      </Card>
+      <Card title="A wizard's study" img="/images/ega-study.png">
+        A stone room floating on black: bookcases, a round window on the night, a desk with a candle and a cauldron.
+
+        `--demo ega-study`
+      </Card>
+      <Card title="A forest glade" img="/images/ega-glade.png">
+        A path through a clearing to a well, framed by a dark tree, with the forest wall beyond.
+
+        `--demo ega-glade`
+      </Card>
+    </Columns>
   </Tab>
   <Tab title="Without the pixels">
     The pixel-art finish is optional. These are the same kind of scene at the screen's own resolution, with soft-edged splats.
