@@ -9,7 +9,7 @@ Turns a scene in this repo into a picture with a fixed number of art pixels and 
 
 ## Render
 
-Run from the repository root. Whatever follows `--` goes to SplatViewer: what to draw (a model file, `--demo NAME` or `--show NAME`), a camera (`--yaw`, `--pitch`, `--zoom`, `--target`, `--time`), and any option that should override the preset.
+Run from the repository root. Whatever follows `--` goes to SplatViewer: what to draw (a model file, `--demo NAME` or `--show NAME`), a camera (`--yaw`, `--pitch`, `--zoom`, `--target`, `--time`), and any option that should override the preset. The script puts `--demo NAME` or `--show NAME` first wherever it is given, since either resets options read before it; everything else after `--` comes last and wins.
 
 ```sh
 .claude/skills/retro-pc-render/scripts/render.sh --mode 320x200 --palette vga --out out.png -- --show shrine
