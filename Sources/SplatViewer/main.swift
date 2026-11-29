@@ -45,6 +45,7 @@ var orbitFrames = 0                 // frames of camera movement rendered before
 var orbitStep: Float = 0.02         // radians the camera turns per such frame
 var dofReference = 0                // lens samples a snapshot averages over, as the reference for --dof
 var animateFrames = 0               // frames of the scene's animation rendered before a snapshot's moment is reached
+var printPairColors = false        // --pair-colors: list the colour to author for each pair, and stop
 var snapshotYaw: Float?             // the snapshot camera's direction, in place of the default
 var snapshotPitch: Float?
 var snapshotTarget: SIMD3<Float>?   // what the camera looks at, in place of the scene's centre
@@ -158,6 +159,8 @@ while let argument = arguments.popFirst() {
     case "--time":
         guard let time = Float(arguments.popFirst() ?? "") else { fail("--time expects a number of seconds") }
         poseTime = time
+    case "--pair-colors":
+        printPairColors = true
     case "-h", "--help":
         print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--target X,Y,Z] [--turned SECONDS]] [--verify-sort] [--benchmark]")
         print("shows: [--show \(Show.all.map(\.name).joined(separator: "|"))] [--shows]   (a scene with the options that bring out a group of features)")
@@ -174,6 +177,23 @@ while let argument = arguments.popFirst() {
             }
         } catch { fail(error.localizedDescription) }
     }
+}
+
+// The colour to author for each entry and each 50% pair of the chosen palette, for --dither-pairs.
+if printPairColors {
+    guard let hex = renderOptions.pixel.palette.hex else { fail("--pair-colors needs a fixed palette, such as --palette ega") }
+    let colors = PaletteBuilder.colors(hex: hex)
+    func code(_ c: SIMD3<Float>) -> String {
+        let v = simd_clamp(c, SIMD3(repeating: 0), SIMD3(repeating: 1)) * 255 + 0.5
+        return String(format: "%02x%02x%02x", Int(v.x), Int(v.y), Int(v.z))
+    }
+    print("entry a  entry b  author as")
+    for a in colors.indices {
+        for b in a..<colors.count {
+            print(String(format: "%2d %@  %2d %@  %@", a, code(colors[a]), b, code(colors[b]), code(PaletteBuilder.pairColor(colors[a], colors[b]))))
+        }
+    }
+    exit(0)
 }
 
 // Catch a mistyped path here, in the terminal, before any window opens.

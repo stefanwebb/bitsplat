@@ -230,6 +230,8 @@ Explained on [Outlines, palette and dither](/art/stylise).
 | `--dither A` | 0.5 | Width of the band between two entries that is mixed. |
 | `--dither-pattern NAME` | `bayer` | `bayer`, `blue`, `checker`, `diagonal`, `halftone`, `engraving` or `stipple`. |
 | `--dither-space NAME` | `screen` | `screen`, `world`, `object` or `view`. |
+| `--dither-pairs`, `--no-dither-pairs` | off | Pair dithering: every 50% mix of two entries is a candidate of its own, so every pair can be reached. See [Pair dithering](/art/stylise#pair-dithering). |
+| `--pair-colors` | | Print the colour to author for each entry and each pair of the chosen fixed palette, and stop. |
 | `--error-diffusion` | off | Floyd-Steinberg in place of a pattern. |
 | `--hysteresis` | off | Keep last frame's palette entry near a boundary. |
 | `--surface-history` | off | The same, following turns and moving objects. |
