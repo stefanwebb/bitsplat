@@ -13,24 +13,33 @@
 
 A scene is Swift code that fills a `SkinnedMesh` and returns a `DemoModel`; bitsplat covers the mesh with splats.
 
-1. If `Sources/SplatViewer/Scenes/SierraKit.swift` is missing or older than `assets/SierraKit.swift`, copy it there.
+1. The kit is part of bitsplat: `Sources/SplatViewer/Scenes/SierraKit.swift`. Change it there if a scene needs
+   something new, and keep the ega-* demos building.
 2. Start from `assets/SceneTemplate.swift` (an exterior) or `assets/InteriorTemplate.swift` (a one-point room),
    copied to `Sources/SplatViewer/Scenes/Sierra<Name>.swift`. Rename the function (`sierraTemplate` to
    `sierra<Name>`), the demo name string and the `SceneDefaults` entry. **Pick a name not already in
-   `DemoModel.names`** (bitsplat already has `throne`, `crypt`, `market`, `harbour` and others); prefix it with
-   `sierra` to be safe. `assets/examples/SierraGlade.swift` is a finished exterior drawn in picture space.
+   `DemoModel.names`.** bitsplat already has `throne`, `study`, `crypt`, `market`, `harbour`, the six `ega-*` scenes
+   and others. The finished scenes beside the kit are the worked examples:
+   - `SierraGlade.swift`: a forest exterior;
+   - `SierraCove.swift`: a coast at sunset;
+   - `SierraGraveyard.swift`: a painterly night;
+   - `SierraStudy.swift`: a one-point room;
+   - `SierraThrone.swift`: a painterly hall;
+   - `SierraCorridor.swift`: a corridor drawn on walls and ceiling.
 3. Register it in `Sources/SplatViewer/Demos.swift`, in three places:
    - `static let sceneDefaults`: add `"name": SceneDefaults.name,`
    - `static let names`: add `"name"` to the list
    - `static func named`: add `case "name": return LowPoly.sierraName()`
-4. `SceneDefaults` holds the look only, and **never `--supersample`**: scene defaults are applied when `--demo`
-   is read, and there is no option to turn supersampling off again afterwards (`sierra_render.mjs` warns).
+4. `SceneDefaults` holds the **whole picture**: the SceneDefaults line sierra_camera.mjs and sierra_render.mjs
+   print, which is the look plus the camera. `--demo NAME --snapshot out.png` then renders the finished picture,
+   as the ega-* demos do. Paste it again whenever the camera changes. Never put `--supersample` in it; the look's
+   `--no-supersample` overrides it in the render script, but not for someone running `--demo NAME` alone.
 5. `swift build -c release` (sierra_render.mjs builds first unless given `--no-build`). Compiler errors name the
    file and line; SourceKit warnings in an editor that `LowPoly` or `SceneDefaults` cannot be found are noise.
 
 ## 2. Drawing in picture space (SierraKit)
 
-`assets/SierraKit.swift`; read its comments for details. The idea: Sierra's artists drew on the screen, so you
+`Sources/SplatViewer/Scenes/SierraKit.swift`; read its comments for details. The idea: Sierra's artists drew on the screen, so you
 draw on the screen too, in picture coordinates, and the kit lays each shape onto a plane of the scene where the
 camera sees it. Perspective, occlusion and the camera's depth come from the scene; placement comes from you.
 
@@ -64,7 +73,8 @@ camera sees it. Perspective, occlusion and the camera's depth come from the scen
   `Sierra.blob(_:radii:wobble:points:dice:)` for lumpy shapes (bushes, rocks, clouds, streaks, shadows);
   `Sierra.ragged(from:to:wander:steps:dice:)` for wandering edges.
 - **Colours**: `Ega.green.color` for solid colours; `Sierra.mix(a, b, match:)` (or `Sierra.pair`) for exact
-  checkerboards. Keep the scene's `match` in step with `--match` (the templates define `let match` for this).
+  checkerboards. Keep the scene's `match` in step with `--match`; the templates define `let match: Sierra.Match =
+  .pairs` and a local `mix` for this. With `.pairs` every pair is exact, black with a colour included.
 - **Constants**: give every scene `BoundModel(mesh: mesh, spacing: Sierra.spacing)` and
   `model.framing = (SIMD3(0, 0, 0), Sierra.framingRadius)`; the camera script relies on them.
 - **Scale check**: `mesh.addScaleFigure(at:tall:color:)` puts a 1.7-unit stand-in at a spot on the ground;
@@ -103,13 +113,13 @@ let height = stage.point(P(160, 38), on: .flat(z: backZ))!.y
   hanging below it hide what is behind them.
 - Set `demo.sky = Ega.black.color`, and frame the room with black or dark-dithered flats close to the camera if
   it should float as a vignette.
-- For exact verticals render with `--mode shift`; `--max-lean 0.5` gives a slightly shorter lens with an
-  almost-invisible lean.
-- **Side walls are narrow wedges**: with Sierra's eye and bitsplat's long lens they are seen nearly edge-on, so
-  anything on them shrinks to a few pixels across and a dither on it breaks into dots. Put the room's main
-  features on the back wall; keep side-wall features large and simple (a door, a banner, a tall window) and in
-  solid colours. A back wall drawn narrower (its left and right columns nearer the centre) gives the side walls
-  more of the picture.
+- The default camera (`--mode shift`) keeps verticals exactly vertical; leave it so for architecture.
+- **Side walls are wedges**: with Sierra's eye height they are seen at a steep angle, so anything on them shrinks
+  towards the back and a dither on it breaks into dots. With the old long lenses (300+ rows) they were slivers; with
+  the default 200-row lens they get a fair share of the picture, and a shorter `--lens` gives them more. Put the
+  room's main features on the back wall, and keep side-wall features large and simple (a door, a banner, a tall
+  window). A back wall drawn narrower (its left and right columns nearer the centre) also gives the side walls more
+  of the picture.
 
 **Open water meeting the sky**: draw the water on `.level(y: 0)` from the shore out to a row just below the
 horizon (say horizon + 1), and the sky as a flat far beyond it: `stage.z(row: horizon + 0.5)` is a depth whose
@@ -175,14 +185,14 @@ perspective, as solids in exact colours.
 
 - **Look options before `--demo` are reset.** `--demo` applies the pixel-art preset and the scene's defaults
   before reading what follows, so every look and camera option must come after it (`sierra_render.mjs` does
-  this). The retro-pc-render skill's `render.sh` puts its options before the viewer arguments: fine for `--show`,
-  wrong for `--demo`.
+  this).
 - **What the preset sets**: pixel size 4, hard-edged splats, winner-takes-all with a depth test, top-k 3 (the look
   turns it off), the `u7` palette (replaced), an orthographic camera (replaced by `--perspective`), lighting with
   ambient 0.85 (replaced by `--no-lit`), and snapping and hysteresis. Snapping shifts the picture by up to half an
-  art pixel; nothing to do about it, but do not count on sub-pixel placement.
+  art pixel so the scene's centre lands on a whole pixel; with the hero at the origin and whole rows the shift is
+  zero. `--no-snap` turns it off, but do not count on sub-pixel placement either way.
 - **No `--supersample`** (anywhere): it averages pixels that two shapes share, and the palette turns averages into
-  a third colour along every edge. Sierra's edges were never anti-aliased.
+  a third colour along every edge. Sierra's edges were never anti-aliased. The look passes `--no-supersample`.
 - **`--filter 0.05` and `--no-lod`** (the render script adds both): bitsplat's default low-pass filter widens
   every splat by about a pixel, so shapes grow a pixel on each side, a single pixel becomes a 3x3 blob and a
   one-pixel line three pixels; level of detail swaps in coarser splats far off, which turns single pixels into
@@ -195,6 +205,10 @@ perspective, as solids in exact colours.
 - **Keep the hero's spot at the origin** (`--at 0,0`, the default): the preset snaps the scene's centre, the
   origin, to a whole pixel, and with the hero there and integer rows that shift is zero; move the scene rather than
   the camera, or shapes may shift by part of a pixel.
+- **`--verify-sort` fails on SierraKit scenes** ("a footprint's bounding box is wrong"), the ega-* demos included,
+  while the pictures are right. Do not use it as a test for these scenes (field-notes.md section 12).
+- **Some renders vary slightly from run to run.** When checking that a change left a picture alone, compare against
+  two renders made before the change, not one.
 - **Finding what costs splats**: the printed count grows with picture area times layers; to find an expensive
   piece, comment it out and compare the counts.
 - **Repetition in architecture is the style** (corridors, colonnades, windows): keep the rhythm regular and vary

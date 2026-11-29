@@ -1,59 +1,67 @@
 # Colours and dithers in bitsplat
 
 How to get Sierra's colours out of bitsplat's EGA palette, which pairs it can dither, and what to use for each
-material. Everything here assumes the render options `scripts/sierra_render.mjs` uses:
-`--no-lit --palette ega --palette-match perceptual|hue --dither 1 --dither-pattern checker --filter 0.05 --no-lod`.
+material. Everything here assumes the look `scripts/sierra_camera.mjs` prints for `--match pairs` (the default):
+`--no-lit --palette ega --palette-match perceptual --dither 1 --dither-pattern checker --dither-pairs
+--no-supersample --filter 0.05 --no-lod`.
 
 ## Contents
 
 1. How a surface becomes a solid colour or a checkerboard
 2. Material palettes from the corpus
 3. The sixteen colours
-4. The pairs Sierra used most, and what bitsplat can do with each
-5. Every pair bitsplat can reproduce
+4. The pairs Sierra used most
+5. Without --dither-pairs: the pairs the older scenes can reach
 
 ## 1. How a surface becomes a solid colour or a checkerboard
 
-bitsplat matches every art pixel to its nearest palette entry and, with `--dither 1 --dither-pattern checker`,
-to a 50% checkerboard of its two nearest entries when it lies between 25% and 75% of the way from the nearest to
-the second. So:
+bitsplat matches every art pixel's colour to a palette in a perceptual space. With `--dither-pairs` the candidates
+are the 16 EGA colours and all 120 of their 50% checkerboards, each matched at the midpoint of its two colours.
+Every candidate is exact:
 
-- **A surface authored in an exact EGA colour** (`Ega.green.color`, or `Sixteen.green`) renders as that colour,
-  solid. That is most of a Sierra picture.
-- **A surface authored at `Sierra.pair(a, b)`** renders as an exact checkerboard of a and b. The colour is not
-  simply the average of the two: for many pairs the average is nearer some third colour (the midpoint of black
-  and green is nearer green and dark grey), so each pair has a colour found by search that stays in the pair
-  under the most drift. Only 45 of the 120 pairs are reachable in each match mode (51 in either).
-- **Anything else** lands on whatever pair or colour is nearest, which is how a lit scene turns into an
-  unplanned mess of dithers. Do not author in-between colours by eye.
-- **`--palette-match`** changes which pairs are reachable (see the tables). `perceptual` is the default here;
-  `hue` reaches a few pairs `perceptual` does not (blue/cyan, for one). Either works unlit; choose one per scene,
-  author every pair for it (`Sierra.mix(a, b, match: .hue)`) and render with the same `--match`.
+- **A surface authored in an exact EGA colour** (`Ega.green.color`) renders as that colour, solid. That is most of
+  a Sierra picture.
+- **A surface authored at `Sierra.mix(a, b, match: .pairs)`** renders as an exact checkerboard of a and b, for any
+  two of the sixteen, black included. The colour is the OKLab midpoint of the two
+  (`PaletteBuilder.pairColor(a, b)`). The templates define `let match: Sierra.Match = .pairs` and a local
+  `mix(a, b)` that passes it. `SplatViewer --palette ega --pair-colors` prints the whole table in hex.
+- **Black with a colour is Sierra's shade**, a quarter of all its dithered area: black/green under trees,
+  black/brown in wood, black/blue for night and distance, black/dark grey for stone. Use those pairs for shadows
+  and dark frames.
+- **Anything else** lands on whatever candidate is nearest, which is how a lit scene turns into an unplanned mess of
+  dithers. Do not author in-between colours by eye.
+- **`--palette-match`**: `perceptual` (the default here) and `hue` both keep all 136 candidates apart, so a `.pairs`
+  scene renders the same pairs in either. `rgb` and `brightness` do not (black + cyan mixes to the same colour as
+  blue + green), so never use them with `--dither-pairs`.
 - **Lighting moves colours off their pair.** Render with `--no-lit`. If some part of a scene must be lit, set
   `mesh.glow = 1` on everything dithered so the light cannot shift it.
-- **Never `--supersample`.** It averages the four samples of every art pixel that two shapes share and the
-  palette turns the average into a third colour: fringes of cyan, brown or blue along every edge, and lone pixels
-  turned to "ink tones". Sierra's edges were never anti-aliased. `sierra_render.mjs` leaves it out and warns if a
-  scene's `SceneDefaults` asks for it.
-- **A dither needs room.** A checkerboard reads as a colour over about 3 pixels or more in both directions; a
+- **Never `--supersample`.** It averages the four samples of every art pixel that two shapes share, and the
+  palette turns the average into a third colour. The result is fringes of cyan, brown or blue along every edge, and
+  lone pixels turned to "ink tones". Sierra's edges were never anti-aliased. The look passes `--no-supersample`,
+  and `sierra_render.mjs` warns if a scene's `SceneDefaults` asks for supersampling.
+- **A dither needs room.** A checkerboard reads as a colour over about 3 pixels or more in both directions. A
   thinner shape in a pair becomes broken dots. Draw thin things (lines, posts, ropes, small details) in solid
   colours.
+- **Keep the scene's `match` and the render's `--match` the same.** A `.pairs` colour rendered without
+  `--dither-pairs`, or a `.perceptual` one rendered with it, lands on a different pair in places.
+  `sierra_render.mjs` warns when they differ.
 
 ## 2. Material palettes from the corpus
 
-The solid colours and pairs Sierra used for each family of hue, with their share of that family's area. A `*`
-marks a pair bitsplat cannot dither; its substitute is given. Build materials from these, in roughly these
-proportions, and a scene picks up the period look by itself.
+The solid colours and pairs Sierra used for each family of hue, with their share of that family's area. With
+`--dither-pairs` every one of them is exact. A `*` marks a pair the older, nearest-pair dithering cannot reach,
+with the substitute those scenes use in section 4's last column. Build materials from these, in roughly these proportions, and a
+scene picks up the period look by itself. `mix` is the scene's local `{ Sierra.mix($0, $1, match: match) }`.
 
-| Material | Typical units (share within the family) | In SierraKit |
+| Material | Typical units (share within the family) | In a scene |
 | --- | --- | --- |
-| Neutral: stone, shadow, metal, night | black 64%, dark grey 14%, light grey 10%, black/dark grey 8%, light grey/white 2%, light grey/dark grey 2% | `Ega.black.color`, `Sierra.mix(.black, .darkGrey)`, `Sierra.mix(.lightGrey, .darkGrey)` |
-| Blue: sky, sea, distance, night | blue 37%, light blue 30%, black/blue 20%, blue/light blue 8%, blue/dark grey 3% | `Sierra.mix(.black, .blue)` for night sky and far silhouettes |
-| Brown and yellow: earth, wood, sand, thatch | yellow/white 26%, brown 20%, black/brown* 15% (use brown/dark grey), brown/light grey 13%, light grey/yellow 11%, brown/dark grey 10%, yellow 3% | sand `Sierra.mix(.yellow, .white)`, tan `Sierra.mix(.brown, .lightGrey)`, khaki `Sierra.mix(.lightGrey, .yellow)` |
-| Green: grass, foliage | green 26%, black/green* 24% (use green/dark grey), green/light green 23%, green/dark grey 13%, light green 11% | lit grass `Sierra.mix(.green, .lightGreen)`, shade `Sierra.mix(.green, .darkGrey)` |
-| Cyan: water, glass, sci-fi | cyan 36%, light cyan 29%, light cyan/white 10%, cyan/light cyan 6%, black/cyan* 6% (use cyan/dark grey), cyan/dark grey 5%, cyan/light grey 5% | foam `Sierra.mix(.lightCyan, .white)` |
-| Red: roofs, brick, fire, clothing | red 34%, black/red* 26% (use red/dark grey), light red 20%, red/light red 11%, red/dark grey 6% | brick `Sierra.mix(.red, .brown)`, `Sierra.mix(.brown, .lightRed)` |
-| Magenta: dusk, magic, neon | magenta 31%, light magenta 29%, black/magenta* 23% (use blue/magenta), magenta/light magenta 9%, magenta/dark grey 5% | dusk sky `Sierra.mix(.magenta, .lightBlue)` |
+| Neutral: stone, shadow, metal, night | black 64%, dark grey 14%, light grey 10%, black/dark grey 8%, light grey/white 2%, light grey/dark grey 2% | `Ega.black.color`, `mix(.black, .darkGrey)`, `mix(.lightGrey, .darkGrey)` |
+| Blue: sky, sea, distance, night | blue 37%, light blue 30%, black/blue 20%, blue/light blue 8%, blue/dark grey 3% | `mix(.black, .blue)` for night sky and far silhouettes |
+| Brown and yellow: earth, wood, sand, thatch | yellow/white 26%, brown 20%, black/brown* 15%, brown/light grey 13%, light grey/yellow 11%, brown/dark grey 10%, yellow 3% | sand `mix(.yellow, .white)`, tan `mix(.brown, .lightGrey)`, khaki `mix(.lightGrey, .yellow)`, wood shade `mix(.black, .brown)` |
+| Green: grass, foliage | green 26%, black/green* 24%, green/light green 23%, green/dark grey 13%, light green 11% | lit grass `mix(.green, .lightGreen)`, shade `mix(.black, .green)`, olive `mix(.green, .darkGrey)` |
+| Cyan: water, glass, sci-fi | cyan 36%, light cyan 29%, light cyan/white 10%, cyan/light cyan 6%, black/cyan* 6%, cyan/dark grey 5%, cyan/light grey 5% | foam `mix(.lightCyan, .white)` |
+| Red: roofs, brick, fire, clothing | red 34%, black/red* 26%, light red 20%, red/light red 11%, red/dark grey 6% | brick `mix(.red, .brown)`, `mix(.brown, .lightRed)`, shade `mix(.black, .red)` |
+| Magenta: dusk, magic, neon | magenta 31%, light magenta 29%, black/magenta* 23%, magenta/light magenta 9%, magenta/dark grey 5% | dusk sky `mix(.magenta, .lightBlue)`, `mix(.black, .magenta)` |
 | Between hues | red/brown 48% and brown/light red 36% of brown-and-red mixes; green/cyan 69% of green-and-cyan mixes; blue/magenta 50% of blue-and-magenta mixes | |
 
 ## 3. The sixteen colours
@@ -77,9 +85,12 @@ proportions, and a scene picks up the period look by itself.
 | 14 | `.yellow` | #FFFF55 | yel |
 | 15 | `.white` | #FFFFFF | wht |
 
-## 4. The pairs Sierra used most, and what bitsplat can do with each
+## 4. The pairs Sierra used most
 
-Shares are of all painted area in 837 backgrounds (solid colours included, for scale). "Yes" means `Sierra.pair` has a colour for it in that `--palette-match` mode; otherwise `Sierra.mix` substitutes the pair shown.
+Shares are of all painted area in 837 backgrounds (solid colours included, for scale). With `--dither-pairs`
+(`Sierra.Match .pairs`) every pair in the table is exact. The last three columns are for scenes rendered without
+it: "yes" means `Sierra.pair` has a colour for the pair in that `--palette-match` mode, otherwise `Sierra.mix`
+substitutes the pair shown.
 
 | Pair | Share | perceptual | hue | `Sierra.mix(...)` gives instead |
 | --- | --- | --- | --- | --- |
@@ -118,9 +129,20 @@ Shares are of all painted area in 837 backgrounds (solid colours included, for s
 | grn/brn | 0.22% | yes | yes |  |
 | blu/cyn | 0.21% | no | yes | cyn/dgy |
 
-Pairs bitsplat can reproduce cover 74% of Sierra's dithered area. The gap is almost all **black mixed with a colour** (black + green, brown, red, magenta, cyan: Sierra's standard shadow tones): halfway between black and a colour, the nearest EGA entries are the colour's dark sibling or dark grey, never black. Use dark grey + the colour, or the solid dark sibling, or solid black, for those shadows.
+Without `--dither-pairs`, the reachable pairs cover 74% of Sierra's dithered area. The gap is almost all **black
+mixed with a colour** (black + green, brown, red, magenta, cyan: Sierra's standard shadow tones). Halfway between
+black and a colour, the nearest EGA entries are the colour's dark sibling or dark grey, never black, so those
+scenes use dark grey + the colour, the solid dark sibling, or solid black. `--dither-pairs` closes the gap.
 
-## 5. Every pair bitsplat can reproduce
+## 5. Without --dither-pairs: the pairs the older scenes can reach
+
+The ega-* demos, and any scene with `Sierra.Match .perceptual` or `.hue`, render without `--dither-pairs`. A pixel
+then becomes a checkerboard only of its two nearest palette entries: when it lies between 25% and 75% of the way
+from the nearest to the second. For many pairs the average of the two colours is nearer some third colour (the
+midpoint of black and green is nearer green and dark grey), so each pair has a colour found by search that stays in
+the pair under the most drift. Only 45 of the 120 pairs are reachable in each match mode (51 in either). `hue`
+reaches a few pairs `perceptual` does not, blue/cyan for one. Do not mix these colours with `.pairs` colours in one
+scene.
 
 The authoring colour (display RGB from 0 to 1, as `SIMD3<Float>`) is what `Sierra.pair(a, b, match:)` returns. They were found by emulating bitsplat's matching and dithering (`matchPoint` in ShaderCommon.h, `styliseArt` in Shaders.metal) and checked on the GPU: each renders as an exact 50% checkerboard with `--no-lit --palette ega --dither 1 --dither-pattern checker`. A lit surface drifts away from its colour and can lose the pair, which is one reason the Sierra look renders unlit.
 

@@ -1,9 +1,11 @@
 import Foundation
 import simd
 
-// Worked example for the sierra-ega-art skill: an exterior (KQ1/KQ4-like forest clearing), drawn in picture space with SierraKit. To render it,
-// copy it into Sources/SplatViewer/Scenes/ and register it (references/building-scenes.md section 1); its camera
-// options are in its comments.
+// Worked example for the sierra-ega-art skill: an exterior (KQ1/KQ4-like forest clearing), drawn in picture space
+// with SierraKit. `--demo ega-glade` renders it with the camera below.
+//
+// Camera: sierra_camera.mjs --horizon 50 --hero 40 --feet 165 --mode mixed --lens 315.04 (made before bitsplat had
+// --fov and --lens-shift, with a taller render cropped; the script's defaults now give Sierra's 200-row lens).
 
 extension SceneDefaults {
     // The whole picture: the Sierra SCI0 look (16 EGA colours, 50% checkerboards of exact pairs, unlit, no

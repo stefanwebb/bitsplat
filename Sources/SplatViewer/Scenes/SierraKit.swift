@@ -9,7 +9,8 @@ import simd
 // row and the hero's height and feet row, and compare a render with Sierra's own pictures.
 //
 // Render such scenes with --no-lit (Sierra's art has no lighting: every area is painted in its final colour),
-// --palette ega --dither 1 --dither-pattern checker, and the --palette-match that the colours were chosen for.
+// --palette ega --dither 1 --dither-pattern checker, and --dither-pairs for scenes whose colours use `.pairs`
+// (or, for the older scenes, the --palette-match their colours were chosen for).
 
 /// The sixteen EGA colours by name.
 enum Ega: Int, CaseIterable {
@@ -49,20 +50,27 @@ enum Sierra {
     /// helpers below apply it themselves; multiply `mesh.grain` by it for anything else far off.
     static func depthGrain(_ z: Float) -> Float { z > -4 ? 1 : z > -14 ? 2 : z > -34 ? 4 : 8 }
 
-    /// Which --palette-match the scene is rendered with: the colours that make a given checkerboard differ.
-    enum Match { case perceptual, hue }
+    /// How the scene's checkerboards are chosen when it is rendered, which decides the colour that makes each one:
+    /// - `pairs`: with --dither-pairs (and either --palette-match perceptual or hue). Every one of the 120 pairs,
+    ///   black with a colour included, has its own colour, `PaletteBuilder.pairColor`. Use it for new scenes.
+    /// - `perceptual`, `hue`: without --dither-pairs, with that --palette-match. A checkerboard is then always of a
+    ///   pixel's two nearest palette entries, so only 45 pairs are reachable in each mode, each by a colour found
+    ///   by search; `mix` substitutes a reachable pair for the rest.
+    enum Match { case perceptual, hue, pairs }
 
     /// An authoring colour that bitsplat's EGA palette shows as a 50% checkerboard of `a` and `b` (with
-    /// --palette ega --dither 1 --dither-pattern checker --no-lit), or nil when no colour does: its two nearest
-    /// palette entries are never that pair. Each colour is the one that stays in the pair under the largest drift.
+    /// --palette ega --dither 1 --dither-pattern checker --no-lit, plus --dither-pairs for `.pairs`), or nil when
+    /// no colour does. With `.pairs` every pair has one. Without --dither-pairs the colour is the one that stays in
+    /// the pair under the largest drift, and nil means the pair's two entries are never a pixel's two nearest.
     static func pair(_ a: Ega, _ b: Ega, match: Match = .perceptual) -> SIMD3<Float>? {
         if a == b { return a.color }
+        if match == .pairs { return PaletteBuilder.pairColor(a.color, b.color) }
         let key = min(a.rawValue, b.rawValue) * 16 + max(a.rawValue, b.rawValue)
         return (match == .perceptual ? perceptualPairs : huePairs)[key]
     }
 
-    /// `pair(a, b)`, or when bitsplat cannot dither those two, the solid colour or pair that looks nearest to
-    /// them and keeps one of the two (black and green becomes dark grey and green).
+    /// `pair(a, b)`, or when bitsplat cannot dither those two (only without --dither-pairs), the solid colour or
+    /// pair that looks nearest to them and keeps one of the two (black and green becomes dark grey and green).
     static func mix(_ a: Ega, _ b: Ega, match: Match = .perceptual) -> SIMD3<Float> {
         if let colour = pair(a, b, match: match) { return colour }
         let key = min(a.rawValue, b.rawValue) * 16 + max(a.rawValue, b.rawValue)

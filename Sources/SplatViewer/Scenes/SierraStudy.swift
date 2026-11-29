@@ -6,7 +6,8 @@ import simd
 // bookcases either side of it, a desk with a candle and an open book, a high-backed chair, a star chart and a shelf
 // of jars, a doorway to the stairs on the left wall and a cauldron of green brew at the front right. Original.
 //
-// Camera: sierra_camera.mjs --horizon 77 --hero 33 --feet 158 --mode shift (exact verticals, for architecture).
+// Camera: sierra_camera.mjs --horizon 77 --hero 33 --feet 158 --lens 309.56 (level, exact verticals; made before
+// bitsplat had --fov and --lens-shift, with a taller render cropped, hence the long lens).
 
 extension SceneDefaults {
     // The whole picture: the Sierra SCI0 look (16 EGA colours, 50% checkerboards of exact pairs, unlit, no

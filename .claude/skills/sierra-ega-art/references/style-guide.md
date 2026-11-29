@@ -60,7 +60,8 @@ numbers (p10–p90 of the corpus).
 - **What the pairs are for** (share of dithered area):
   - two hues making a colour EGA lacks (38%): olive = green + dark grey, tan = brown + light grey, khaki = light
     grey + yellow, cream sand = yellow + white;
-  - a colour with black, for shade (24%); bitsplat cannot do these (see palette.md), use dark grey + the colour;
+  - a colour with black, for shade (24%); bitsplat reaches these only with `--dither-pairs` (palette.md), which the
+    skill's look uses;
   - dark and bright of one hue (24%): green + light green, blue + light blue, the step between them;
   - a colour with white, a tint (11%); greys stepped with greys (3%).
 - **Dithered fills are flat fills too**: a whole meadow in green/light green, a whole beach in yellow/white. They
@@ -98,8 +99,8 @@ numbers (p10–p90 of the corpus).
   (about 5 degrees), Iceman and QFG2 look down about 20 degrees, and SQ3 ranges from level corridors to an office
   maze seen from about 50 degrees.
 - **Lens**: about 200 rows of focal length (a 65-degree horizontal field of view), from square floor tiles,
-  consistent with circles on floors (16–26 degrees seen from above). bitsplat's fixed lens is 261 rows at 190
-  rows high; see camera.md.
+  consistent with circles on floors (16–26 degrees seen from above). In bitsplat that is `--fov 50.8154` at 190
+  rows, sierra_camera.mjs's default; see camera.md.
 - **The camera's eye is 2 to 3 person-heights above the ground** where the hero stands at true size: eye height
   = person height x (feet row − horizon row) / hero rows. KQ4 (horizon 77, hero 33, feet 150): 3.8 m. QFG2 (23,
   48, 165): 5 m. Camelot (107, 53, 175): 2.2 m.
@@ -153,8 +154,8 @@ frame of wall surrounds it. Floor tiles or planks drawn in perspective. Furnitur
 the floor in front left open for walking.
 
 **Cut-away diorama** (Hero's Quest huts, Iceman's submarine). A small building or room shown from above at
-30–45 degrees, cut open, floating on black. These look like parallel projection; use a long lens (high horizon
-with shift mode) to approach that.
+30–45 degrees, cut open, floating on black. These look like parallel projection; use a long lens (`--lens 400` or
+more, with a high horizon) to approach that.
 
 **Corridor** (SQ3, QFG2). One-point, deep, symmetric, with the vanishing point at column 160 and a strong
 repeating rhythm of side elements (doors, pillars, shelves, panels) converging; eye level from mid-frame to above
