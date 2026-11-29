@@ -16,6 +16,10 @@ struct GLBScene {
     var nodes: [Node] = []
     /// All the triangles, where they are at rest; each vertex follows the bone of its node.
     var mesh = SkinnedMesh()
+    /// Whether any material on its triangles asks to be seen from both sides.
+    var doubleSided = false
+    /// Whether any material on its triangles has a texture, which this reader leaves out.
+    var hasTextures = false
     private var rest: [simd_float4x4] = []       // each node's place in the world at rest
     private let fit: simd_float4x4               // applied to the whole file: its scale
 
@@ -95,9 +99,11 @@ struct GLBScene {
                 let positions = try read(attributes["POSITION"])
                 let colors = attributes["COLOR_0"] == nil ? [] : try read(attributes["COLOR_0"], scaled: true)
                 var tint = SIMD3<Float>(repeating: 1)
-                if let material = primitive["material"] as? Int, list("materials").indices.contains(material),
-                   let base = floats((list("materials")[material]["pbrMetallicRoughness"] as? [String: Any])?["baseColorFactor"]), base.count >= 3 {
-                    tint = SIMD3(base[0], base[1], base[2])
+                if let which = primitive["material"] as? Int, list("materials").indices.contains(which) {
+                    let material = list("materials")[which], pbr = material["pbrMetallicRoughness"] as? [String: Any]
+                    if let base = floats(pbr?["baseColorFactor"]), base.count >= 3 { tint = SIMD3(base[0], base[1], base[2]) }
+                    if material["doubleSided"] as? Bool == true { doubleSided = true }
+                    if pbr?["baseColorTexture"] != nil { hasTextures = true }
                 }
                 let first = UInt32(mesh.positions.count)
                 for (vertex, p) in positions.enumerated() where p.count >= 3 {
@@ -139,5 +145,40 @@ struct GLBScene {
         var locals = nodes.map(\.local)
         for (index, local) in moved where locals.indices.contains(index) { locals[index] = local }
         return zip(world(locals), rest).map { $0 * $1.inverse }
+    }
+}
+
+extension BoundModel {
+    /// The splats at the finest level are kept to about this many: a dense
+    /// file is covered more coarsely rather than with tens of millions.
+    static let fileSplatBudget = 2_000_000
+
+    /// A .glb file's mesh, still, covered in splats. Its units are kept, so
+    /// the spacing follows its size: a hundredth of its radius, which frames
+    /// it a few hundred art pixels across, or coarser if that would be more
+    /// splats than the budget.
+    init(glb url: URL) throws {
+        let file = try GLBScene(contentsOf: url)
+        let mesh = file.mesh
+        let center = mesh.positions.reduce(SIMD3<Float>.zero, +) / Float(mesh.positions.count)
+        let radius = mesh.positions.reduce(Float(1e-4)) { max($0, simd_distance($1, center)) }
+        // Each triangle's longest side; the lattice puts n x n splats on it, n
+        // being that side over the spacing, rounded up, from 1 to 64.
+        let longest = mesh.triangles.map { t -> Float in
+            let a = mesh.positions[Int(t.x)], b = mesh.positions[Int(t.y)], c = mesh.positions[Int(t.z)]
+            return max(simd_distance(a, b), simd_distance(b, c), simd_distance(c, a))
+        }
+        func splats(_ spacing: Float) -> Int {
+            longest.reduce(0) { sum, side in let n = min(max(1, Int((side / spacing).rounded(.up))), 64); return sum + n * n }
+        }
+        var spacing = radius / 100
+        while case let count = splats(spacing), count > BoundModel.fileSplatBudget, count > longest.count {
+            spacing *= max((Float(count) / Float(BoundModel.fileSplatBudget)).squareRoot(), 1.1)
+        }
+        self.init(mesh: mesh, spacing: spacing)
+        doubleSided = file.doubleSided
+        if file.hasTextures {
+            print("note: \(url.lastPathComponent) has textures, which are not read; its colours come from vertex colours and material base colours")
+        }
     }
 }

@@ -85,10 +85,10 @@ final class ViewerView: MTKView, MTKViewDelegate {
     func open(_ url: URL) {
         do {
             let start = Date()
-            let cloud = try loadSplatCloud(url: url)
-            try show(.cloud(cloud, name: url.lastPathComponent))
+            let content = try SceneContent.file(url)
+            try show(content)
             print(String(format: "Loaded %@: %d splats in %.2fs",
-                         url.lastPathComponent, cloud.count, Date().timeIntervalSince(start)))
+                         url.lastPathComponent, content.splatCount, Date().timeIntervalSince(start)))
         } catch {
             let alert = NSAlert()
             alert.messageText = "Could not open \(url.lastPathComponent)"
@@ -184,7 +184,7 @@ final class ViewerView: MTKView, MTKViewDelegate {
 
     @objc func openDocument(_ sender: Any?) {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = ["ply", "splat", "spz"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowedContentTypes = ["ply", "splat", "spz", "glb"].compactMap { UTType(filenameExtension: $0) }
         panel.allowsOtherFileTypes = true
         // Start in the bundled models, if the app was launched from the project folder.
         let models = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)

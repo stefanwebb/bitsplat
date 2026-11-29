@@ -123,7 +123,7 @@ func loadSplatCloud(url: URL) throws -> SplatCloud {
     } else if url.pathExtension.lowercased() == "splat" {
         cloud = try loadDotSplat(data)
     } else {
-        throw LoadError("Unrecognised file. Expected a 3D Gaussian splat .ply, .splat or .spz.")
+        throw LoadError("Unrecognised file. Expected a 3D Gaussian splat .ply, .splat or .spz, or a binary glTF .glb mesh.")
     }
     guard cloud.count > 0 else { throw LoadError("The file contains no splats.") }
     return cloud

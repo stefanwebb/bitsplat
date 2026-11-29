@@ -4,7 +4,7 @@ import Metal
 import UniformTypeIdentifiers
 
 // Usage:
-//   SplatViewer [model.ply|.splat|.spz]
+//   SplatViewer [model.ply|.splat|.spz|.glb]
 //   SplatViewer model.ply --snapshot out.png [--size 960x720] [--zoom 0.25]   (headless render)
 //   SplatViewer model.ply --verify-sort                         (check the GPU culling, depth sort and tile lists)
 //   SplatViewer model.ply --benchmark [--size 1920x1440]        (GPU frame times at several zoom levels)
@@ -182,7 +182,7 @@ while let argument = arguments.popFirst() {
     case "--pair-colors":
         printPairColors = true
     case "-h", "--help":
-        print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--target X,Y,Z] [--turned SECONDS] [--fov DEGREES] [--lens-shift X,Y]] [--verify-sort] [--benchmark]")
+        print("usage: SplatViewer [model.ply|.splat|.spz|.glb] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--target X,Y,Z] [--turned SECONDS] [--fov DEGREES] [--lens-shift X,Y]] [--verify-sort] [--benchmark]")
         print("shows: [--show \(Show.all.map(\.name).joined(separator: "|"))] [--shows]   (a scene with the options that bring out a group of features)")
         print("scene: [--demo \(SceneContent.demos.joined(separator: "|")) [--time SECONDS]] [--grid N] [--spin]")
         print("snapshot: [--orbit FRAMES [--orbit-step RADIANS]] [--animate FRAMES]   (turn the camera into the view first; run the animation up to the moment first)")
@@ -239,7 +239,7 @@ func loadScene(for mode: String) throws -> SceneContent {
     if let demo {
         content = try .demo(demo)
     } else if let modelPath {
-        content = .cloud(try loadSplatCloud(url: URL(fileURLWithPath: modelPath)), name: (modelPath as NSString).lastPathComponent)
+        content = try .file(URL(fileURLWithPath: modelPath))
     } else {
         fail("\(mode) needs a model file or --demo")
     }

@@ -37,7 +37,7 @@ Those three rules are what let the renderer light a splat, shadow it, outline it
     A cloud's splats have no defined inside and outside, so [back-face culling](/geometry/culling#back-faces) never applies to it, and it is treated as a cloud, not a surface: its splats are [dimmed as the low-pass filter widens them](/geometry/projection#the-low-pass-filter-and-opacity-compensation).
   </Tab>
   <Tab title="Mesh-bound, from 3D models">
-    A `BoundModel` is a triangle mesh covered with a lattice of flat splats. Each splat records which triangle it sits on and where, so when the mesh is posed the splats follow it exactly. This is how a low-poly model becomes splats with no training step, and how it is animated. [Mesh-bound models](/scene/mesh-bound-models) has the detail.
+    A `BoundModel` is a triangle mesh covered with a lattice of flat splats. Each splat records which triangle it sits on and where, so when the mesh is posed the splats follow it exactly. This is how a low-poly model becomes splats with no training step, and how it is animated. A `.glb` file opened in the viewer becomes one too, still, with splats a hundredth of its radius apart. [Mesh-bound models](/scene/mesh-bound-models) has the detail.
 
     The built-in demos (`--demo fox`, `--demo tavern` and the rest) are all mesh-bound, generated in code. `GLB.swift` reads a binary glTF file as a mesh for the same purpose: triangles, vertex colours and the tree of named parts, one bone per part. It covers plain exported models only, with no textures, skins or compressed buffers.
 
