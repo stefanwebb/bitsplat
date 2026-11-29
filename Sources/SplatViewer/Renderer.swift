@@ -839,6 +839,8 @@ final class Renderer {
         occlusionFrame = nil
         self.instances = instances
         count = total
+        lodHistory = [:]            // the levels chosen last frame were another scene's,
+        posedClusters = [:]         // and so were the cluster spheres kept by model number
         sceneVersion += 1
         structureVersion += 1
     }
@@ -1066,7 +1068,9 @@ final class Renderer {
                 // at the same level lie next to each other in the splat
                 // buffer and go to the GPU as one run.
                 let spheres = clusterSpheres(of: instance.model)
-                let previous = lodHistory[index]
+                // (Only a history of this same model: one left by another scene's
+                // instance at this place has another's clusters and levels.)
+                let previous = lodHistory[index].flatMap { $0.count == spheres.count ? $0 : nil }
                 var chosen = [Int](repeating: -1, count: spheres.count)
                 var run: (level: Int, start: Int, end: Int)?
                 for (c, sphere) in spheres.enumerated() {
@@ -1080,7 +1084,7 @@ final class Renderer {
                     let pixelsPerUnit = uniforms.focal * stretch / (uniforms.ortho > 0 ? uniforms.ortho : max(-centre.z - sphere.radius * stretch, uniforms.near))
                     var level = 0
                     for l in model.levels.indices.dropFirst() where model.levels[l].spacing * pixelsPerUnit <= threshold { level = l }
-                    if let was = previous?[c], was >= 0, was != level {
+                    if let was = previous?[c], was >= 0, was < model.levels.count, was != level {
                         // Coarser only once it is well inside the threshold; finer only once the old level is well outside it.
                         if level > was, model.levels[level].spacing * pixelsPerUnit * Renderer.lodHysteresis > threshold {
                             level = was
