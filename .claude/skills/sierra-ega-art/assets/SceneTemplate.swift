@@ -4,25 +4,29 @@ import simd
 // A starting point for an exterior in the Sierra SCI0 style, drawn in picture space. Copy to
 // Sources/SplatViewer/Scenes/Sierra<Name>.swift, rename `sierraTemplate`, `template` and the SceneDefaults entry
 // (pick a name not already in DemoModel.names), register it in Demos.swift (see references/building-scenes.md),
-// and replace every layer with the picture's own. Needs SierraKit.swift. For a one-point room start from
-// InteriorTemplate.swift instead.
+// and replace every layer with the picture's own. Uses Sources/SplatViewer/Scenes/SierraKit.swift. For a
+// one-point room start from InteriorTemplate.swift instead; the ega-* demos' scenes (Sources/SplatViewer/Scenes/
+// Sierra*.swift) are finished pictures to learn from.
 //
-// Camera: sierra_camera.mjs --horizon 50 --hero 40 --feet 165 (the default mixed mode).
+// Camera: sierra_camera.mjs --horizon 50 --hero 40 --feet 165 (the defaults: a level camera with a shifted lens and
+// Sierra's 200-row lens).
 
 extension SceneDefaults {
-    // The look only, for rendering the demo directly; sierra_render.mjs passes the same look and the camera.
-    // Never put --supersample here: it invents colours along every edge, and no option after --demo removes it.
-    static let template = "--perspective --top-k 0 --no-lit --palette ega --palette-match perceptual --dither 1 --dither-pattern checker --filter 0.05 --no-lod"
+    // The whole picture: the Sierra look (with --dither-pairs, which every `mix` below is authored for) and the
+    // camera the Stage was made for, so `--demo template --snapshot out.png` renders the finished picture. Paste
+    // sierra_camera.mjs's SceneDefaults line here whenever the camera changes. Never add --supersample: it averages
+    // the pixels two shapes share into a colour the picture was not drawn in.
+    static let template = "--perspective --top-k 0 --no-lit --palette ega --palette-match perceptual --dither 1 --dither-pattern checker --dither-pairs --no-supersample --filter 0.05 --no-lod --yaw 0 --pitch 0 --fov 50.8154 --lens-shift 0,-0.23684 --zoom 1 --target 0,4.888,-14.658 --pixels-high 190 --pixel-aspect 0.8333333 --size 1600x1140"
 }
 
 extension LowPoly {
     static func sierraTemplate() -> DemoModel {
         typealias E = Ega
-        let match: Sierra.Match = .perceptual          // keep in step with sierra_render.mjs --match (perceptual by default)
+        let match: Sierra.Match = .pairs               // keep in step with sierra_render.mjs --match (pairs by default)
         let mix = { (a: Ega, b: Ega) in Sierra.mix(a, b, match: match) }
-        // Paste the line sierra_camera.mjs printed for this scene's --horizon, --hero and --feet (and --mode or
-        // --max-lean), and render with the same options: the Stage and the camera must agree.
-        let stage = Sierra.Stage(eye: SIMD3(0, 4.792, 12.822), pitch: 0.08233, focalRows: 315.04, centreRow: 76)
+        // Paste the line sierra_camera.mjs printed for this scene's --horizon, --hero and --feet (and --lens or
+        // --mode), and render with the same options: the Stage and the camera must agree.
+        let stage = Sierra.Stage(eye: SIMD3(0, 4.888, 8.5), pitch: 0, focalRows: 200, centreRow: 50)
         var mesh = SkinnedMesh()
         var dice = Dice(1989)
         func P(_ column: Float, _ row: Float) -> SIMD2<Float> { SIMD2(column, row) }
@@ -62,7 +66,8 @@ extension LowPoly {
 
         // 6. Props: solids in exact colours where depth matters, placed by picture position, with a flat shadow.
         if let foot = stage.ground(row: 140, column: 220) {
-            mesh.addPicture(Sierra.blob(P(226, 142), radii: SIMD2(18, 4), dice: &dice), on: ground, stage: stage, color: mix(.green, .darkGrey), layer: 2)
+            // The shadow patch: black mixed with the grass, Sierra's own shade tone (needs --dither-pairs).
+            mesh.addPicture(Sierra.blob(P(226, 142), radii: SIMD2(18, 4), dice: &dice), on: ground, stage: stage, color: mix(.black, .green), layer: 2)
             mesh.addBlob(center: SIMD3(foot.x, 0.3, foot.y), radii: SIMD3(0.6, 0.35, 0.45), color: E.lightGrey.color, detail: 0, jitter: 0.2, variation: 0, dice: &dice)
         }
 

@@ -9,7 +9,8 @@ import simd
 // gravestones stand in clumps, each with a flat shadow; the mist creeps in under the railings and through the gate.
 // A lantern on the gate pillar is the one warm accent.
 //
-// Camera: sierra_camera.mjs --horizon 42 --hero 42 --feet 165 (the default mixed mode). Its defaults use --filter 0.1,
+// Camera: sierra_camera.mjs --horizon 42 --hero 42 --feet 165 --mode mixed --lens 328.74, which gives this Stage to
+// within a third of a row (it was made with a taller render cropped on a whole row). Its defaults use --filter 0.1,
 // so that one-pixel lines come out one pixel wide.
 
 extension SceneDefaults {

@@ -4,21 +4,24 @@ import simd
 // A starting point for a one-point interior in the Sierra SCI0 style: a cottage room drawn in picture space onto
 // its back wall, side walls, floor and ceiling, with a window, a hearth, a door, a rug, a table, shelves and a dark
 // frame round it. Copy to Sources/SplatViewer/Scenes/Sierra<Name>.swift, rename `sierraInterior`, `interior` and
-// the SceneDefaults entry, register it in Demos.swift, and replace the room with the picture's own. Needs
-// SierraKit.swift.
+// the SceneDefaults entry, register it in Demos.swift, and replace the room with the picture's own. Uses
+// Sources/SplatViewer/Scenes/SierraKit.swift; SierraStudy.swift there is a finished room drawn the same way.
 //
-// Camera: sierra_camera.mjs --horizon 78 --hero 40 --feet 168 --mode shift (exact verticals, for architecture).
+// Camera: sierra_camera.mjs --horizon 78 --hero 40 --feet 168 (the defaults: a level camera with a shifted lens,
+// so verticals are exactly vertical, and Sierra's 200-row lens).
 
 extension SceneDefaults {
-    static let interior = "--perspective --top-k 0 --no-lit --palette ega --palette-match perceptual --dither 1 --dither-pattern checker --filter 0.05 --no-lod"
+    // The whole picture: the Sierra look (with --dither-pairs, which every `mix` below is authored for) and the
+    // camera the Stage was made for. Paste sierra_camera.mjs's SceneDefaults line here whenever the camera changes.
+    static let interior = "--perspective --top-k 0 --no-lit --palette ega --palette-match perceptual --dither 1 --dither-pattern checker --dither-pairs --no-supersample --filter 0.05 --no-lod --yaw 0 --pitch 0 --fov 50.8154 --lens-shift 0,-0.08947 --zoom 1 --target 0,3.825,-14.658 --pixels-high 190 --pixel-aspect 0.8333333 --size 1600x1140"
 }
 
 extension LowPoly {
     static func sierraInterior() -> DemoModel {
         typealias E = Ega
-        let match: Sierra.Match = .perceptual          // keep in step with --match (sierra_render.mjs passes perceptual by default)
+        let match: Sierra.Match = .pairs               // keep in step with --match (sierra_render.mjs renders pairs by default)
         let mix = { (a: Ega, b: Ega) in Sierra.mix(a, b, match: match) }
-        let stage = Sierra.Stage(eye: SIMD3(0, 3.825, 13.04), pitch: 0, focalRows: 306.83, centreRow: 78)
+        let stage = Sierra.Stage(eye: SIMD3(0, 3.825, 8.5), pitch: 0, focalRows: 200, centreRow: 78)
         var mesh = SkinnedMesh()
         var dice = Dice(1990)
         func P(_ column: Float, _ row: Float) -> SIMD2<Float> { SIMD2(column, row) }
@@ -47,7 +50,7 @@ extension LowPoly {
             mesh.addPictureLine(from: P(floorColumn(x: x, row: 124.5), 124.5), to: P(floorColumn(x: x, row: 200), 200), on: floor, stage: stage,
                                 color: E.darkGrey.color)
         }
-        for z in stride(from: backZ + 2, to: 12, by: 2.4) {
+        for z in stride(from: backZ + 2, to: stage.eye.z - 2, by: 2.4) {        // beams up to just in front of the eye
             let near = stage.picture(SIMD3(0, height, z)).y
             mesh.addPicture([P(-40, near - 3), P(360, near - 3), P(360, near + 1), P(-40, near + 1)], on: ceiling, stage: stage, color: E.black.color, layer: 1)
         }
@@ -78,9 +81,10 @@ extension LowPoly {
 
         // The floor: a rug (red with a brown border) and the table's shadow. Layers go up in drawing order: the
         // floor is 0, the plank joints on it 1, so things lying over the joints start at 2.
-        mesh.addPicture([P(118, 146), P(204, 146), P(222, 176), P(100, 176)], on: floor, stage: stage, color: Sierra.mix(.red, .brown, match: match), layer: 2)
+        mesh.addPicture([P(118, 146), P(204, 146), P(222, 176), P(100, 176)], on: floor, stage: stage, color: mix(.red, .brown), layer: 2)
         mesh.addPicture([P(124, 149), P(198, 149), P(212, 172), P(110, 172)], on: floor, stage: stage, color: E.red.color, layer: 3)
-        mesh.addPicture(Sierra.blob(P(96, 142), radii: SIMD2(26, 4), wobble: 0.15, dice: &dice), on: floor, stage: stage, color: E.darkGrey.color, layer: 2)
+        // Shade is black mixed with the floor's colour, as Sierra painted it (only --dither-pairs reaches black pairs).
+        mesh.addPicture(Sierra.blob(P(96, 142), radii: SIMD2(26, 4), wobble: 0.15, dice: &dice), on: floor, stage: stage, color: mix(.black, .darkGrey), layer: 2)
 
         // A table, solid, with painted light and shade: a light top, a darker front, a dark side, legs.
         if let foot = stage.ground(row: 140, column: 96) {
