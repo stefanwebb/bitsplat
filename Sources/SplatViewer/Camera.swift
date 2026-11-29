@@ -2,11 +2,20 @@ import simd
 
 /// Orbit camera: right-handed, +y up, looking down -z in view space.
 struct Camera {
+    /// The field of view and lens shift every new camera starts with (--fov and --lens-shift).
+    static var fieldOfView: Float = 0.7
+    static var lensShift = SIMD2<Float>.zero
+
     var target = SIMD3<Float>.zero
     var distance: Float = 3
     var yaw: Float = 0.6
     var pitch: Float = 0.35
-    var fovY: Float = 0.7            // radians
+    var fovY: Float = Camera.fieldOfView     // radians, from the top of the picture to the bottom
+    /// Lens shift, as on a view camera's rising front: the picture is moved off the camera's axis by
+    /// this much, in picture heights, x to the right and y up. A camera can then look level, so that
+    /// vertical edges stay vertical, and still frame what lies above or below its axis, which tilting
+    /// it would do only by making verticals converge.
+    var lensShift: SIMD2<Float> = Camera.lensShift
     var flipped = false              // turn the model upside down (for odd files)
 
     mutating func frame(center: SIMD3<Float>, radius: Float) {
@@ -44,6 +53,8 @@ struct Camera {
         if simd_distance(target, framed.target) > 1e-3 * max(radius, 1e-6) {
             text += String(format: " --target %.3f,%.3f,%.3f", target.x, target.y, target.z)
         }
+        if abs(fovY - 0.7) > 1e-4 { text += String(format: " --fov %.2f", fovY * 180 / .pi) }
+        if lensShift != .zero { text += String(format: " --lens-shift %.4f,%.4f", lensShift.x, lensShift.y) }
         return text
     }
 

@@ -53,13 +53,20 @@ struct DemoModel {
         "mill": SceneDefaults.mill,
         "stones": SceneDefaults.stones,
         "mire": SceneDefaults.mire,
+        "ega-throne": SceneDefaults.egaThrone,
+        "ega-cove": SceneDefaults.egaCove,
+        "ega-corridor": SceneDefaults.egaCorridor,
+        "ega-graveyard": SceneDefaults.egaGraveyard,
+        "ega-study": SceneDefaults.egaStudy,
+        "ega-glade": SceneDefaults.egaGlade,
     ]
     static func defaultArguments(for name: String) -> [String] {
         (defaults[name] ?? sceneDefaults[name] ?? "").split(separator: " ").map(String.init)
     }
 
     static let names = ["anemone", "tree", "crystals", "fish", "fox", "meadow", "castle", "trireme", "chapel", "tavern", "temple", "adventurer",
-                        "market", "harbour", "forge", "shrine", "swamp", "campsite", "pass", "desert", "airship", "crypt", "cavern", "study", "vault", "arena", "throne", "slime", "bat", "skeleton", "dragon", "props", "mill", "stones", "mire"]
+                        "market", "harbour", "forge", "shrine", "swamp", "campsite", "pass", "desert", "airship", "crypt", "cavern", "study", "vault", "arena", "throne", "slime", "bat", "skeleton", "dragon", "props", "mill", "stones", "mire",
+                        "ega-throne", "ega-cove", "ega-corridor", "ega-graveyard", "ega-study", "ega-glade"]
 
     static func named(_ name: String) -> DemoModel? {
         switch name {
@@ -100,6 +107,12 @@ struct DemoModel {
         case "mill": return LowPoly.mill()
         case "stones": return LowPoly.stones()
         case "mire": return LowPoly.mire()
+        case "ega-throne": return LowPoly.sierraThrone()
+        case "ega-cove": return LowPoly.sierraCove()
+        case "ega-corridor": return LowPoly.sierraCorridor()
+        case "ega-graveyard": return LowPoly.sierraGraveyard()
+        case "ega-study": return LowPoly.sierraStudy()
+        case "ega-glade": return LowPoly.sierraGlade()
         default: return nil
         }
     }
