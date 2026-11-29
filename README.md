@@ -6,7 +6,7 @@
 </h1>
 
 A minimal Gaussian splat renderer for macOS, written in Swift directly against Metal.
-It loads a `.ply`, `.splat` or `.spz` model and renders it with a tile-based compute rasteriser. (The earlier instanced-quad renderer is at the `simple-renderer` tag and in the commits before the tile renderer.)
+It loads a `.ply`, `.splat` or `.spz` model, or a `.glb` mesh, and renders it with a tile-based compute rasteriser. (The earlier instanced-quad renderer is at the `simple-renderer` tag and in the commits before the tile renderer.)
 
 ## Run
 
@@ -317,6 +317,7 @@ The splats of a mesh's surface keep their full opacity when the low-pass filter 
 | `.ply` | Standard 3DGS layout (INRIA/Graphdeco), binary little-endian |
 | `.splat` | antimatter15 32-byte records |
 | `.spz` | Niantic SPZ versions 1 to 3 (gzip) |
+| `.glb` | Binary glTF mesh, covered in bound splats at a hundredth of its radius apart (coarser past 2 million splats). Vertex colours and material base colours; no textures, skins or compressed buffers. Faces are culled from behind unless a material is double-sided. |
 
 Spherical harmonics up to degree 3 are read and used for view-dependent colour (`--no-sh` turns that off).
 ASCII PLY and SPZ version 4 (zstd) are not supported.

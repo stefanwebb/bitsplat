@@ -90,7 +90,17 @@ enum DemoScene {
 /// What is on show: a model from a file, or a built-in generated model.
 enum SceneContent {
     case cloud(SplatCloud, name: String)
+    case bound(BoundModel, name: String)        // a mesh from a file, covered in splats
     case demo(DemoModel)
+
+    /// A model file: a splat cloud (.ply, .splat, .spz) or a mesh (.glb).
+    static func file(_ url: URL) throws -> SceneContent {
+        let start = try FileHandle(forReadingFrom: url).read(upToCount: 4) ?? Data()
+        if start == Data("glTF".utf8) || url.pathExtension.lowercased() == "glb" {
+            return .bound(try BoundModel(glb: url), name: url.lastPathComponent)
+        }
+        return .cloud(try loadSplatCloud(url: url), name: url.lastPathComponent)
+    }
 
     static let demos = DemoModel.names + ["opal", "galaxy"]
 
@@ -105,7 +115,7 @@ enum SceneContent {
 
     var name: String {
         switch self {
-        case .cloud(_, let name): return name
+        case .cloud(_, let name), .bound(_, let name): return name
         case .demo(let demo): return "\(demo.name) demo"
         }
     }
@@ -114,6 +124,7 @@ enum SceneContent {
     var splatCount: Int {
         switch self {
         case .cloud(let cloud, _): return cloud.count
+        case .bound(let model, _): return model.splats.count
         case .demo(let demo): return demo.model.splats.count
         }
     }
@@ -122,6 +133,7 @@ enum SceneContent {
     var radius: Float {
         switch self {
         case .cloud(let cloud, _): return cloud.bounds.radius
+        case .bound(let model, _): return model.bounds.radius
         case .demo(let demo): return demo.model.bounds.radius
         }
     }
@@ -136,8 +148,9 @@ enum SceneContent {
     func install(in renderer: Renderer, side: Int, turned time: Float = 0) throws {
         let instances = DemoScene.grid(side: side, radius: radius, time: time)
         switch self {
-        case .cloud(let cloud, _):
-            try renderer.setScene(models: [cloud], instances: instances)
+        case .cloud, .bound:
+            if case .cloud(let cloud, _) = self { try renderer.setScene(models: [cloud], instances: instances) }
+            if case .bound(let model, _) = self { try renderer.setScene(models: [], bound: [model], instances: instances) }
             renderer.options.sky = nil
             renderer.options.horizon = nil
             renderer.options.sceneLamps = []
