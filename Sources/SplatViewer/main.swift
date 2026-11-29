@@ -44,6 +44,8 @@ var poseTime: Float?                // the moment an animated model is posed for
 var orbitFrames = 0                 // frames of camera movement rendered before a snapshot's view is reached
 var orbitStep: Float = 0.02         // radians the camera turns per such frame
 var dofReference = 0                // lens samples a snapshot averages over, as the reference for --dof
+var windowTitle: String?            // the window's title, in place of the app's name: for telling several apart
+var windowPlace: [CGFloat]?         // where the window opens and how large: x, y from the screen's top left, width, height, in points
 var animateFrames = 0               // frames of the scene's animation rendered before a snapshot's moment is reached
 var printPairColors = false        // --pair-colors: list the colour to author for each pair, and stop
 var snapshotYaw: Float?             // the snapshot camera's direction, in place of the default
@@ -149,6 +151,13 @@ while let argument = arguments.popFirst() {
     case "--dof-reference":
         guard let samples = Int(arguments.popFirst() ?? ""), (1...4096).contains(samples) else { fail("--dof-reference expects a number of lens samples") }
         dofReference = samples
+    case "--title":
+        guard let title = arguments.popFirst() else { fail("--title needs the window's title") }
+        windowTitle = title
+    case "--place":
+        let numbers = (arguments.popFirst() ?? "").split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) }
+        guard numbers.count == 4, numbers[2] >= 100, numbers[3] >= 100 else { fail("--place expects X,Y,WIDTH,HEIGHT in points, from the screen's top left") }
+        windowPlace = numbers
     case "--orbit-step":
         guard let step = Float(arguments.popFirst() ?? "") else { fail("--orbit-step expects radians per frame") }
         orbitStep = step
@@ -177,6 +186,7 @@ while let argument = arguments.popFirst() {
         print("shows: [--show \(Show.all.map(\.name).joined(separator: "|"))] [--shows]   (a scene with the options that bring out a group of features)")
         print("scene: [--demo \(SceneContent.demos.joined(separator: "|")) [--time SECONDS]] [--grid N] [--spin]")
         print("snapshot: [--orbit FRAMES [--orbit-step RADIANS]] [--animate FRAMES]   (turn the camera into the view first; run the animation up to the moment first)")
+        print("window: [--title TEXT] [--place X,Y,WIDTH,HEIGHT]   (its title, and where it opens: for several side by side)")
         print("video: --record out.mp4 [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--seconds S] [--hold S] [--turn RADIANS_PER_SECOND] [--audio FILE]   (needs ffmpeg)")
         print("render options: \(RenderOptions.usage)")
         exit(0)
@@ -817,9 +827,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        window.title = "Splat Viewer"
+        window.title = windowTitle ?? "Splat Viewer"
         window.contentView = view
         window.center()
+        if let place = windowPlace, let screen = window.screen ?? NSScreen.main {
+            window.setContentSize(NSSize(width: place[2], height: place[3]))
+            window.setFrameTopLeftPoint(NSPoint(x: screen.visibleFrame.minX + place[0], y: screen.visibleFrame.maxY - place[1]))
+        }
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
         NSApp.activate(ignoringOtherApps: true)
