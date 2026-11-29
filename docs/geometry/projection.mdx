@@ -93,7 +93,7 @@ The plane is what the [G-buffer](/raster/outputs#the-g-buffer), the [depth test 
     A small 3D low-pass filter, the size of the screen one at the splat's depth, keeps thin splats sampled. It costs more per blended splat, and has no effect with the orthographic camera.
   </Accordion>
   <Accordion title="The art grid's shift and stretch" icon="up-down-left-right">
-    Two uniforms let the [art grid](/art/grid) bend the projection. `shift` slides every projected point by part of a pixel, to keep a fixed point of the scene on a whole art pixel ([snapping](/art/grid#snapping)). `stretch` scales the horizontal focal length, so that art pixels can be wider than tall ([pixel aspect](/art/grid#pixel-aspect)).
+    Two uniforms let the [art grid](/art/grid) bend the projection. `shift` slides every projected point by part of a pixel, to keep a fixed point of the scene on a whole art pixel ([snapping](/art/grid#snapping)). `stretch` scales the horizontal focal length, so that art pixels can be wider than tall ([pixel aspect](/art/grid#pixel-aspect)). A lens shift (`--lens-shift X,Y`) goes into `shift` too, as a constant share of the picture's height, so the rasteriser, the rays the sky, fog and water are traced along, the dither lattice and the history all move with it; snapping adds its part of a pixel on top, and instance culling widens the view's side planes by it.
   </Accordion>
   <Accordion title="Snapping splats: --snap-splats" icon="border-all">
     Puts every splat's centre on the centre of the pixel it falls in, so that small splats cover whole pixels in fixed patterns instead of shifting by fractions of one.

@@ -128,6 +128,7 @@ final class ViewerView: MTKView, MTKViewDelegate {
         let chosen = Show.all[next]
         var options = RenderOptions(), name: String?
         var view: (yaw: Float?, pitch: Float?, zoom: Float) = (nil, nil, 1), time: Float?, target: SIMD3<Float>?
+        var fov: Float?, lensShift: SIMD2<Float>?
         var arguments = chosen.arguments[...]
         do {
             while let argument = arguments.popFirst() {
@@ -138,6 +139,10 @@ final class ViewerView: MTKView, MTKViewDelegate {
                 case "--yaw": view.yaw = Float(arguments.popFirst() ?? "")
                 case "--pitch": view.pitch = Float(arguments.popFirst() ?? "")
                 case "--zoom": view.zoom = Float(arguments.popFirst() ?? "") ?? 1
+                case "--fov": fov = Float(arguments.popFirst() ?? "").map { $0 * .pi / 180 }
+                case "--lens-shift":
+                    let numbers = (arguments.popFirst() ?? "").split(separator: ",").compactMap { Float($0) }
+                    if numbers.count == 2 { lensShift = SIMD2(numbers[0], numbers[1]) }
                 case "--target":
                     let numbers = (arguments.popFirst() ?? "").split(separator: ",").compactMap { Float($0) }
                     if numbers.count == 3 { target = SIMD3(numbers[0], numbers[1], numbers[2]) }
@@ -147,6 +152,7 @@ final class ViewerView: MTKView, MTKViewDelegate {
             }
             guard let name else { return }
             renderer.options = options
+            (camera.fovY, camera.lensShift) = (fov ?? Camera.fieldOfView, lensShift ?? Camera.lensShift)
             (showIndex, demo, initialView, initialTime, gridSide) = (next, name, view, time, 1)
             initialTarget = target
             try show(.demo(name))

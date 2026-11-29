@@ -25,7 +25,7 @@ With no argument the app opens a file picker, starting in `Models/pixel-dino-spl
 | Scroll or pinch | Zoom |
 | `R` | Reset the view |
 | `F` | Flip the model (for files that load upside down) |
-| `/` | Show or hide the camera's view in the readout, as the options that bring it back (`--yaw`, `--pitch`, `--zoom`, `--target` once it has been panned, and `--turned` once the model has been turned with `P`, which the camera does not see); it follows the camera, and is printed in the terminal when shown |
+| `/` | Show or hide the camera's view in the readout, as the options that bring it back (`--yaw`, `--pitch`, `--zoom`, `--target` once it has been panned, `--fov` and `--lens-shift` when they are not the defaults, and `--turned` once the model has been turned with `P`, which the camera does not see); it follows the camera, and is printed in the terminal when shown |
 | `Cmd+C` or `?` | Copy those options to the clipboard (Edit > Copy Camera View) |
 
 The frame rate, the number of splats in the model and how many of them reach the screen are shown in the top-left corner. The view redraws every display refresh, so the figure tops out at the display's refresh rate.
@@ -45,6 +45,7 @@ swift run -c release SplatViewer Samples/toadstool.ply --popping       # pixels 
 swift run -c release SplatViewer Samples/toadstool.ply --snapshot out.png --orbit 6   # turn the camera into the view over 6 frames first
 swift run -c release SplatViewer --demo forge --snapshot out.png --time 2.3 --animate 8   # run the animation up to the moment over 8 frames first
 swift run -c release SplatViewer --demo fox --yaw 1.2 --pitch 0.1 --zoom 0.5 --target 0.4,0.9,0   # a view found in the window with / and ?
+swift run -c release SplatViewer --demo castle --pitch 0 --lens-shift 0,-0.2 --fov 50 --snapshot out.png   # a level camera framing low, verticals vertical
 ```
 
 ## Render options

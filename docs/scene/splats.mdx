@@ -83,8 +83,10 @@ A **show** (`--show NAME`, listed by `--shows`) is one step further: a scene tog
 
 ## The camera
 
-`Camera` is an orbit camera: a target, a distance, a yaw and a pitch, with a vertical field of view of 0.7 radians. View space is right-handed with +y up, looking down -z.
+`Camera` is an orbit camera: a target, a distance, a yaw and a pitch, with a vertical field of view of 0.7 radians unless `--fov DEGREES` gives another. View space is right-handed with +y up, looking down -z.
+
+`--lens-shift X,Y` moves the picture off the camera's axis, by X picture heights to the right and Y up, as the rising front of a view camera does. Tilting a camera to take in more of the ground makes vertical edges converge towards a point below the picture; a level camera with a shift lens frames the same view with every vertical edge vertical, as architectural photographs, and the backgrounds of 1980s adventure games, are drawn. It is the same picture as a taller one cropped, without drawing the rows that would be thrown away.
 
 `--orthographic` replaces the perspective projection with parallel rays, as isometric pixel art is drawn. A point lands where it would in perspective if it lay at the camera's distance, so the picture is the same size and zooming works as before. Depth, lighting, shadows, outlines, fog and water all follow. The [pixel-art preset](/art/grid#the-preset) turns it on; `--perspective` turns it off again.
 
-A view found in the window can be brought back from the command line with `--yaw`, `--pitch`, `--zoom` and `--target`. Press `/` in the window to see the current view as those options, and `Cmd+C` to copy them.
+A view found in the window can be brought back from the command line with `--yaw`, `--pitch`, `--zoom`, `--target`, and `--fov` and `--lens-shift` when they are not the defaults. Press `/` in the window to see the current view as those options, and `Cmd+C` to copy them.

@@ -125,6 +125,17 @@ while let argument = arguments.popFirst() {
         let numbers = (arguments.popFirst() ?? "").split(separator: ",").compactMap { Float($0) }
         guard numbers.count == 3 else { fail("--target expects X,Y,Z") }
         snapshotTarget = SIMD3(numbers[0], numbers[1], numbers[2])
+    case "--fov":
+        guard let degrees = Float(arguments.popFirst() ?? ""), (5...150).contains(degrees) else {
+            fail("--fov expects a vertical field of view from 5 to 150 degrees")
+        }
+        Camera.fieldOfView = degrees * .pi / 180
+    case "--lens-shift":
+        let numbers = (arguments.popFirst() ?? "").split(separator: ",").compactMap { Float($0) }
+        guard numbers.count == 2, numbers.allSatisfy({ abs($0) <= 2 }) else {
+            fail("--lens-shift expects X,Y in picture heights, each from -2 to 2")
+        }
+        Camera.lensShift = SIMD2(numbers[0], numbers[1])
     case "--turned":
         guard let seconds = Float(arguments.popFirst() ?? "") else { fail("--turned expects seconds of turning") }
         turnedTime = seconds
@@ -159,7 +170,7 @@ while let argument = arguments.popFirst() {
         guard let time = Float(arguments.popFirst() ?? "") else { fail("--time expects a number of seconds") }
         poseTime = time
     case "-h", "--help":
-        print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--target X,Y,Z] [--turned SECONDS]] [--verify-sort] [--benchmark]")
+        print("usage: SplatViewer [model.ply|.splat|.spz] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--target X,Y,Z] [--turned SECONDS] [--fov DEGREES] [--lens-shift X,Y]] [--verify-sort] [--benchmark]")
         print("shows: [--show \(Show.all.map(\.name).joined(separator: "|"))] [--shows]   (a scene with the options that bring out a group of features)")
         print("scene: [--demo \(SceneContent.demos.joined(separator: "|")) [--time SECONDS]] [--grid N] [--spin]")
         print("snapshot: [--orbit FRAMES [--orbit-step RADIANS]] [--animate FRAMES]   (turn the camera into the view first; run the animation up to the moment first)")
@@ -362,7 +373,8 @@ if measureShimmer {
         func centreOnScreen() -> SIMD2<Float> {
             let v = camera.viewMatrix * SIMD4(framing.center, 1)
             let focal = Float(height) / (2 * tan(camera.fovY / 2))
-            return SIMD2(Float(width) / 2 + focal * v.x / -v.z, Float(height) / 2 - focal * v.y / -v.z)
+            let shift = -camera.lensShift * Float(height)
+            return SIMD2(Float(width) / 2 + focal * v.x / -v.z + shift.x, Float(height) / 2 - focal * v.y / -v.z - shift.y)
         }
         let background = (UInt8(renderer.options.background.z * 255), UInt8(renderer.options.background.y * 255), UInt8(renderer.options.background.x * 255))
         var previous: (pixels: [UInt8], centre: SIMD2<Float>)?
