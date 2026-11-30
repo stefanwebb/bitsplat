@@ -21,6 +21,7 @@ Most of the pipeline's shape is a consequence of a few measurements. This page c
 | A random read by index | About 0.6 ns each | The number of scattered reads matters, not their size. |
 | One thread writing to 16 places at once | 4 to 5 times slower than one contiguous run | Give every thread a single output run, even if that means reading the input 16 times. |
 | Per-thread arrays indexed at run time | 5 to 20 times slower than vectors in registers | Keep per-thread state in scalars or vectors, with loops of fixed length. |
+| Memory a thread group can share | 32 KB, and Metal's shader validation doubles what a kernel uses | Keep a kernel's shared arrays under 16 KB, or it cannot be run with validation on. Share an index, not the data. |
 
 Three design rules follow, and you can see each one all over the kernels:
 
@@ -115,6 +116,9 @@ Each of these was built or measured, and lost. They are here so that the next go
   <Accordion title="Depth of field by widening each splat" icon="camera">
     The closed-form defocus of the splatting papers widens each projected splat by the lens disc at its depth. Against a 256-sample lens reference it was barely better than no blur on two scenes and worse on two. Surfaces here are overlapping opaque splats, and many widened faint splats blended front to back close up again, so blurred edges stay solid. [Depth of field](/art/light-and-colour#depth-of-field) gathers on the drawn image instead, 4 to 8 dB closer to the reference.
   </Accordion>
+  <Accordion title="Texel pipeline: drawing only part of a grid probe's faces in a still scene" icon="cube">
+    The eye probe is redrawn whenever it moves, so drawing only the part of each face in view is all gain. The same for the grid probe lost: as the camera turns, the part in view walks off what was drawn and the face is drawn again, every few frames of a turn, where a whole face is drawn once and serves until the probe moves. The castle's moving frames took 4.5 to 18.3 ms that way against 3.0 to 10.1 ms. A second drawing of a texel can also differ from the first, which is the one thing a grid probe must not do. Parts are still drawn in scenes that animate, where every face is redrawn each frame anyway.
+  </Accordion>
   <Accordion title="Porting other papers' kernels as published" icon="file-lines">
     3D Convex Splatting renders 4.6 to 5.4 times slower than standard splatting in its own results. StopThePop's three-level queue depends on NVIDIA warp intrinsics. The 2D Gaussian Splatting ray-splat intersection runs at 40 to 60% of standard speed. None was ported as is; the ideas were taken instead.
   </Accordion>
@@ -137,6 +141,9 @@ Each of these was built or measured, and lost. They are here so that the next go
 | Rebuilding only the [posed splats whose bones moved](/scene/mesh-bound-models) | 16 to 24% of animated frames where little of the scene moves (market, tavern, forge) |
 | A [shadow map of the still casters](/geometry/lighting#shadows), copied before the moving ones are stamped | 5 to 9% of animated frames (market, tavern, forge, throne) |
 | Stamping the shadow map from a level of detail matched to its texels | 9% of the desert's animated frames; nothing where the finest level is already a texel apart |
+| [Texel pipeline](/pipeline/texels): keeping a probe's faces until they are out of date | A still camera over a still scene draws no face at all: 0.35 to 1.4 ms on the castle, as the tile pipeline |
+| Texel pipeline: drawing only the part of an eye-probe face that is in view | The castle's moving frames from 5.5 to 16.6 ms down to 3.0 to 10.1 ms |
+| Texel pipeline: the eye probe on a grid 16 times finer than the grid probe's | `--flicker` from 0.147% to 0.077% on the castle, 1.35% to 0.84% on the market; it is redrawn at a step, not every frame |
 
 ## Measuring a change
 

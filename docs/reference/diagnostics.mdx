@@ -47,6 +47,8 @@ toadstool.ply: depths and normals are consistent
 
 Renders with a [G-buffer](/raster/outputs#the-g-buffer) and checks it against the model. Every pixel that shows a surface must have a unit normal facing the camera and a depth inside the model's bounds; every pixel that does not must have infinite depth and a zero normal.
 
+Facing the camera is judged along the pixel's own ray, as the camera in use casts it: straight down the view axis for an orthographic camera (which the pixel-art preset, and so every demo, turns on), and with any lens shift taken into account. A splat's normal is turned to face the ray to its centre, so under a perspective camera a pixel elsewhere on the splat is allowed to see it from a little to one side, by the splat's reach over its distance.
+
 ## Benchmark
 
 ```sh
@@ -168,6 +170,8 @@ Two measurements of how steady the picture is in motion. They are for the [pixel
     ```
 
     Turns the camera slowly. A turn legitimately changes pixels, so judge by the second figure: pixels that change and change straight back on the next frame. That is what the eye reads as flicker.
+
+    It is the measure to compare the two pipelines by. `--shimmer` is not: see [The texel pipeline](/pipeline/texels#measured).
   </Tab>
   <Tab title="Popping: a very slow turn">
     ```sh
@@ -199,4 +203,4 @@ swift run -c release SplatViewer --demo fox --snapshot fox.png --orbit 6     # t
 
 ## The readout
 
-The window's top-left corner shows the frame rate, the number of splats in the scene, how many reached the screen, and with more than one instance how many of them are in view. The visible count is read back from the most recent frame the GPU finished. The frame rate tops out at the display's refresh rate; `--benchmark` and `--record` report GPU time instead, and `--benchmark` also reports the tile size and the tile entries.
+The window's top-left corner shows the frame rate, the number of splats in the scene, how many reached the screen, and with more than one instance how many of them are in view. With the [texel pipeline](/pipeline/texels) the third line counts the texels put on screen instead, and a further line gives the probes' size, the grid's cell, and how many faces had to be redrawn for the frame: none, with a still camera over a still scene. The visible count is read back from the most recent frame the GPU finished. The frame rate tops out at the display's refresh rate; `--benchmark` and `--record` report GPU time instead, and `--benchmark` also reports the tile size and the tile entries.

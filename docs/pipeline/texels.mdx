@@ -1,0 +1,133 @@
+---
+title: "The texel pipeline"
+sidebarTitle: "Texel pipeline"
+description: "A second pipeline, chosen with --pipeline texels: the scene is drawn into cube maps round fixed points, and each of their texels is put on screen as a quad standing in the world."
+icon: "cube"
+---
+
+`bitsplat` has two pipelines. The **tile pipeline**, which the rest of this documentation describes, draws the scene straight onto the screen's grid. The **texel pipeline** is Texel Splatting ([Ebert, 2026](https://arxiv.org/abs/2603.14587); [reference implementation](https://github.com/dylanebert/texel-splatting)) over a scene of splats. It is chosen with `--pipeline texels`, or the `` ` `` key in the window.
+
+```sh
+swift run -c release SplatViewer --demo castle --pixel-art --pipeline texels
+swift run -c release SplatViewer --demo castle --pixel-art --pipeline texels --show-probes   # which probe each texel came from
+```
+
+<Frame caption="The castle through the tile pipeline with a perspective camera, through the texel pipeline, and with every texel tinted by its probe: green for the grid probe, red for the eye probe, which fills in what the grid probe cannot see from where it stands.">
+  <img src="/images/texel-pipeline.png" alt="Three renders of a low-poly castle as pixel art: on a square screen grid, as quads that lie in the world, and tinted green with thin red slivers along silhouettes" />
+</Frame>
+
+## Why a second pipeline
+
+Under a perspective camera, things at different depths cross the screen at different rates, so no one shift of the image keeps all of them on the art grid. The tile pipeline's answer is to [move the eye in whole steps](/art/grid#under-a-perspective-camera): between steps nothing changes, and when the eye steps everything is re-sampled at once. The picture is still a grid of screen pixels, and a turn of the camera still re-samples it.
+
+Texel Splatting takes the grid off the screen. The scene is drawn into cube maps (**probes**) round points that stay put, its colours are settled there once per texel, and each texel is then drawn where its surface is in the world. While a probe stays where it is, its texels are the same from frame to frame whatever the camera does. What moves on screen is the quads, as real geometry would.
+
+## A frame
+
+```mermaid
+flowchart LR
+    A["Place the probes:<br/>eye, grid, previous grid"] --> B["Which parts of which<br/>faces are in view and<br/>out of date?"] --> C["Draw each with the<br/>tile pipeline, as a<br/>frame of its own"] --> D["List the texels<br/>in view"] --> E["Draw the backdrop,<br/>then a quad per texel,<br/>against a depth buffer"]
+```
+
+`Renderer.drawTexels` encodes all of it into the frame's one command buffer. The first three steps are skipped whenever the probes are up to date: with a still camera over a still scene a frame is the last two steps only.
+
+### Three probes
+
+| Probe | Stands | Drawn | For |
+| --- | --- | --- | --- |
+| Grid | On the corner of a grid in the world nearest the eye | When it moves to another corner | Nearly all of the picture. Its texels do not change while it stands. |
+| Previous | Where the grid probe stood before | Not again: the grid probe's layers become its layers | The cross-fade from the old grid probe to the new. |
+| Eye | At the eye, or on a much finer grid (see below) | Whenever it moves | What the grid probe cannot see from where it stands: slivers along silhouettes, mostly. |
+
+The grid's cell is a tenth of the camera's distance from what it looks at, in steps of a power of two, or `--probe-cell` scene radii. The grid probe moves once the eye is six tenths of a cell from it along some axis, not five, so that an eye on a boundary does not send it back and forth. The picture then fades from the old probe to the new through a 4 x 4 ordered pattern, over `--probe-fade` frames (30) or as fast as the eye crosses a cell.
+
+### Drawing a face
+
+A face of a probe is a camera looking along one of the world's axes with a 90 degree field of view, and the tile pipeline draws it as it draws any frame: every pass on [A frame, end to end](/pipeline/frame) runs, on an art grid of one art pixel per texel. Lighting, the palette, dithering and outlines are therefore decided per texel, in the probe, and never again on screen. In place of the present pass, `captureFace` copies the finished colour into the probe's layer with each texel's depth along the face's axis and which instance it shows.
+
+Three things differ from an ordinary frame:
+
+- **Only the part in view is drawn.** The view's edges are projected onto the cube, and each face gets the box round what falls on it. The face's camera is then given a [lens shift](/scene/splats) that centres it on that box. A grid probe's faces in a still scene are the exception: they are drawn whole, once, so that no texel of theirs is ever drawn twice.
+- **Splats are sorted by distance, not depth.** Faces look along the world's axes, and so do the floors and walls of most scenes. Sorted by depth along the face's axis, every splat of a wall square to it ties, and ties fall out differently each time a face is drawn. By distance from the probe they do not, and the six faces agree on the order where they meet.
+- **What steadies a moving grid is off.** Snapping, hysteresis and surface history have nothing to do: the texels do not move.
+
+### Putting texels on screen
+
+`texelCull` lists every texel that holds a surface the camera could see. `texelVertex` draws each as a quad through the hardware rasteriser, the only part of the renderer that uses it: overlapping opaque quads against a depth buffer are what it is for.
+
+A texel's quad lies on the cube round its probe's origin on which the texel's surface is. Seen from the origin the quads tile the view exactly; seen from anywhere else gaps open between them, so each quad grows:
+
+- towards a neighbour on **another surface** (its depth differs by more than a small share), by half a texel. The depth buffer settles what overlaps.
+- towards a neighbour on the **same surface**, by a little, and more the more glancing the view. Only to the right and downwards: one of every two neighbours reaching for the other closes the gap, and where both lie in one plane the one reached into is drawn in front, so each shows exactly its own texel.
+
+Eye texels are pushed back by 3% of their distance, so that where both probes see a surface the grid's texels, the steady ones, win. Behind the quads, the backdrop pass shows what the eye probe's cube map holds along each pixel's ray: the sky, and under any gap the surface that belongs there.
+
+## Where it departs from the paper
+
+<AccordionGroup>
+  <Accordion title="The scene is splats, not triangles" icon="circle-nodes">
+    The paper rasterises a mesh into a G-buffer and shades each texel in a compute pass. Here the tile pipeline does both: a splat is lit when it is projected, with the probe as the eye, and the art-grid passes finish the face. A texel's depth is the depth of the surface that carries it past half opacity, as in the tile pipeline's own G-buffer.
+  </Accordion>
+  <Accordion title="The eye probe stands on a fine grid" icon="eye">
+    In the paper the eye probe is at the eye, drawn every frame, and what it fills in shimmers. By default here it stands on a grid 16 times finer than the grid probe's (`--eye-steps`), so its texels hold still between steps too, and it is drawn only at a step. What neither probe sees is then filled from the eye probe's cube map along each pixel's ray, which is off by at most the parallax of a step. `--eye-steps 0` is the paper's arrangement.
+
+    In a slow turn of the pixel-art preset, the share of pixels that changed and changed straight back fell from 0.064% to 0.022% on the fox, 0.147% to 0.077% on the castle and 1.35% to 0.84% on the market.
+  </Accordion>
+  <Accordion title="Faces are kept until they are out of date" icon="clock-rotate-left">
+    The reference implementation redraws the eye probe and one grid probe every frame. Here a face is drawn only when its origin, the options, the palette or the scene has changed, or the view has turned to a part of it that was never drawn.
+  </Accordion>
+  <Accordion title="Depth ties between quads" icon="layer-group">
+    The paper separates quads that tie in depth by a hash of the texel's number. Here each quad is a step nearer than its neighbour on the left and two than the one above, which goes with growing only to the right and downwards.
+  </Accordion>
+</AccordionGroup>
+
+## Measured
+
+GPU time per frame from `--benchmark`, pixel-art preset, 960 x 720 on an Apple M5, over four camera distances. The tile pipeline is given `--perspective`, so that both draw the same view. The benchmark turns the camera 0.02 radians a frame, which crosses a grid cell every five or six frames.
+
+| Scene | | Tile pipeline | Texel pipeline |
+| --- | --- | --- | --- |
+| Castle, 3.3 million splats, still | Camera moving | 1.1 to 3.8 ms | 3.0 to 10.1 ms |
+| | Camera still | 0.35 to 1.2 ms | 0.35 to 1.4 ms |
+| Fox, 83,000 splats, animated | Camera moving | 0.8 to 1.2 ms | 2.3 to 5.1 ms |
+| | Camera still | 0.9 to 1.3 ms | 4.5 to 11.9 ms |
+| Market, animated | Camera moving | 1.9 to 5.1 ms | 5.9 to 15.9 ms |
+| | Camera still | 3.2 to 6.7 ms | 13 to 37 ms |
+
+A moving camera costs about three tile-pipeline frames: the eye probe's view usually falls on three faces. A scene that animates puts every face in view out of date every frame, the grid probe's as well as the eye probe's, which is why the animated rows cost most with the camera still. The camera-moving figure is a median over frames, and most frames of a turn do not redraw the grid probe.
+
+[`--flicker`](/reference/diagnostics#shimmer-and-flicker), pixel-art preset, the share of pixels that changed and changed straight back in a slow turn:
+
+| Scene | Tile pipeline, orthographic | Tile pipeline, `--perspective` | Texel pipeline |
+| --- | --- | --- | --- |
+| Fox | 0.007% | 0.008% | 0.022% |
+| Castle | 0.082% | 0.090% | 0.077% |
+| Market | 1.00% | 1.08% | 0.84% |
+
+<Warning>
+  By [`--shimmer`](/reference/diagnostics#shimmer-and-flicker), a slow pan, the texel pipeline reads worse: 0.62% of drawn pixels changed per frame against 0.22% on the fox, 3.2% against 1.1% on the castle, and the tile pipeline's figure between steps is 0.00% to 0.01%. The measure slides each frame by the whole screen pixels the scene's centre moved and counts what still differs. Quads cross the screen by parts of a pixel, each at the rate of its own depth, so every boundary between two texels is counted in every frame. That is this pipeline's ordinary motion. The tile pipeline holds the picture still and then steps it; which of the two looks steadier in a pan is for the eye to judge, and the figure does not settle it.
+</Warning>
+
+## What it does not do
+
+- **Orthographic cameras.** A probe sees all round itself from one point. The pipeline draws with a perspective camera whatever `--orthographic` or the preset says.
+- **Square pixels.** Texels are quads in the world: they turn with the camera, are half the size at a face's edge that they are in its middle, and meet another face's lattice at every edge of the cube. `--pixel-aspect` and `--pixels-across` are ignored; `--pixel-size` and `--pixels-high` set the probes' resolution so that a texel in the middle of a face seen straight on is one art pixel across.
+- **Screen-space finishing.** Chromatic aberration, glitches, pixel sorting, letterbox bars, ASCII and depth of field belong to a screen and are not drawn.
+- **Anything without a depth.** The sky and the water plane have no surface in the depth buffer, so they are never quads. They come from the eye probe's cube map, behind everything.
+- **Wide passes across the edge of what was drawn.** Bloom, halation, ambient occlusion, contact shadows, water and glass see 16 texels past the part of a face being drawn, and nothing beyond that.
+- **Moving things, steadily.** A posed or moving model is redrawn into the probes every frame, and passes through their lattices as it would through a screen's. The paper leaves animated geometry open, and so does this.
+- **The same texel twice.** Two drawings of one texel from one origin can differ: 0.1% to 0.5% of the picture's pixels did between faces drawn whole and faces drawn in part, since the art grid then sits elsewhere on the face and sums round differently. It shows where the eye probe is redrawn after a turn, and in scenes that animate.
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--pipeline tiles\|texels` | tiles | Which pipeline draws the frame. |
+| `--probe-size TEXELS` | from the pixel size, at most 1024 | Texels along the edge of a probe's face, 64 to 2048. |
+| `--probe-cell RADII` | a tenth of the camera's distance | The side of a cell of the grid probe's grid, in scene radii. |
+| `--probe-fade FRAMES` | 30 | Frames a cross-fade between grid probes lasts at least; 0 changes over at once. |
+| `--eye-steps N` | 16 | The eye probe stands on a grid N times finer than the grid probe's; 0 puts it at the eye. |
+| `--no-eye-probe` | on | No eye probe: what the grid probe cannot see shows its cube map as if infinitely far away. |
+| `--show-probes` | off | Tint every texel by its probe: eye red, grid green, previous grid blue. |
+
+The probes take 10 bytes a texel and the list of texels to draw 2: 53 MB at 494 texels a side, 227 MB at 1024.

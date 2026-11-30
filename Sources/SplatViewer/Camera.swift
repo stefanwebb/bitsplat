@@ -17,6 +17,10 @@ struct Camera {
     /// it would do only by making verticals converge.
     var lensShift: SIMD2<Float> = Camera.lensShift
     var flipped = false              // turn the model upside down (for odd files)
+    /// A view matrix given outright, in place of the orbit: the texel pipeline's probes look along the
+    /// world's axes, straight up and down among them, which an orbit about a level axis cannot. The
+    /// distance, field of view and lens shift still count.
+    var fixedView: simd_float4x4?
 
     mutating func frame(center: SIMD3<Float>, radius: Float) {
         target = flipped ? SIMD3(center.x, -center.y, -center.z) : center
@@ -30,6 +34,7 @@ struct Camera {
 
     /// World (model) -> view matrix.
     var viewMatrix: simd_float4x4 {
+        if let fixedView { return fixedView }
         let eye = self.eye
         let z = simd_normalize(eye - target)                 // camera backward
         let x = simd_normalize(simd_cross(SIMD3(0, 1, 0), z))

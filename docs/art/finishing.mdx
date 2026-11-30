@@ -12,7 +12,7 @@ They run in the order below, each reading the finished picture and writing a spa
 
 `--pixel-sort T` sorts, in every row, each run of pixels brighter than T by brightness. Bright areas smear into streaks.
 
-A sort is sequential and this one still runs in parallel: it is an **odd-even transposition sort** per row, in which neighbours swap only within a run. One thread group per row, for rows of up to 1,024 art pixels.
+A sort is sequential and this one still runs in parallel: it is an **odd-even transposition sort** per row, in which neighbours swap only within a run. One thread group per row, for rows of up to 1,024 art pixels. What the threads swap is which pixel of the row each place shows, two bytes a place, and the colours are fetched once the order is settled: a row of the colours themselves would take half the memory a thread group may share, and all of it under Metal's shader validation.
 
 ## Glitch
 

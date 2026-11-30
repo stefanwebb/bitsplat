@@ -151,6 +151,9 @@ A pixel whose colour lies near the boundary between two palette entries flips be
   <Accordion title="Snapping and the orthographic camera" icon="border-all">
     [Snapping](/art/grid#snapping) removes the sub-pixel crawl of a pan at its source. The orthographic camera removes perspective's slow change of scale. Both are in the preset.
   </Accordion>
+  <Accordion title="The texel pipeline" icon="cube">
+    The three above steady a grid that the scene moves across. The [texel pipeline](/pipeline/texels) (`--pipeline texels`) takes the grid off the screen instead: a palette entry is chosen once for each texel of a cube map round a fixed point, and the texel is drawn where its surface is. Nothing is left for hysteresis, surface history or snapping to do, and it turns them off. It is for perspective cameras, and costs about three times as much while the camera moves.
+  </Accordion>
 </AccordionGroup>
 
 ```sh

@@ -199,6 +199,9 @@ struct RenderOptions: Equatable {
     /// dropped below half of it. 0 for off.
     var minSplatPixels: Float = 0
 
+    /// Which pipeline draws the frame, and the texel pipeline's settings; see TexelSplat.swift.
+    var pipeline = Pipeline.tiles
+    var texel = TexelOptions()
     /// The pixel-art look; see PixelArt.swift.
     var pixel = PixelArtOptions()
     /// Effects on the drawn image; see Effects.swift.
@@ -221,14 +224,15 @@ struct RenderOptions: Equatable {
          "8  backdrop \(sky != nil && showSky ? "sky" : lightBackdrop ? "light" : "dark")",
          "V  view: \(show)",
          "W  reorder window \(sortWindow ? "on" : "off")",
-         "\\  camera \(orthographic ? "orthographic" : "perspective")",
+         "\\  camera \(pipeline == .texels ? "perspective (the texel pipeline's)" : orthographic ? "orthographic" : "perspective")",
          "B  depth key \(depthBits) bits",
          "4  instance culling \(cullInstances ? "on" : "off")",
          "5  back-face culling \(cullBackFaces ? "on" : "off")",
          "6  occlusion culling \(occlusionCulling ? "on" : "off")",
          "N  smooth normals \(smoothNormals ? "on" : "off")",
          ";  sheen on water \(sheen ? "on" : "off")",
-         "7  level of detail \(levelOfDetail ? "on, \(String(format: "%.1f", lodPixels)) px" : "off")"] + pixel.summary
+         "7  level of detail \(levelOfDetail ? "on, \(String(format: "%.1f", lodPixels)) px" : "off")",
+         "`  pipeline: \(pipeline.rawValue)"] + pixel.summary
     }
 
     /// Handles a command-line flag. Returns false if it is not a render option.
@@ -242,7 +246,13 @@ struct RenderOptions: Equatable {
         }
         if try pixel.parse(flag, value: value) { return true }
         if try effects.parse(flag, value: value) { return true }
+        if try texel.parse(flag, value: value) { return true }
         switch flag {
+        case "--pipeline":
+            guard let choice = Pipeline(rawValue: value() ?? "") else {
+                throw LoadError("--pipeline expects one of: \(Pipeline.allCases.map(\.rawValue).joined(separator: ", "))")
+            }
+            pipeline = choice
         case "--no-compensation": compensateOpacity = false
         case "--no-tile-test": exactTileTest = false
         case "--no-opacity-cutoff": opacityCutoff = false
@@ -363,7 +373,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--kernel gaussian|linear|quadratic] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError|walk] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-light-cache] [--no-shadow-lod] [--rebuild-all] [--no-shadow-split] [--no-lod] [--lod-pixels SPACING] [--no-cluster-lod] [--splat-budget N] [--flat-normals] [--no-sheen] [--radial-sort] [--stable-order SHARE] [--ray-space] [--orthographic] [--perspective] [--no-pixel-art] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--sun-color R,G,B] [--sun-position AZIMUTH,ELEVATION] [--day-length SECONDS] [--shadows] [--lamp-shadows] [--dof APERTURE[,FOCUS]] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--kernel gaussian|linear|quadratic] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError|walk] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-light-cache] [--no-shadow-lod] [--rebuild-all] [--no-shadow-split] [--no-lod] [--lod-pixels SPACING] [--no-cluster-lod] [--splat-budget N] [--flat-normals] [--no-sheen] [--radial-sort] [--stable-order SHARE] [--ray-space] [--orthographic] [--perspective] [--no-pixel-art] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--sun-color R,G,B] [--sun-position AZIMUTH,ELEVATION] [--day-length SECONDS] [--shadows] [--lamp-shadows] [--dof APERTURE[,FOCUS]] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage + " " + TexelOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
@@ -387,6 +397,7 @@ struct RenderOptions: Equatable {
             else if !lightBackdrop { lightBackdrop = true }
             else { (showSky, lightBackdrop) = (true, false) }
         case "w": sortWindow.toggle()
+        case "`": pipeline = pipeline == .tiles ? .texels : .tiles
         case "\\": orthographic.toggle()
         case "4": cullInstances.toggle()
         case "5": cullBackFaces.toggle()

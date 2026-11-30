@@ -62,6 +62,8 @@ The technique became widely known in 2023 through the paper *3D Gaussian Splatti
   </Card>
 </Columns>
 
+There are two ways from a scene to a picture. The tile pipeline, the default, draws onto the screen's own grid. The [texel pipeline](/pipeline/texels) (`--pipeline texels`) draws the scene into cube maps round fixed points and puts their texels on screen as quads standing in the world, which keeps the pixels of a perspective view on the surfaces they belong to as the camera moves.
+
 Why splats for pixel art? Hand-drawn pixel art is slow to make and fixed to the angles it was drawn from. Drawing it from 3D models removes both limits, but triangles and textures drawn on a coarse grid tend to shimmer and lose their shapes. A splat is a simpler thing: one flat colour on one small piece of surface. It suits a palette, it can be merged with its neighbours when it gets smaller than a pixel, and every pixel knows which piece of surface it is showing. Those properties are what the pixel-art passes are built on.
 
 ## Showcase

@@ -165,6 +165,20 @@ Explained on [The art grid](/art/grid).
 | `--fill-holes` | off | Fill pinholes between splats. |
 | `--clean-pixels` | off | Replace lone stray pixels. |
 
+## The texel pipeline
+
+Explained on [The texel pipeline](/pipeline/texels).
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--pipeline tiles\|texels` | tiles | Which pipeline draws the frame: the tile rasteriser onto the screen's grid, or cube-map probes whose texels are drawn as quads in the world. |
+| `--probe-size TEXELS` | from the pixel size, at most 1024 | Texels along the edge of a probe's face, 64 to 2048. |
+| `--probe-cell RADII` | a tenth of the camera's distance | The side of a cell of the grid the stable probe stands on, in scene radii. |
+| `--probe-fade FRAMES` | 30 | Frames a cross-fade between grid probes lasts at least; 0 changes over at once. |
+| `--eye-steps N` | 16 | The eye probe stands on a grid N times finer than the grid probe's; 0 puts it at the eye. |
+| `--no-eye-probe` | on | No eye probe. |
+| `--show-probes` | off | Tint every texel by its probe. |
+
 ## Sky, fog and sunbeams
 
 Explained on [Sky, fog and sunbeams](/art/atmosphere).
@@ -285,6 +299,7 @@ Explained on [Finishing effects](/art/finishing).
     | `V` | View |
     | `W`, `B` | Reorder window; depth key bits |
     | `\` | Orthographic camera |
+    | `` ` `` | Pipeline: tiles, texels |
   </Accordion>
   <Accordion title="Pixel art" icon="palette">
     | Key | Option |

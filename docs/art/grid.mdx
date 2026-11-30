@@ -80,7 +80,7 @@ The anchor is also what [dither patterns](/art/stylise#dither-space) are laid ou
 
 Shifting the image puts one depth on the grid, the centre's. Under the orthographic camera that is every depth. Under a perspective camera things nearer and farther than the centre move across the screen at their own rates, so they would still creep by parts of a pixel every frame of a pan.
 
-So with a perspective camera the eye is moved instead of the image: sideways, by the leftover at the centre's depth. The centre lands on its anchor pixel as before, and the scene is drawn from a point that stays put until the centre has crossed a whole pixel. Between those moments nothing in the picture changes, at any depth; when the eye steps, everything is re-sampled at once, and parallax comes in whole steps as in a side-scroller's layers. This is the snapped origin of Texel Splatting (Ebert, 2026) without its cube map: the picture stays a grid of screen pixels.
+So with a perspective camera the eye is moved instead of the image: sideways, by the leftover at the centre's depth. The centre lands on its anchor pixel as before, and the scene is drawn from a point that stays put until the centre has crossed a whole pixel. Between those moments nothing in the picture changes, at any depth; when the eye steps, everything is re-sampled at once, and parallax comes in whole steps as in a side-scroller's layers. This is the snapped origin of Texel Splatting (Ebert, 2026) without its cube map: the picture stays a grid of screen pixels. The [texel pipeline](/pipeline/texels) is the technique itself, cube maps and all.
 
 Measured with `--shimmer` on a slow pan at 960 x 600, as the share of drawn pixels that change in frames between steps:
 
