@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.0 — 2026-11-29
+
+### New features
+
+- **Deferred pipeline.** `--pipeline deferred` (the `` ` `` key now goes round tiles, texels, deferred) draws 3D as pixel art the way t3ssel8r's renders are drawn: full colour, a few flat steps of light, shadows that end on a pixel's edge, a darker line one pixel wide round every form and a lighter one along its outward edges. The splats keep their own colours, the rasteriser takes one surface per art pixel, and one pass then lights and outlines every pixel; sky, water, fog, bloom and the other effects on the drawn image follow as before. Choosing it sets up its look, as `--pixel-art` does: a pixel size of 4 if none was asked for, the orthographic camera, `--snap`, `--shadows`, no palette, and an ambient level of 0.35 unless one was given. Any scene or show can be drawn with it (`--show tavern --pipeline deferred`). See `docs/pipeline/deferred.mdx`.
+- **Light in steps.** `--bands N` (3): sunlight is rounded up to the next of N even steps, so a form's terminator and a cast shadow's edge are one boundary. The sun's shadow map and the sky's clouds each answer yes or no for a pixel, so their shade has an edge. `--lamp-bands N` (4): each lamp's light falls off in steps, as rings on the floor round it, and `--lamp-shadows` are hard too. `--shade-color R,G,B` tints the light in shade and `--shade-form S` keeps faces in shadow apart. 0 for `--bands` or `--lamp-bands` shades smoothly.
+- **Lines.** `--edge-shade S` (0.4) darkens outlines: a pixel whose neighbour shows nothing, or a surface that is both deeper and off the plane of the pixel's own surface, so a floor running away from the camera is not outlined row by row. `--edge-light S` (0.3) lightens the edge where two faces meet in an outward corner, and `--crease-shade S` (0.15) darkens an inside one, on one of the two pixels only, so every line is one pixel wide.
+- **Smooth present.** `--smooth-pixels` enlarges the art grid with every art pixel flat inside and blended over one screen pixel at its border, so that the slide a snapped pan leaves over is smooth instead of changing the pixels' widths on screen. On in the deferred pipeline (`--no-smooth-pixels` turns it off), off in the tile pipeline, where existing pictures are unchanged. Lined up with the screen it gives the same picture as before.
+- **Shows.** `--show deferred` (the market), `cloud-shadows` (clouds drifting over the castle), `lamp-rings` (the forge by lamplight) and `cel` (the same pass at the screen's own resolution: cel shading with ink lines). 58 shows in all.
+
+### Improvements
+
+- **Cost.** The deferred pipeline is cheaper than the pixel-art preset, since nothing is lit per splat, one surface is taken per pixel and no pixel is matched against a palette. On an Apple M5 at 960 x 720, `--benchmark`'s moving frames sum to 6.5 ms against 9.5 on the castle, 6.7 against 7.8 on the market and 13.4 against 14.8 on the tavern.
+- **Steadiness.** In a slow turn the pixels that change and change straight back (`--flicker`) are 0.060% of the castle against the preset's 0.082%, and 0.56% of the market against 1.00%.
+
+### Infrastructure / Documentation
+
+- **Documentation.** A page for the deferred pipeline, with what it does not do (grass and leaves lit as the ground beneath them, a palette per material, steps for turning the camera and for moving objects), and the new pass, present and options on the pages that list them.
+- **Research.** `reports/t3ssel8r pixel art rendering.md`, with its notes in `research_notes/`: what t3ssel8r has said of his method, how the public recreations build each part, and which parts are passes that suit any scene and which need geometry authored for them.
+
 ## 0.1.0 — 2026-11-29
 
 ### New features
