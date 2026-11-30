@@ -285,6 +285,7 @@ struct Finish {
     float dofLens;         // depth of field: the lens's radius in world units
     float dofFocus;        // the depth in focus
     float dofMost;         // the widest any point is blurred to, in art pixels
+    int2 patternOrigin;    // where the grid's corner is in the lattice its per-pixel noise is laid on: nowhere but the corner, unless the grid is part of a probe's face
 };
 
 // A lamp as the cull pass reads it (`Lamp` in Shaders.metal), in view space.
@@ -341,7 +342,7 @@ kernel void ambientOcclusion(uint2 pixel [[thread_position_in_grid]],
     if (n.w > 0.0) {
         float d = depth.read(pixel).r;
         float3 p = viewPoint(pixel, d, f);
-        float turn = hash2(int2(pixel)) * M_PI_F * 0.25;
+        float turn = hash2(int2(pixel) + f.patternOrigin) * M_PI_F * 0.25;
         float occlusion = 0.0;
         for (uint i = 0; i < 8; i++) {
             float angle = float(i) * M_PI_F * 0.25 + turn;
@@ -478,7 +479,7 @@ kernel void contactShadows(uint2 pixel [[thread_position_in_grid]],
         float d = depth.read(pixel).r;
         float3 p = viewPoint(pixel, d, f) + n.xyz * d * 0.004;
         float step = d * f.contactReach / 16.0;
-        float jitter = hash2(int2(pixel));
+        float jitter = hash2(int2(pixel) + f.patternOrigin);
         float shade = 0.0;
         for (uint i = 0; i < 16; i++) {
             float3 q = p + f.light.xyz * step * (float(i) + jitter);
@@ -577,7 +578,7 @@ kernel void fog(uint2 pixel [[thread_position_in_grid]],
     if (f.scatter > 0.0 && f.shadowSize > 0) {
         float march = min(distance, 4.0 * f.sceneRadius);
         float step = march / 24.0;
-        float jitter = hash2(int2(pixel));
+        float jitter = hash2(int2(pixel) + f.patternOrigin);
         float3 lit = float3(0);
         for (uint i = 0; i < 24; i++) {
             float3 p = origin + ray * (step * (float(i) + jitter));

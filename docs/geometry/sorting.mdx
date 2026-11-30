@@ -56,6 +56,8 @@ One pass costs about 0.33 to 0.47 nanoseconds per element on an Apple M5: roughl
   </Accordion>
   <Accordion title="--radial-sort" icon="bullseye">
     Sorts by distance from the camera instead of depth along its axis. Distance does not change as the camera turns in place, so splats keep their order then.
+
+    It also separates what depth cannot. A camera that looks straight along one of the world's axes sees every splat of a wall square to that axis at one depth: their keys tie, and ties fall out differently from frame to frame and run to run. Their distances differ. The keys then span the scene's nearest point to its farthest by distance, which away from the camera's axis is longer than by depth. The [texel pipeline](/pipeline/texels) draws its probes' faces this way, since they always look along the axes.
   </Accordion>
   <Accordion title="--stable-order S" icon="layer-group">
     For coplanar layers: overlapping decals, the panes of a window. Depths are put in slabs S of the depth range thick, and within a slab every splat has a fixed place of its own, from a hash of which splat it is. Splats lying in one plane then keep one order however the camera turns, instead of the order of their centres, which flips as it turns.

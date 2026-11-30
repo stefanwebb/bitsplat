@@ -22,7 +22,8 @@
         "pages": [
           "pipeline/overview",
           "pipeline/frame",
-          "pipeline/data"
+          "pipeline/data",
+          "pipeline/texels"
         ]
       },
       {

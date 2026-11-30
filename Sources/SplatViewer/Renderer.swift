@@ -121,7 +121,8 @@ struct ProjectedSplat {
 }
 
 /// Renders a scene of splat models with compute kernels only (see
-/// Shaders.metal). A scene is a set of models, uploaded once, and instances
+/// Shaders.metal), but for the last step of the texel pipeline, if that is
+/// the one chosen (see TexelSplat.swift). A scene is a set of models, uploaded once, and instances
 /// that each place a model with a transform; instances can be moved cheaply.
 ///
 /// When the camera or an instance moves, the splats are projected, culled, depth-sorted and
@@ -511,7 +512,9 @@ final class Renderer {
         paletteBuffer = entries.isEmpty ? nil : entries.withUnsafeBytes {
             device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
         }
+        paletteVersion += 1
     }
+    private var paletteVersion = 0              // bumped whenever the palette's colours change
     private var surfaceBuffer: MTLBuffer?       // per visible splat: a SplatSurface
     private var rayBuffer: MTLBuffer?           // per visible splat: a RayGaussian, when splats are evaluated along rays
     private var harmonicsBuffer: MTLBuffer?     // per splat in the splat buffer: its higher SH bands, if any model has them
@@ -1139,7 +1142,11 @@ final class Renderer {
         // actually be drawn.
         let (center, radius) = sceneBounds(tight: true)
         let near = camera.distance * 0.01
-        let centreDepth = -(view * SIMD4(center, 1)).z
+        // (With a radial sort the keys are distances from the camera, which
+        // away from its axis are longer than depths: the range is then from
+        // the nearest point of the scene's sphere to its farthest.)
+        let viewCentre = view * SIMD4(center, 1)
+        let centreDepth = options.radialSort ? simd_length(SIMD3(viewCentre.x, viewCentre.y, viewCentre.z)) : -viewCentre.z
         let nearest = max(centreDepth - radius, near)
         let depthRange = max(centreDepth + radius - nearest, radius * 1e-6)
         let light = view * SIMD4(lightDirection, 0)
@@ -1201,13 +1208,168 @@ final class Renderer {
     /// uncommitted, so the caller can present a drawable or read the texture
     /// back. The texture must allow shader writes. If a G-buffer of the same
     /// size is given, its depth and normal textures are filled too.
-    func draw(camera given: Camera, target finalTarget: MTLTexture, gBuffer: GBuffer? = nil) -> MTLCommandBuffer? {
+    func draw(camera: Camera, target: MTLTexture, gBuffer: GBuffer? = nil) -> MTLCommandBuffer? {
+        guard let commands = queue.makeCommandBuffer() else { return nil }
+        // The texel pipeline draws the scene into its probes with the passes
+        // below and puts their texels on screen itself (see TexelSplat.swift).
+        // A caller that wants a G-buffer, or to time the tile pipeline's
+        // stages, gets the tile pipeline.
+        if options.pipeline == .texels, gBuffer == nil, profileStage == nil {
+            return drawTexels(camera: camera, target: target, into: commands) ? commands : nil
+        }
+        return encodeFrame(into: commands, camera: camera, target: target, gBuffer: gBuffer) ? commands : nil
+    }
+
+    /// The texel pipeline's probes and passes, made when it is first chosen.
+    private lazy var texelSplatter = try? TexelSplatter(device: device, library: library)
+
+    /// The texel pipeline as of the last frame: its probes' size and the
+    /// grid's cell, the faces it had to draw, and (as of the last frame the
+    /// GPU finished) the texels it put on screen.
+    var texelStatistics: (side: Int, cell: Float, faces: Int, texels: Int)? {
+        guard options.pipeline == .texels, let splatter = texelSplatter, splatter.side > 0 else { return nil }
+        return (splatter.side, splatter.cell, splatter.facesDrawn, splatter.texelsDrawn)
+    }
+
+    /// The options a probe's face is drawn with: the frame's own, but one
+    /// art pixel to a texel, and without what belongs to a screen and not to
+    /// a point in the world. Texels keep their place by standing still, so
+    /// nothing that steadies a moving grid is wanted either.
+    private func faceOptions(_ shown: RenderOptions) -> RenderOptions {
+        var face = shown
+        face.pipeline = .tiles
+        face.texel = TexelOptions()
+        face.orthographic = false               // a probe sees all round itself from one point
+        face.occlusionCulling = false           // the last frame drawn was another face
+        // Faces look along the world's axes, and so do the floors and walls of
+        // most scenes: sorted by depth along a face's axis, every splat of a
+        // wall square to it would tie, and ties fall out differently each time
+        // a face is drawn. By distance from the probe they do not tie, and the
+        // six faces agree on the order where they meet.
+        face.radialSort = true
+        face.depthOfField = RenderOptions.DepthOfField()
+        face.pixel.pixelSize = 1
+        (face.pixel.tiedToModel, face.pixel.pixelsAcross, face.pixel.pixelsHigh, face.pixel.pixelAspect) = (false, nil, nil, 1)
+        (face.pixel.snap, face.pixel.hysteresis, face.pixel.surfaceHistory) = (false, false, false)
+        face.effects.ascii = 0
+        (face.effects.chromatic, face.effects.glitch, face.effects.pixelSort, face.effects.letterbox) = (0, 0, nil, 0)
+        return face
+    }
+
+    /// Encodes a frame of the texel pipeline: bring the probes' faces up to
+    /// date, each drawn by the tile pipeline as a frame of its own, then put
+    /// their texels on the target.
+    private func drawTexels(camera: Camera, target: MTLTexture, into commands: MTLCommandBuffer) -> Bool {
+        guard let splatter = texelSplatter else { return false }
+        let shown = options, texel = options.texel
+        let view = camera.viewMatrix, viewToWorld = view.inverse
+        let eye = SIMD3(viewToWorld.columns.3.x, viewToWorld.columns.3.y, viewToWorld.columns.3.z)
+        let size = SIMD2(Float(target.width), Float(target.height))
+        let tangent = tan(camera.fovY / 2)
+        let focal = size.y / (2 * tangent)
+        let shift = -camera.lensShift * size.y
+        // A texel in the middle of a face seen straight on is one art pixel
+        // across; towards a face's edges texels are smaller, down to half.
+        let pixelSize = shown.pixel.pixelsHigh.map { max((size.y / Float($0)).rounded(.down), 1) } ?? Float(max(shown.pixel.pixelSize, 1))
+        let side = texel.probeSize ?? min(max(Int((size.y / (pixelSize * tangent)).rounded()), 64), 1024)
+        guard splatter.resize(side: side) else { return false }
+        let bounds = sceneBounds()
+        splatter.advance(eye: eye, cell: texel.cell.map { $0 * bounds.radius } ?? 0.1 * camera.distance,
+                         fixedCell: texel.cell != nil, fadeFrames: texel.fadeFrames)
+        guard let gridOrigin = splatter.origin else { return false }
+        // The eye's probe stands at the eye, or on a finer grid of its own.
+        let fine = splatter.cell / Float(max(texel.eyeSteps, 1))
+        let origins = [texel.eyeSteps > 0 ? (eye / fine).rounded(.toNearestOrEven) * fine : eye, gridOrigin, splatter.previousOrigin]
+        // The faces the view takes in. A probe away from the eye sees what the
+        // eye sees in other directions, by more the nearer the scene is.
+        let rays = SIMD4((-size.x / 2 - shift.x) / focal, (size.x / 2 - shift.x) / focal, (-size.y / 2 - shift.y) / focal, (size.y / 2 - shift.y) / focal)
+        let nearest = max(simd_distance(eye, bounds.center) - bounds.radius, splatter.cell)
+        func regions(_ probe: Int) -> [TexelSplatter.Region?] {
+            TexelSplatter.faceRegions(viewToWorld: viewToWorld, rays: rays, margin: atan(simd_distance(eye, origins[probe]) / nearest), side: side)
+        }
+        let none = [TexelSplatter.Region?](repeating: nil, count: 6)
+        let needed = [texel.eyeProbe ? regions(TexelSplatter.eye) : none, regions(TexelSplatter.grid),
+                      splatter.blending ? regions(TexelSplatter.previous) : none]
+        let masks = needed.map { faces in faces.indices.reduce(UInt32(0)) { $0 | (faces[$1] != nil ? 1 << UInt32($1) : 0) } }
+
+        // The near plane the faces are drawn with follows the camera's
+        // distance in steps of two, so that zooming does not put every face
+        // out of date with every frame.
+        let near = exp2(log2(camera.distance * 0.01).rounded(.down))
+        options = faceOptions(shown)
+        defer { options = shown }
+        updateRamps()
+        updatePalette()
+        updateMood()
+        // Passes that look well beyond a texel's neighbours get more of the
+        // next faces to look at, so that they do not stop short at an edge.
+        let effects = options.effects
+        let border = effects.bloom > 0 || effects.halation > 0 || effects.ambientOcclusion > 0 || effects.contactShadows > 0
+            || effects.hasWater || effects.glassBelow > 0 ? 16 : 1
+        // What moves by the clock alone, with nothing in the scene posed.
+        let clocked = options.motion != .none || options.sunPosition.dayLength > 0 || effects.hasWater
+            || (effects.sky.on && effects.sky.clouds > 0) || options.pixel.cycle != nil
+        let setup = TexelSplatter.Setup(options: options, palette: paletteVersion, border: border, near: near)
+        let moment = TexelSplatter.Moment(scene: sceneVersion, clock: clocked ? time : 0)
+        // (An eye probe that stays put between steps is drawn with room for the camera to turn a little.)
+        for capture in splatter.plan(needed: needed, origins: origins, setup: setup, moment: moment, eyeSlack: texel.eyeSteps > 0 ? side / 16 : 0) {
+            // The face's camera, with the lens shifted to look at the part to be drawn.
+            var faceCamera = Camera()
+            faceCamera.fixedView = TexelSplatter.view(face: capture.face, origin: capture.key.origin)
+            faceCamera.fovY = .pi / 2
+            let region = capture.region, half = Float(side) / 2
+            faceCamera.lensShift = SIMD2(Float(region.x0 + region.x1) / 2 - half, half - Float(region.y0 + region.y1) / 2) / Float(side)
+            faceCamera.distance = 100 * near
+            guard let colors = splatter.colors,
+                  encodeFrame(into: commands, camera: faceCamera, target: colors,
+                              probe: ProbeFace(splatter: splatter, layer: capture.layer, region: region, border: border)) else { return false }
+            splatter.didCapture(capture)
+        }
+        options = shown
+
+        // Clip space for the quads: the picture as the tile pipeline frames
+        // it, lens shift and all, with depth as near / distance.
+        var frame = TexelFrame()
+        let cameraNear = camera.distance * 0.01
+        let projection = simd_float4x4(SIMD4(2 * focal / size.x, 0, 0, 0), SIMD4(0, 2 * focal / size.y, 0, 0),
+                                       SIMD4(-2 * shift.x / size.x, -2 * shift.y / size.y, 0, -1), SIMD4(0, 0, cameraNear, 0))
+        frame.viewProjection = projection * view
+        frame.view = view
+        frame.viewToWorld = viewToWorld
+        frame.eye = SIMD4(eye, 1)
+        frame.background = shown.background
+        frame.viewport = size
+        frame.shift = shift
+        frame.slope = SIMD2(max(abs(rays.x), abs(rays.y)), max(abs(rays.z), abs(rays.w)))
+        frame.focal = focal
+        frame.near = cameraNear
+        frame.ditherCell = max((size.y / (Float(side) * tangent)).rounded(), 1)
+        let sky = shown.effects.sky
+        return splatter.encodeSplat(into: commands, frame: frame, masks: masks, origins: origins, options: texel,
+                                    sky: sky.on && sky.smooth ? skyUniforms(view: view) : nil, target: target)
+    }
+
+    /// Part of a face of one of the texel pipeline's probes, for a frame to
+    /// be drawn into in place of a target: the frame is then drawn on an art
+    /// grid of one art pixel per texel with `border` spare texels all round,
+    /// finished there as any frame is, and copied into the probe's layer.
+    struct ProbeFace {
+        let splatter: TexelSplatter
+        let layer: Int
+        let region: TexelSplatter.Region        // the part of the face to draw; the camera's lens shift centres the view on it
+        let border: Int
+    }
+
+    /// Encodes the tile pipeline's passes for one frame into a compute
+    /// encoder of its own on `commands`. False if it could not.
+    private func encodeFrame(into commands: MTLCommandBuffer, camera given: Camera, target finalTarget: MTLTexture,
+                             gBuffer: GBuffer? = nil, probe: ProbeFace? = nil) -> Bool {
         var camera = given
         // With the pixel-art look on, the scene is drawn on the art grid and
         // put on the target at the end. A caller that wants a G-buffer gets
         // the plain image at full resolution instead.
         let pixel = options.pixel
-        let onArtGrid = (pixel.usesArtGrid || options.effects.active || options.depthOfField.aperture > 0) && gBuffer == nil
+        let onArtGrid = (pixel.usesArtGrid || options.effects.active || options.depthOfField.aperture > 0 || probe != nil) && gBuffer == nil
         var target = finalTarget
         var focal: Float?
         var scale: Float = 1
@@ -1235,13 +1397,13 @@ final class Renderer {
             // Art pixels need not be square: `pixelAspect` times as wide as tall.
             drawWidth = Int((Float(finalTarget.width) / (scale * pixel.pixelAspect)).rounded(.up)) + 2
             drawHeight = Int((Float(finalTarget.height) / scale).rounded(.up)) + 2
-            guard let art = artTargets(width: drawWidth, height: drawHeight) else { return nil }
+            if let probe { (drawWidth, drawHeight) = (probe.region.width + 2 * probe.border, probe.region.height + 2 * probe.border) }
+            guard let art = artTargets(width: drawWidth, height: drawHeight) else { return false }
             target = art.color
             focal = Float(finalTarget.height) / scale / (2 * tan(camera.fovY / 2))
         }
         let size = SIMD2(Float(drawWidth), Float(drawHeight))
-        guard let commands = queue.makeCommandBuffer(),
-              let encoder = commands.makeComputeCommandEncoder() else { return nil }
+        guard let encoder = commands.makeComputeCommandEncoder() else { return false }
         updateRamps()
         var uniforms = uniforms(camera: camera, size: size, focal: focal, stretch: onArtGrid ? 1 / pixel.pixelAspect : 1)
 
@@ -1250,7 +1412,11 @@ final class Renderer {
         // image shifted by minus the leftover puts the centre on the whole
         // pixel; presenting slides it back.
         var anchor = SIMD2<Int32>.zero, leftover = SIMD2<Float>.zero
-        if onArtGrid {
+        // (A probe's face has no anchor: its patterns are laid out from the
+        // face's own corner, the same wherever the scene falls on it and
+        // whichever part of the face is drawn.)
+        if let probe { anchor = SIMD2(Int32(probe.border - probe.region.x0), Int32(probe.border - probe.region.y0)) }
+        if onArtGrid, probe == nil {
             let centre = camera.viewMatrix * SIMD4(sceneBounds().center, 1)
             if -centre.z > uniforms.near {
                 let at = uniforms.focal * SIMD2(centre.x * uniforms.stretch, centre.y) / (uniforms.ortho > 0 ? uniforms.ortho : -centre.z) + uniforms.shift
@@ -1296,7 +1462,7 @@ final class Renderer {
         }
         let rasterSize = uniforms.viewport
         let fine = supersampling ? fineTargets(width: rasterWidth, height: rasterHeight) : nil
-        if supersampling && fine == nil { encoder.endEncoding(); return nil }
+        if supersampling && fine == nil { encoder.endEncoding(); return false }
         // The tile lists only change with the camera, the target size, the
         // options or the scene. Command buffers run in the order they are
         // committed, so reusing the buffers from frame to frame is safe.
@@ -1305,7 +1471,7 @@ final class Renderer {
         if profileStage == 0 {
             preparedFor = nil
             encoder.endEncoding()
-            return commands
+            return true
         }
 
         // The occlusion buffer, sized for this target. If it is fresh, or the
@@ -1334,25 +1500,28 @@ final class Renderer {
         if count > 0, preparedFor?.view != view || preparedFor?.size != rasterSize || preparedFor?.options != options
             || preparedFor?.scene != sceneVersion || preparedClock != clock {
             preparedClock = clock
+            // Each face of a probe looks another way: a level of detail kept
+            // because the last face drew it would differ from face to face.
+            if probe != nil { lodHistory = [:] }
             guard encodePrepare(encoder, uniforms: &uniforms, view: view) else {
                 encoder.endEncoding()
-                return nil
+                return false
             }
             preparedFor = (view, rasterSize, options, sceneVersion)
             if profileStage != nil {
                 preparedFor = nil       // the lists are unfinished: nothing may draw from them
                 encoder.endEncoding()
-                return commands
+                return true
             }
         }
 
         // Outlines are found from the depth and normal of each art pixel, and
         // dither patterns fixed to the scene from where each pixel's surface is.
         let ditherFixed = pixel.palette != .none && pixel.dither > 0 && pixel.ditherSpace != .screen
-        let artSurface = onArtGrid && (pixel.outlines || pixel.creases || pixel.partLines || pixel.ditherPattern == .engraving || ditherFixed || pixel.fillHoles || options.effects.needsSurface || options.depthOfField.aperture > 0) ? art?.surface : nil
+        let artSurface = onArtGrid && (pixel.outlines || pixel.creases || pixel.partLines || pixel.ditherPattern == .engraving || ditherFixed || pixel.fillHoles || options.effects.needsSurface || options.depthOfField.aperture > 0 || probe != nil) ? art?.surface : nil
         if gBuffer != nil || artSurface != nil || supersampling { uniforms.flags |= 16 }      // FLAG_GBUFFER
         // Which splat each art pixel shows, for what needs to know which object it belongs to.
-        let wantsIDs = onArtGrid && (ditherFixed && pixel.ditherSpace == .object || pixel.surfaceHistory && pixel.palette != .none)
+        let wantsIDs = onArtGrid && (ditherFixed && pixel.ditherSpace == .object || pixel.surfaceHistory && pixel.palette != .none || probe != nil)
         if wantsIDs { uniforms.flags |= 2048 }                               // FLAG_IDS
         if onArtGrid { uniforms.flags |= 131072 }                            // FLAG_COVERAGE
         if wantsIDs { idTurn = 1 - idTurn }
@@ -1373,7 +1542,7 @@ final class Renderer {
         if pixel.squareSplats { features.insert(.squareSplats) }
         guard let rasterKernel = try? rasterKernel(features) else {
             encoder.endEncoding()
-            return nil
+            return false
         }
         encoder.setComputePipelineState(rasterKernel)
         encoder.setTexture(fine?.color ?? target, index: 0)
@@ -1456,6 +1625,8 @@ final class Renderer {
                                     contactStrength: effects.contactShadows, contactReach: effects.contactReach)
         finish.stretch = uniforms.stretch
         finish.ortho = uniforms.ortho
+        // Noise laid over the grid pixel by pixel stays with a probe's texels whichever part of the face is drawn.
+        if let probe { finish.patternOrigin = SIMD2(Int32(probe.region.x0 - probe.border), Int32(probe.region.y0 - probe.border)) }
         func runEffect(_ kernel: MTLComputePipelineState) {
             guard let current = sceneColor, let surface = sceneSurface, let spare = spareColor else { return }
             encoder.setTexture(current, index: 0)
@@ -1724,7 +1895,11 @@ final class Renderer {
             }
             target = finished
         }
-        if onArtGrid, effects.ascii > 0, let kernel = presentASCIIKernel {
+        if let probe, let art, let depth = sceneSurface?.depth {
+            // A probe's face: the finished texels go into its layer, with their depths and whose they are.
+            probe.splatter.encodeCapture(encoder, color: target, coverage: sceneColor ?? target, depth: depth, ids: art.ids[idTurn],
+                                         layer: probe.layer, region: probe.region, border: probe.border)
+        } else if onArtGrid, effects.ascii > 0, let kernel = presentASCIIKernel {
             var present = PresentTextUniforms(targetSize: SIMD2(Float(finalTarget.width), Float(finalTarget.height)),
                                               artSize: size, shift: SIMD2(leftover.x, -leftover.y), pixelSize: scale, cell: effects.ascii, aspect: pixel.pixelAspect)
             encoder.setComputePipelineState(kernel)
@@ -1765,7 +1940,7 @@ final class Renderer {
             ? OcclusionFrame(view: view, size: rasterSize, focal: uniforms.focal, shift: uniforms.shift, transforms: instances.map(\.transform),
                              poses: instances.map { models[$0.model].poseVersion })
             : nil
-        return commands
+        return true
     }
 
     /// Encodes everything that depends on the camera and the instances:

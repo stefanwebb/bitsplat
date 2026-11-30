@@ -4,7 +4,7 @@ description: "Which file holds which part of the pipeline, which structures must
 icon: "folder-tree"
 ---
 
-`bitsplat` is one Swift package target, about 12,000 lines of Swift and Metal. The target and its executable still carry the project's working name, `SplatViewer`, which is why that name appears in every path and command in this documentation. The two `.metal` files are compiled at build time into `default.metallib`. Everything the GPU does is in those two files; the Swift side builds small tables of settings each frame and encodes the passes.
+`bitsplat` is one Swift package target, about 12,000 lines of Swift and Metal. The target and its executable still carry the project's working name, `SplatViewer`, which is why that name appears in every path and command in this documentation. The three `.metal` files are compiled at build time into `default.metallib`. Everything the GPU does is in those three files; the Swift side builds small tables of settings each frame and encodes the passes.
 
 ## Files
 
@@ -15,6 +15,8 @@ icon: "folder-tree"
     <Tree.File name="Effects.metal" />
     <Tree.File name="ShaderCommon.h" />
     <Tree.File name="GPUSort.swift" />
+    <Tree.File name="TexelSplat.swift" />
+    <Tree.File name="TexelSplat.metal" />
     <Tree.File name="RenderOptions.swift" />
     <Tree.File name="PixelArt.swift" />
     <Tree.File name="Effects.swift" />
@@ -37,11 +39,13 @@ icon: "folder-tree"
 
 | File | Holds |
 | --- | --- |
-| `Renderer.swift` | The `Renderer` class. `draw` encodes a frame; `encodePrepare` the geometry passes; `gpuInstances` level of detail and instance culling; `setScene`, `setInstances` and `setPose` the scene. Also buffer allocation, the palette and ramp tables, and the measuring and verifying entry points. |
+| `Renderer.swift` | The `Renderer` class. `draw` encodes a frame: `encodeFrame` the tile pipeline's passes, `drawTexels` the texel pipeline's, which calls `encodeFrame` for each face it draws; `encodePrepare` the geometry passes; `gpuInstances` level of detail and instance culling; `setScene`, `setInstances` and `setPose` the scene. Also buffer allocation, the palette and ramp tables, and the measuring and verifying entry points. |
 | `Shaders.metal` | The renderer's kernels, in the order they run: posing, projection and culling, the shadow map and bounce probes, the tile size, the tile lists, the rasteriser, the stylise and present passes, and the radix sort. |
 | `Effects.metal` | The passes that work on the drawn image: blue noise, the supersampled resolve, hole filling, ambient occlusion and contact shadows, sky, fog, water, glass, bloom, grading, error diffusion, the finished-pixel effects, and the ASCII and mixed-resolution presents. |
 | `ShaderCommon.h` | What both shader files share: colour spaces, palette matching, noise, and the sky. |
 | `GPUSort.swift` | `RadixSorter`, and `CountState`, the count that lives on the GPU. |
+| `TexelSplat.swift` | The [texel pipeline](/pipeline/texels)'s own half: `TexelOptions`, and `TexelSplatter`, which keeps the probes' cube maps, places the grid probe, decides which faces are out of date and encodes the passes that put texels on screen. `Renderer.drawTexels` drives it and draws the faces. |
+| `TexelSplat.metal` | The texel pipeline's kernels, and its vertex and fragment functions: the only ones in the renderer. |
 
 ### Options
 
@@ -92,6 +96,7 @@ Outside the target, `tools/make_sample.py` generates the sample model in all thr
 | Finished pixels | `pixelSort`, `glitch`, `chromatic`, `frame`, `simulateVision` | `Effects.metal` |
 | Present | `presentArt`, `presentWithSky`, `presentASCII` | `Shaders.metal`, `Effects.metal` |
 | Start-up | `blueNoiseRanks` | `Effects.metal` |
+| Texel pipeline | `captureFace`, `texelReset`, `texelCull`, `texelClamp`; `texelVertex`, `texelFragment`, `backdropVertex`, `backdropFragment` | `TexelSplat.metal` |
 
 ## Structures that must match
 
@@ -109,6 +114,7 @@ Swift and Metal each declare the records they share, and nothing checks that the
 | `Lamp` | `GPULamp` | `Lighting.swift` |
 | `Stylise`, `Present`, `Resolve` | `StyliseUniforms`, `PresentUniforms`, `ResolveUniforms` | `PixelArt.swift` |
 | `Finish`, `Sky`, `Grade` | `FinishUniforms`, `SkyUniforms`, `GradeUniforms` | `Effects.swift` |
+| `TexelFrame`, `Capture`, `DrawArguments` | `TexelFrame`, the pair of vectors in `encodeCapture`, `MTLDrawPrimitivesIndirectArguments` | `TexelSplat.swift` |
 
 <Warning>
   A mismatch does not fail to compile. It shows up as garbage in whatever field follows the one that moved. `--verify-sort` and a snapshot are the quickest checks after touching a shared structure.

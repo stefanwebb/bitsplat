@@ -68,6 +68,10 @@ final class ViewerView: MTKView, MTKViewDelegate {
         var lines = ["\(rate)", "\(splatCount.formatted()) splats", "\(visible.formatted()) on screen"]
         let instances = renderer.instanceCounts
         if instances.total > 1 { lines.append("\(instances.drawn) of \(instances.total) instances in view") }
+        if let texels = renderer.texelStatistics {
+            lines[2] = "\(texels.texels.formatted()) texels on screen"
+            lines.append("probes \(texels.side) texels a side, cell \(String(format: "%.3g", texels.cell)), \(texels.faces) faces redrawn")
+        }
         var scene = ["G  grid \(gridSide) x \(gridSide)", "P  turning \(spinning ? "on" : "off")"]
         if content?.isAnimated == true { scene.append("A  animation \(animating ? "on" : "off")") }
         scene.append("Tab  next show\(showIndex.map { " (now \(Show.all[$0].name))" } ?? "")")

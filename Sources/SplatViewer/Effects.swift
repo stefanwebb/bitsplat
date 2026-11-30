@@ -195,6 +195,7 @@ struct FinishUniforms {
     var dofLens: Float = 0
     var dofFocus: Float = 1
     var dofMost: Float = 0
+    var patternOrigin = SIMD2<Int32>.zero
 }
 
 /// A procedural sky behind the scene: a gradient from horizon to zenith,
