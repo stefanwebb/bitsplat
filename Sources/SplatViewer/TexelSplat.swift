@@ -2,11 +2,13 @@ import Foundation
 import Metal
 import simd
 
-/// Which of the renderer's two pipelines draws a frame: the tile rasteriser
-/// straight onto the screen's grid, or the texel pipeline, which has it draw
-/// into cube maps round fixed points and puts their texels on screen.
+/// Which of the renderer's three pipelines draws a frame: the tile rasteriser
+/// straight onto the screen's grid; the texel pipeline, which has it draw
+/// into cube maps round fixed points and puts their texels on screen; or the
+/// deferred pipeline, which has it draw unlit surfaces and then lights and
+/// outlines every art pixel (see Deferred.swift).
 enum Pipeline: String, CaseIterable {
-    case tiles, texels
+    case tiles, texels, deferred
 }
 
 /// The texel pipeline's own settings. Everything else about the picture
@@ -39,7 +41,7 @@ struct TexelOptions: Equatable {
     /// previous grid's blue.
     var showProbes = false
 
-    static let usage = "[--pipeline tiles|texels] [--probe-size TEXELS] [--probe-cell RADII] [--no-eye-probe] [--eye-steps N] [--probe-fade FRAMES] [--show-probes]"
+    static let usage = "[--pipeline tiles|texels|deferred] [--probe-size TEXELS] [--probe-cell RADII] [--no-eye-probe] [--eye-steps N] [--probe-fade FRAMES] [--show-probes]"
 
     /// Handles a command-line flag. Returns false if it is not one of these.
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {

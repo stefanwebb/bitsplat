@@ -216,3 +216,156 @@ static inline float cloudLight(float3 p, constant Sky &sky) {
     float3 onPlane = p + sky.sun.xyz * (sky.eye.w - p.y) / sky.sun.y;
     return 1.0 - sky.cloudShadow * cloudCover(onPlane.xz, sky);
 }
+
+// MARK: Lamps and bounce light
+//
+// What lights a surface besides the sun. The cull pass lights each splat with
+// these (Shaders.metal), and the deferred pipeline each art pixel (Deferred.metal).
+
+// A lamp, in view space. Must match `GPULamp` in Lighting.swift.
+struct Lamp {
+    float4 position;     // w: LAMP_ kind
+    float4 color;        // w: range, where its light has faded out
+    float4 axis;         // the way a spot or area lamp faces; w: cosine of a spot's half-angle
+    float4 across;       // an area's half-width, or a spot's side; w: COOKIE_
+    float4 up;           // an area's half-height, or a spot's up; w: tangent of a spot's half-angle
+};
+
+#define LAMP_POINT 1u
+#define LAMP_SPOT 2u
+#define LAMP_AREA 3u
+
+#define COOKIE_BARS 1u
+#define COOKIE_LEAVES 2u
+#define COOKIE_DOTS 3u
+#define COOKIE_WINDOW 4u
+
+// How much of a spot lamp's light a cookie lets through, at a point on the
+// plane one unit in front of the lamp (the spot's edge is at radius 1).
+static inline float cookieShade(float2 q, uint cookie) {
+    switch (cookie) {
+    case COOKIE_BARS: return step(0.3, fract(q.x * 3.0 + 0.5));
+    case COOKIE_LEAVES: return smoothstep(0.42, 0.58, fbm(q * 3.0 + 7.0, 3));
+    case COOKIE_DOTS: return step(length(fract(q * 3.0) - 0.5), 0.3);
+    case COOKIE_WINDOW: {
+        float2 pane = abs(fract(q * 1.5 + 0.5) - 0.5);
+        return step(0.06, min(pane.x, pane.y)) * step(max(abs(q.x), abs(q.y)), 0.75);
+    }
+    default: return 1.0;
+    }
+}
+
+// The light a lamp throws on a surface at view-space point v facing n, as
+// an rgb amount (1 is a lamp at full strength straight on).
+static inline float3 lampLight(const device Lamp &lamp, float3 v, float3 n, thread float3 &towards) {
+    uint kind = uint(lamp.position.w);
+    float3 from = lamp.position.xyz;
+    if (kind == LAMP_AREA) {
+        // An area lamp lights from the nearest point of its rectangle, which
+        // softens its fall-off and widens its highlight like a real one's;
+        // it only shines from its front.
+        float3 off = v - from;
+        float2 within = clamp(float2(dot(off, lamp.across.xyz) / max(dot(lamp.across.xyz, lamp.across.xyz), 1e-12),
+                                     dot(off, lamp.up.xyz) / max(dot(lamp.up.xyz, lamp.up.xyz), 1e-12)), -1.0, 1.0);
+        from += within.x * lamp.across.xyz + within.y * lamp.up.xyz;
+        if (dot(v - from, lamp.axis.xyz) < 0.0) return float3(0);
+    }
+    float3 toLamp = from - v;
+    float distance = length(toLamp);
+    float3 l = toLamp / max(distance, 1e-6);
+    towards = l;
+    float fade = saturate(1.0 - (distance * distance) / (lamp.color.w * lamp.color.w));
+    float amount = fade * fade * max(dot(n, l), 0.0);
+    if (kind == LAMP_SPOT) {
+        float along = dot(-l, lamp.axis.xyz);
+        amount *= smoothstep(lamp.axis.w, mix(lamp.axis.w, 1.0, 0.25), along);
+        if (uint(lamp.across.w) != 0 && along > 0.0) {
+            float2 q = float2(dot(-l, normalize(lamp.across.xyz)), dot(-l, normalize(lamp.up.xyz))) / (along * lamp.up.w);
+            amount *= cookieShade(q, uint(lamp.across.w));
+        }
+    }
+    return lamp.color.rgb * amount;
+}
+
+// MARK: Lamp shadows
+//
+// A lamp shines every way, so its shadow map covers the whole sphere of
+// directions round it, unfolded onto a square (an octahedral map): each texel
+// keeps how far off the nearest splat in its direction is. The map is then
+// blurred into the mean distance and the mean squared distance over a few
+// texels, and a splat reads its shadow from those two moments with one
+// look-up: by Chebyshev's inequality, at most variance / (variance + d^2) of
+// the texels it averaged over can be as far as the splat when it lies d
+// beyond their mean (a variance shadow map), which gives a soft edge without
+// several look-ups per lamp.
+
+// A direction's place on the unfolded octahedron, 0 to 1 each way. Straight
+// down is the middle of the square and straight up its corners, where the
+// folds meet: lamps light floors and walls more than ceilings.
+static inline float2 octahedral(float3 d) {
+    float3 n = float3(d.x, d.z, -d.y);
+    n /= abs(n.x) + abs(n.y) + abs(n.z);
+    float2 folded = (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    return (n.z >= 0.0 ? n.xy : folded) * 0.5 + 0.5;
+}
+
+// And back: the direction a place on the square stands for.
+static inline float3 octahedralDirection(float2 at) {
+    float2 o = at * 2.0 - 1.0;
+    float3 n = float3(o, 1.0 - abs(o.x) - abs(o.y));
+    float fold = max(-n.z, 0.0);
+    n.x += n.x >= 0.0 ? -fold : fold;
+    n.y += n.y >= 0.0 ? -fold : fold;
+    n = normalize(n);
+    return float3(n.x, -n.z, n.y);
+}
+
+// How much of lamp `index`'s light reaches a point `off` from it (in world
+// space), 0 to 1.
+static inline float lampVisibility(uint index, float3 off, uint size, const device float2 *moments) {
+    float distance = length(off);
+    if (distance < 1e-5) return 1.0;
+    uint2 texel = min(uint2(octahedral(off / distance) * float(size)), uint2(size - 1));
+    float2 m = moments[(index * size + texel.y) * size + texel.x];
+    // A surface is as far as its own stamp, give or take the texel's width
+    // across it: that much nearer does not count as shadow.
+    float beyond = distance * 0.98 - m.x;
+    if (beyond <= 0.0) return 1.0;
+    float variance = max(m.y - m.x * m.x, 2e-4 * distance * distance);
+    float lit = variance / (variance + beyond * beyond);
+    // The bound is loose where two occluders overlap, which lets light
+    // leak through; cutting off its low end takes most of that away.
+    return saturate((lit - 0.25) / 0.75);
+}
+
+// Second-order spherical harmonics: the nine basis functions at direction d.
+static inline void shBasis(float3 d, thread float *y) {
+    y[0] = 0.282095;
+    y[1] = 0.488603 * d.y; y[2] = 0.488603 * d.z; y[3] = 0.488603 * d.x;
+    y[4] = 1.092548 * d.x * d.y; y[5] = 1.092548 * d.y * d.z; y[6] = 0.315392 * (3.0 * d.z * d.z - 1.0);
+    y[7] = 1.092548 * d.x * d.z; y[8] = 0.546274 * (d.x * d.x - d.y * d.y);
+}
+
+// Bounce light at a world-space point facing n: the probes' radiance,
+// interpolated between the eight around the point, convolved with the
+// cosine lobe (Ramamoorthi and Hanrahan's factors) and divided by pi, ready
+// to multiply a surface's colour by.
+static inline float3 bounceLight(float3 p, float3 n, float4 probeOrigin, uint probeSide, const device float4 *probes) {
+    float3 g = clamp((p - probeOrigin.xyz) / probeOrigin.w - 0.5, 0.0, float(probeSide - 1) - 1e-3);
+    int3 base = int3(floor(g));
+    float3 t = g - float3(base);
+    float y[9];
+    shBasis(n, y);
+    const float band[9] = { 1.0, 0.666667, 0.666667, 0.666667, 0.25, 0.25, 0.25, 0.25, 0.25 };
+    float3 sum = float3(0);
+    for (uint corner = 0; corner < 8; corner++) {
+        int3 o = int3(corner & 1, (corner >> 1) & 1, corner >> 2);
+        int3 at = min(base + o, int3(probeSide - 1));
+        float w = (o.x ? t.x : 1.0 - t.x) * (o.y ? t.y : 1.0 - t.y) * (o.z ? t.z : 1.0 - t.z);
+        uint probe = (uint(at.z) * probeSide + uint(at.y)) * probeSide + uint(at.x);
+        float3 e = float3(0);
+        for (uint k = 0; k < 9; k++) e += band[k] * probes[probe * 9 + k].rgb * y[k];
+        sum += w * e;
+    }
+    return max(sum, 0.0);
+}

@@ -405,8 +405,8 @@ final class Renderer {
         let pixel = options.pixel
         // What shading does to the colours decides what the model palette
         // must hold, so it is part of what the palette was built for.
-        var shading: [Float] = pixel.ramps ? [1, Float(pixel.rampColors), Float(pixel.rampSteps), pixel.hueShift, options.lit ? 1 : 0]
-                                           : [0, options.lit ? 1 : 0]
+        var shading: [Float] = pixel.ramps ? [1, Float(pixel.rampColors), Float(pixel.rampSteps), pixel.hueShift, options.shaded ? 1 : 0]
+                                           : [0, options.shaded ? 1 : 0]
         // So is the backdrop, which has an entry of its own.
         shading += [options.ambient, options.lightBackdrop ? 1 : 0]
         if let paletteFor, paletteFor == (pixel.palette, pixel.paletteSize, sceneColorsVersion, shading) { return }
@@ -423,7 +423,7 @@ final class Renderer {
             var drawn = sceneColors
             if pixel.ramps {
                 drawn = rampShades
-            } else if options.lit {
+            } else if options.shaded {
                 // From full shadow to full light, as the cull pass shades.
                 let levels: [Float] = [options.ambient, 0.65, 1, options.ambient + (1 - options.ambient) * 1.4]
                 drawn = sceneColors.flatMap { color in levels.map { simd_min(color * $0, SIMD3(repeating: 1)) } }
@@ -1217,8 +1217,25 @@ final class Renderer {
         if options.pipeline == .texels, gBuffer == nil, profileStage == nil {
             return drawTexels(camera: camera, target: target, into: commands) ? commands : nil
         }
+        // The deferred pipeline is the tile pipeline with nothing lit in the
+        // cull pass and one surface to a pixel; the pass that lights the
+        // pixels comes after the rasteriser (see Deferred.swift).
+        if options.pipeline == .deferred {
+            let shown = options
+            options = DeferredOptions.frameOptions(shown)
+            defer {
+                // (Pixels tied to the model without a number take the number of the moment, and keep it.)
+                let across = options.pixel.pixelsAcross
+                options = shown
+                options.pixel.pixelsAcross = across
+            }
+            return encodeFrame(into: commands, camera: camera, target: target, gBuffer: gBuffer) ? commands : nil
+        }
         return encodeFrame(into: commands, camera: camera, target: target, gBuffer: gBuffer) ? commands : nil
     }
+
+    private lazy var shadePixelsKernel = try? makeKernel("shadePixels")
+    private lazy var presentSmoothKernel = try? makeKernel("presentSmooth")
 
     /// The texel pipeline's probes and passes, made when it is first chosen.
     private lazy var texelSplatter = try? TexelSplatter(device: device, library: library)
@@ -1369,7 +1386,9 @@ final class Renderer {
         // put on the target at the end. A caller that wants a G-buffer gets
         // the plain image at full resolution instead.
         let pixel = options.pixel
-        let onArtGrid = (pixel.usesArtGrid || options.effects.active || options.depthOfField.aperture > 0 || probe != nil) && gBuffer == nil
+        // The deferred pipeline lights whole art pixels, so it always has an art grid, if only one of screen pixels.
+        let deferred = options.pipeline == .deferred && gBuffer == nil && probe == nil
+        let onArtGrid = (pixel.usesArtGrid || options.effects.active || options.depthOfField.aperture > 0 || probe != nil || deferred) && gBuffer == nil
         var target = finalTarget
         var focal: Float?
         var scale: Float = 1
@@ -1518,7 +1537,7 @@ final class Renderer {
         // Outlines are found from the depth and normal of each art pixel, and
         // dither patterns fixed to the scene from where each pixel's surface is.
         let ditherFixed = pixel.palette != .none && pixel.dither > 0 && pixel.ditherSpace != .screen
-        let artSurface = onArtGrid && (pixel.outlines || pixel.creases || pixel.partLines || pixel.ditherPattern == .engraving || ditherFixed || pixel.fillHoles || options.effects.needsSurface || options.depthOfField.aperture > 0 || probe != nil) ? art?.surface : nil
+        let artSurface = onArtGrid && (pixel.outlines || pixel.creases || pixel.partLines || pixel.ditherPattern == .engraving || ditherFixed || pixel.fillHoles || options.effects.needsSurface || options.depthOfField.aperture > 0 || probe != nil || deferred) ? art?.surface : nil
         if gBuffer != nil || artSurface != nil || supersampling { uniforms.flags |= 16 }      // FLAG_GBUFFER
         // Which splat each art pixel shows, for what needs to know which object it belongs to.
         let wantsIDs = onArtGrid && (ditherFixed && pixel.ditherSpace == .object || pixel.surfaceHistory && pixel.palette != .none || probe != nil)
@@ -1596,6 +1615,7 @@ final class Renderer {
                                     threadsPerThreadgroup: MTLSize(width: width, height: kernel.maxTotalThreadsPerThreadgroup / width, depth: 1))
         }
         var gridSize = SIMD2(UInt32(drawWidth), UInt32(drawHeight))
+        let effects = options.effects
         var sceneColor = art?.color, sceneSurface = art?.surface
         var spareColor = art?.spareColor, spareSurface = art?.spareSurface
         func swapScene() { swap(&sceneColor, &spareColor); swap(&sceneSurface, &spareSurface) }
@@ -1617,8 +1637,68 @@ final class Renderer {
             runOnGrid(cleanPixelsKernel)
             swap(&sceneColor, &spareColor)
         }
+        // The deferred pipeline: so far the grid holds every pixel's own
+        // colour. Light it, and draw its lines (see Deferred.metal).
+        if deferred, options.show == .color, let kernel = shadePixelsKernel,
+           let current = sceneColor, let surface = sceneSurface, let spare = spareColor {
+            let (center, radius) = sceneBounds()
+            let settings = options.deferred, material = options.material
+            var shade = DeferredUniforms(viewToWorld: view.inverse, light: uniforms.light,
+                                         sunColor: SIMD4(options.sunColor, uniforms.sun),
+                                         shadeColor: SIMD4(settings.shadeColor, 1),
+                                         rimColor: SIMD4(material.rimColor, material.rim),
+                                         size: gridSize, focal: nativeFocal, stretch: uniforms.stretch, shift: nativeShift,
+                                         ortho: uniforms.ortho, horizon: options.horizon ?? .infinity)
+            (shade.bands, shade.lampBands) = (Float(settings.bands), Float(settings.lampBands))
+            (shade.edgeShade, shade.edgeLight, shade.creaseShade) = (settings.edgeShade, settings.edgeLight, settings.creaseShade)
+            (shade.specular, shade.roughness) = (material.specular, material.roughness)
+            shade.clouds = effects.sky.on ? 1 : 0
+            shade.shadeForm = settings.shadeForm
+            // The sun's shadow map, as the geometry passes last made it.
+            if options.shadows || options.subsurface > 0, let shadowFrame, let shadowBuffer, let glassMap {
+                shade.viewToLight = shadowFrame.viewToLight
+                shade.shadowSize = UInt32(Renderer.shadowSize)
+                shade.shadowBias = shadowFrame.bias
+                shade.shadows = options.shadows ? 1 : 0
+                shade.glassDepthScale = effects.glassBelow > 0 ? shadowFrame.glassScale : 0
+                shade.subsurface = options.subsurface
+                shade.subsurfaceDepth = options.subsurfaceDepth * sceneBounds(tight: true).radius
+                encoder.setBuffer(shadowBuffer, offset: 0, index: 1)
+                encoder.setBuffer(glassMap, offset: 0, index: 2)
+            } else {
+                encoder.setBuffer(rangeBuffer, offset: 0, index: 1)
+                encoder.setBuffer(rangeBuffer, offset: 0, index: 2)
+            }
+            let lamps = gpuLamps(view: view, center: center, radius: radius)
+            shade.lampCount = UInt32(lamps.count)
+            if !lamps.isEmpty, let buffer = lamps.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {
+                encoder.setBuffer(buffer, offset: 0, index: 3)
+            } else {
+                encoder.setBuffer(rangeBuffer, offset: 0, index: 3)
+            }
+            if options.lampShadows, !lamps.isEmpty, let lampShadowFrame, let lampMoments {
+                (shade.lampShadows, shade.lampShadowSize) = (lampShadowFrame.casting, lampShadowFrame.side)
+                encoder.setBuffer(lampMoments, offset: 0, index: 4)
+            } else {
+                encoder.setBuffer(rangeBuffer, offset: 0, index: 4)
+            }
+            if options.bounce > 0, let bounceFrame, let probeBuffer {
+                (shade.probeOrigin, shade.probeSide, shade.bounce) = (bounceFrame.origin, bounceFrame.side, options.bounce)
+                encoder.setBuffer(probeBuffer, offset: 0, index: 5)
+            } else {
+                encoder.setBuffer(rangeBuffer, offset: 0, index: 5)
+            }
+            var sky = skyUniforms(view: view)
+            encoder.setBytes(&sky, length: MemoryLayout<SkyUniforms>.stride, index: 6)
+            encoder.setTexture(current, index: 0)
+            encoder.setTexture(surface.depth, index: 1)
+            encoder.setTexture(surface.normal, index: 2)
+            encoder.setTexture(spare, index: 3)
+            encoder.setBytes(&shade, length: MemoryLayout<DeferredUniforms>.stride, index: 0)
+            runOnGrid(kernel)
+            swap(&sceneColor, &spareColor)
+        }
         // Effects on the scene, before the palette.
-        let effects = options.effects
         var finish = FinishUniforms(viewToWorld: view.inverse, background: options.background, light: uniforms.light,
                                     size: gridSize, focal: nativeFocal, time: time, shift: nativeShift,
                                     aoStrength: effects.ambientOcclusion, aoRadius: effects.aoRadius,
@@ -1926,14 +2006,17 @@ final class Renderer {
         } else if onArtGrid {
             var present = PresentUniforms(targetSize: SIMD2(Float(finalTarget.width), Float(finalTarget.height)),
                                           artSize: size, shift: SIMD2(leftover.x, -leftover.y), pixelSize: scale, aspect: pixel.pixelAspect)
-            encoder.setComputePipelineState(presentKernel)
+            // Art pixels blended over one screen pixel at their borders, or
+            // each screen pixel the one art pixel its centre falls in.
+            let kernel = (pixel.smoothPixels ?? deferred) ? presentSmoothKernel ?? presentKernel : presentKernel
+            encoder.setComputePipelineState(kernel)
             encoder.setTexture(target, index: 0)
             encoder.setTexture(finalTarget, index: 1)
             encoder.setBytes(&present, length: MemoryLayout<PresentUniforms>.stride, index: 0)
-            let width = presentKernel.threadExecutionWidth
+            let width = kernel.threadExecutionWidth
             encoder.dispatchThreads(
                 MTLSize(width: finalTarget.width, height: finalTarget.height, depth: 1),
-                threadsPerThreadgroup: MTLSize(width: width, height: presentKernel.maxTotalThreadsPerThreadgroup / width, depth: 1))
+                threadsPerThreadgroup: MTLSize(width: width, height: kernel.maxTotalThreadsPerThreadgroup / width, depth: 1))
         }
         encoder.endEncoding()
         occlusionFrame = recordOcclusion
@@ -2371,6 +2454,7 @@ final class Renderer {
     private static let lampShadowSize = 128
     private static let mostLampShadows = 8
     private var lampDepths: MTLBuffer?
+    private var lampShadowFrame: (casting: UInt32, side: UInt32)?       // how the lamps' maps were last made, for the deferred pipeline
     private var lampMoments: MTLBuffer?
     private var lampShadowsMadeFor: (key: LightKey, places: [SIMD4<Float>])?
     private var stillLampDepths: MTLBuffer?     // the maps of the casters that stand still,
@@ -2390,6 +2474,7 @@ final class Renderer {
         guard let lampDepths, let lampMoments else { return }
         uniforms.lampShadows = UInt32(casting)
         uniforms.lampShadowSize = UInt32(side)
+        lampShadowFrame = (UInt32(casting), UInt32(side))
         // Where each lamp is in the world, and how far its light goes.
         let toWorld = view.inverse
         let places = lamps.prefix(casting).map { lamp -> SIMD4<Float> in
@@ -2584,6 +2669,7 @@ final class Renderer {
     // Bounce light: a grid of probes, nine rgb coefficients each.
     static let probeSide = 4                    // must match PROBE_SIDE
     private var probeBuffer: MTLBuffer?
+    private var bounceFrame: (origin: SIMD4<Float>, side: UInt32)?      // where the probes were last gathered, for the deferred pipeline
     private lazy var gatherBounceKernel = try? makeKernel("gatherBounce")
 
     /// Encodes the pass that fills the bounce-light probes.
@@ -2595,6 +2681,7 @@ final class Renderer {
         let cell = 2 * radius / Float(side)
         uniforms.probeOrigin = SIMD4(center - radius, cell)
         uniforms.probeSide = UInt32(side)
+        bounceFrame = (uniforms.probeOrigin, UInt32(side))
         uniforms.bounce = options.bounce
         uniforms.viewToWorld = view.inverse
         var placed: [GPUInstance] = []
