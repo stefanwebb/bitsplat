@@ -844,7 +844,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
         NSApp.activate(ignoringOtherApps: true)
-        if view.demo != nil { view.openDemo() } else if let initialURL { view.open(initialURL) } else { view.openDocument(nil) }
+        if view.demo != nil { view.openDemo() } else if let initialURL { view.open(initialURL, atInitialView: true) } else { view.openDocument(nil) }
+        if let windowTitle { window.title = windowTitle }       // opening a scene names the window after it; --title wins
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
