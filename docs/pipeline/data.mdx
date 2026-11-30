@@ -131,3 +131,18 @@ With the art grid on, the scene is drawn into textures the size of the grid (plu
 Each texture that a pass cannot rewrite in place has a spare, and the pass swaps the two when it is done. With supersampling there is a second set of scene textures at twice the grid's resolution.
 
 A caller can also pass its own depth and normal textures to `Renderer.draw` as a `GBuffer`. See [What a pixel reports](/raster/outputs#the-g-buffer).
+
+### The texel pipeline's probes
+
+The [texel pipeline](/pipeline/texels) keeps three cube maps, eighteen faces in all, as the layers of three array textures. A face is drawn on the art grid's textures above, one art pixel to a texel, and copied out.
+
+| Texture or buffer | Format | Holds |
+| --- | --- | --- |
+| Probe colour | `rgba8Unorm`, 18 layers | Each texel's finished colour. Alpha is 1 where the scene covers any of the texel. |
+| Probe depth | `r32Float`, 18 layers | Depth along the face's axis of the surface the texel shows, which is its Chebyshev distance from the probe; infinity where there is none. |
+| Probe identity | `r16Uint`, 18 layers | Which instance the texel shows, 0 for none. |
+| Texels to draw | buffer of `uint` | One entry per quad: probe and face, the neighbours that lie on the same surface, and the texel's place in its face. Room for half of all the texels there are. |
+| Draw arguments | `MTLDrawPrimitivesIndirectArguments` | How many quads to draw, counted on the GPU as the list is made. |
+| Screen colour and depth | `bgra8Unorm`, `depth32Float` | What the quads are drawn into, at the target's size, and copied to the target from. |
+
+Which part of each layer holds texels, and what it was drawn from, is kept on the CPU (`TexelSplatter.captured`).
