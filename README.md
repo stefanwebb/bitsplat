@@ -46,6 +46,8 @@ swift run -c release SplatViewer Samples/toadstool.ply --snapshot out.png --orbi
 swift run -c release SplatViewer --demo forge --snapshot out.png --time 2.3 --animate 8   # run the animation up to the moment over 8 frames first
 swift run -c release SplatViewer --demo fox --yaw 1.2 --pitch 0.1 --zoom 0.5 --target 0.4,0.9,0   # a view found in the window with / and ?
 swift run -c release SplatViewer --demo castle --pitch 0 --lens-shift 0,-0.2 --fov 50 --snapshot out.png   # a level camera framing low, verticals vertical
+swift run -c release SplatViewer scene.glb --mesh-splats 4000000         # a .glb with more splats than the 2 million it gets by default
+swift run -c release SplatViewer scene.glb --spacing 0.05                # a .glb with splats 5 cm apart everywhere (in its units)
 ```
 
 ## Render options
@@ -302,7 +304,11 @@ The six `ega-` scenes are drawn as the backgrounds of Sierra's SCI0 adventure ga
 
 A scene can carry more than its model (`DemoModel`). `lamps` gives its own lamps at any moment of its animation, placed in the world's units rather than scene radii (`Lamp.absolute`), so they can ride on its bones and flicker: they are worked out again each time it is posed, and join whatever `--lamp` adds. `water` is the height of its own water, which `--water` overrides. And `DemoModel.defaults` lists options a scene asks for when it is chosen (its sky, fog, shadows, the sun's position), as on the command line; they are applied before whatever else is given, so `--demo tavern --no-lit` or `--demo temple --water-clarity 2` still do what they say.
 
-`GLBScene` (`GLB.swift`) reads a binary glTF file as a mesh for bound splats: triangles, vertex colours and the tree of named parts, one bone per part, so a part can be moved by giving its new place in its parent. It covers plain exported models only: no textures, skins or compressed buffers.
+`GLBScene` (`GLB.swift`) reads a binary glTF file as a mesh for bound splats: triangles, vertex colours, base colour textures and the tree of named parts, one bone per part, so a part can be moved by giving its new place in its parent. It covers plain exported models only: no other texture maps, skins or compressed buffers.
+
+A textured face's splats each take the texture's colour where they sit, times the vertex colour (`MeshTexture.swift`). The colour is averaged over the patch of texture the splat covers, from a chain of mipmaps made in linear light, so a coarse level of detail shows a pattern's mean colour rather than noise. Wrapping (repeat, clamp, mirror), `KHR_texture_transform` and the alpha modes are read: `MASK` leaves out splats below the cutoff, so a leaf card keeps its outline, and `BLEND` scales their opacity. Embedded images, data URIs and image files beside the `.glb` all work, in any format ImageIO reads.
+
+`BoundModel(glb:)` chooses the spacing. With `NAME.camera.json` beside the file (the blender-to-bitsplat export writes it: the camera the scene was made for), the spacing grows in proportion to each face's distance from that camera's eye, so splats are about the same size on screen from there. Seen from that camera, a forest has splats a few centimetres apart on the log at its feet and tens of centimetres apart on the trees across the clearing. The faces' `grain` carries the grading, and each cluster's level of detail is judged with its grain taken into account, so far faces are not coarsened twice. Without a camera file the spacing is the same everywhere. Either way it is the finest that keeps to 2 million splats at the finest level (`--mesh-splats N` changes that), and `--spacing D` sets an even spacing in the file's units instead.
 
 The low-poly ones (`Demos.swift`) are built from a few helpers on `SkinnedMesh`: flat faces, lofts over rings of points, boxes and rough balls. Each face has vertices of its own, so it is shaded flat, and is turned to face outwards automatically. Setting `mesh.smoothing` to a crease angle before adding a part rounds it instead: where its faces meet at a point, each takes its normal from all the faces there turned less than that angle from its own, so they light as one curved surface while sharper edges stay sharp. The trunks and leaves of `tree` and `meadow` are rounded this way; `--flat-normals` (`N`) shows the facets again.
 
@@ -317,7 +323,7 @@ The splats of a mesh's surface keep their full opacity when the low-pass filter 
 | `.ply` | Standard 3DGS layout (INRIA/Graphdeco), binary little-endian |
 | `.splat` | antimatter15 32-byte records |
 | `.spz` | Niantic SPZ versions 1 to 3 (gzip) |
-| `.glb` | Binary glTF mesh, covered in bound splats at a hundredth of its radius apart (coarser past 2 million splats). Vertex colours and material base colours; no textures, skins or compressed buffers. Faces are culled from behind unless a material is double-sided. |
+| `.glb` | Binary glTF mesh, covered in bound splats: 2 million at the finest level, spread by distance from the camera in `NAME.camera.json` if there is one (`--mesh-splats N`, `--spacing D`). Vertex colours, material base colours and base colour textures; no other texture maps, skins or compressed buffers. Faces are culled from behind unless a material is double-sided. |
 
 Spherical harmonics up to degree 3 are read and used for view-dependent colour (`--no-sh` turns that off).
 ASCII PLY and SPZ version 4 (zstd) are not supported.

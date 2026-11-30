@@ -1082,14 +1082,16 @@ final class Renderer {
                     }
                     // Judged at the cluster's nearest point (its triangles; the margin for wide splats is only for culling).
                     let pixelsPerUnit = uniforms.focal * stretch / (uniforms.ortho > 0 ? uniforms.ortho : max(-centre.z - sphere.radius * stretch, uniforms.near))
+                    // (Times its grain: faces built coarser than the level's spacing.)
+                    let pixelsPerSpacing = pixelsPerUnit * (c < model.clusters.count ? model.clusters[c].grain : 1)
                     var level = 0
-                    for l in model.levels.indices.dropFirst() where model.levels[l].spacing * pixelsPerUnit <= threshold { level = l }
+                    for l in model.levels.indices.dropFirst() where model.levels[l].spacing * pixelsPerSpacing <= threshold { level = l }
                     if let was = previous?[c], was >= 0, was < model.levels.count, was != level {
                         // Coarser only once it is well inside the threshold; finer only once the old level is well outside it.
-                        if level > was, model.levels[level].spacing * pixelsPerUnit * Renderer.lodHysteresis > threshold {
+                        if level > was, model.levels[level].spacing * pixelsPerSpacing * Renderer.lodHysteresis > threshold {
                             level = was
-                            while level < model.levels.count - 1, model.levels[level + 1].spacing * pixelsPerUnit * Renderer.lodHysteresis <= threshold { level += 1 }
-                        } else if level < was, model.levels[was].spacing * pixelsPerUnit <= threshold * Renderer.lodHysteresis {
+                            while level < model.levels.count - 1, model.levels[level + 1].spacing * pixelsPerSpacing * Renderer.lodHysteresis <= threshold { level += 1 }
+                        } else if level < was, model.levels[was].spacing * pixelsPerSpacing <= threshold * Renderer.lodHysteresis {
                             level = was
                         }
                     }

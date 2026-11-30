@@ -2,14 +2,18 @@
 """Check a .glb the way SplatViewer will read it (GLB.swift), without a Mac.
 
 Reads the file as GLBScene does (nodes, TRS or matrix, POSITION, COLOR_0,
-baseColorFactor, doubleSided, indices) and reports:
+baseColorFactor, base colour textures with their TEXCOORD, doubleSided,
+indices) and reports:
 
   * anything GLBScene cannot read or will ignore (compression, sparse
-    accessors, textures, non-triangle primitives), as errors or warnings;
+    accessors, non-triangle primitives, images it cannot find), as errors or
+    warnings;
   * the radius, the splat spacing and the splat count `BoundModel(glb:)` will
-    choose (a hundredth of the radius, coarser past 2 million splats), and how
-    many splats thin triangles waste;
-  * colour statistics, to catch a bake that came out white or black;
+    choose (graded by distance from the camera in `<name>.camera.json` if
+    there is one, else even; 2 million splats either way), and how many
+    splats thin triangles waste;
+  * colour statistics (textures sampled at the vertices), to catch a bake
+    that came out white or black;
   * with `<name>.camera.json` beside the file (written by export_glb.py), the
     SplatViewer options that look through the Blender camera.
 
@@ -20,6 +24,8 @@ default three-quarter view) using numpy and Pillow: a quick look at geometry
 and colours, not a bitsplat render. Exit status is 1 if there are errors.
 """
 import argparse
+import base64
+import io
 import json
 import math
 import os
@@ -122,9 +128,34 @@ def main():
         return world[i]
 
     materials = gltf.get("materials", [])
-    textures = any("baseColorTexture" in m.get("pbrMetallicRoughness", {}) for m in materials)
-    if textures:
-        warnings.append("materials have textures, which SplatViewer does not read (bake them into vertex colours)")
+    images = {}
+
+    def image(index):
+        """A material's base colour image as a float array in linear light, or None."""
+        if index in images:
+            return images[index]
+        images[index] = None
+        try:
+            from PIL import Image
+        except ImportError:
+            warnings.append("Pillow is not installed, so textures are not sampled (colour statistics leave them out)")
+            return None
+        entry = gltf.get("images", [])[index]
+        data = None
+        if "bufferView" in entry:
+            v = views[entry["bufferView"]]
+            data = binary[v.get("byteOffset", 0):v.get("byteOffset", 0) + v["byteLength"]]
+        elif entry.get("uri", "").startswith("data:"):
+            data = base64.b64decode(entry["uri"].split(",", 1)[1])
+        elif "uri" in entry:
+            path = os.path.join(os.path.dirname(args.glb), entry["uri"])
+            data = open(path, "rb").read() if os.path.exists(path) else None
+        if data is None:
+            warnings.append(f"image {index} cannot be found; its faces take their vertex colours")
+            return None
+        rgb = np.asarray(Image.open(io.BytesIO(data)).convert("RGB"), dtype=np.float64) / 255
+        images[index] = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+        return images[index]
     double_sided = False
     positions, colours, triangles, part_tris = [], [], [], {}
     count = 0
@@ -137,17 +168,33 @@ def main():
                 continue
             attrs = prim.get("attributes", {})
             p = read(attrs["POSITION"])[:, :3]
-            tint = np.ones(3)
+            tint, texel = np.ones(3), None
             if "material" in prim:
                 mat = materials[prim["material"]]
-                tint = np.array(mat.get("pbrMetallicRoughness", {}).get("baseColorFactor", [1, 1, 1, 1])[:3])
+                pbr = mat.get("pbrMetallicRoughness", {})
+                tint = np.array(pbr.get("baseColorFactor", [1, 1, 1, 1])[:3])
                 double_sided |= bool(mat.get("doubleSided", False))
+                info_ = pbr.get("baseColorTexture")
+                if info_ is not None:
+                    tex = gltf.get("textures", [])[info_["index"]]
+                    set_ = f"TEXCOORD_{info_.get('texCoord', 0)}"
+                    pixels = image(tex["source"]) if "source" in tex else None
+                    if set_ not in attrs:
+                        warnings.append(f"node {n.get('name', i)} has a texture but no {set_}; it takes its vertex colours")
+                    elif pixels is not None:
+                        uv = read(attrs[set_], scaled=True)[:, :2]
+                        h_, w_ = pixels.shape[:2]
+                        x = (np.mod(uv[:, 0], 1) * w_).astype(int).clip(0, w_ - 1)
+                        y = (np.mod(uv[:, 1], 1) * h_).astype(int).clip(0, h_ - 1)
+                        texel = pixels[y, x]
             if "COLOR_0" in attrs:
                 col = read(attrs["COLOR_0"], scaled=True)[:, :3]
             else:
                 col = np.ones((len(p), 3))
-                if np.allclose(tint, 1):
-                    warnings.append(f"node {n.get('name', i)} has no COLOR_0 and a white material: it will be white")
+                if np.allclose(tint, 1) and texel is None:
+                    warnings.append(f"node {n.get('name', i)} has no COLOR_0, texture or material colour: it will be white")
+            if texel is not None:
+                col = col * texel
             placed = (place(i) @ np.c_[p, np.ones(len(p))].T).T[:, :3]
             idx = read(prim["indices"]).astype(np.int64).ravel() if "indices" in prim else np.arange(len(p))
             tri = idx[: len(idx) // 3 * 3].reshape(-1, 3)
@@ -168,15 +215,41 @@ def main():
     longest = np.maximum.reduce([np.linalg.norm(a - b, axis=1), np.linalg.norm(b - c, axis=1), np.linalg.norm(c - a, axis=1)])
     area = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
 
-    def splats(spacing):
-        n = np.clip(np.ceil(longest / spacing), 1, 64)
+    def splats(scale, factors):
+        n = np.clip(np.ceil(longest / (scale * factors)), 1, 64)
         return int((n * n).sum()), n
 
-    spacing = radius / 100
-    total, n = splats(spacing)
-    while total > BUDGET and total > len(T):
-        spacing *= max(math.sqrt(total / BUDGET), 1.1)
-        total, n = splats(spacing)
+    def fit(factors, floor):
+        fine = coarse = floor
+        while splats(coarse, factors)[0] > BUDGET and splats(coarse, factors)[0] > len(T):
+            coarse *= 2
+        if coarse > fine:
+            fine = coarse / 2
+            for _ in range(12):
+                middle = math.sqrt(fine * coarse)
+                if splats(middle, factors)[0] > BUDGET:
+                    fine = middle
+                else:
+                    coarse = middle
+        return coarse
+
+    camera_path = os.path.splitext(args.glb)[0] + ".camera.json"
+    camera = json.load(open(camera_path)) if os.path.exists(camera_path) else None
+    if camera and camera.get("eye"):
+        # As SplatViewer does with a camera file: spacing in proportion to
+        # each triangle's distance from the eye.
+        near = radius / 500
+        mid = (a + b + c) / 3
+        distances = np.maximum(np.linalg.norm(mid - np.array(camera["eye"]), axis=1) - longest / 2, near)
+        factors = distances / distances.min()
+        spacing = fit(factors, radius / 5000)
+        graded = f"{spacing:.4g} at {distances.min():.3g} from the camera, {spacing * np.median(factors):.4g} at the median face"
+    else:
+        factors = np.ones(len(T))
+        spacing = fit(factors, radius / 1000)
+        graded = None
+        warnings.append(f"no camera file ({os.path.basename(camera_path)}): the splat spacing is even across the scene, so a close foreground is coarse")
+    total, n = splats(spacing, factors)
     # Thinness: longest side squared over twice the area is 1.15 for an
     # equilateral triangle and 2 for half a square; past 6 the lattice's n x n
     # splats mostly overlap one another along the long side.
@@ -184,7 +257,7 @@ def main():
     wasted = float((n * n)[thin & (n > 1)].sum() / max(total, 1))
     if wasted > 0.4:
         warnings.append(f"{wasted:.0%} of splats sit on thin triangles; export with a smaller --max-edge")
-    capped = int((np.ceil(longest / spacing) > 64).sum())
+    capped = int((np.ceil(longest / (spacing * factors)) > 64).sum())
     if capped:
         warnings.append(f"{capped} triangles are longer than 64 splat spacings and will be covered sparsely")
 
@@ -198,13 +271,11 @@ def main():
         warnings.append(f"{black:.0%} of vertices are black: metallic or emission-only materials bake black")
     info = {"parts": len(part_tris), "bones (nodes)": max(len(nodes), 1), "vertices": len(P), "triangles": len(T),
             "centre": [round(float(x), 3) for x in centre], "radius": round(radius, 3),
-            "splat spacing": round(spacing, 4), "splats (finest level)": total,
-            "coarsened past budget": spacing > radius / 100 * 1.0001, "splats on thin triangles": f"{wasted:.0%}",
+            "splat spacing": graded or round(spacing, 4), "splats (finest level)": total,
+            "splats on thin triangles": f"{wasted:.0%}", "textures": len([k for k, v in images.items() if v is not None]),
             "double-sided": double_sided, "distinct colours (5-bit)": len(quant),
             "largest parts": dict(sorted(part_tris.items(), key=lambda kv: -kv[1])[:8])}
 
-    camera_path = os.path.splitext(args.glb)[0] + ".camera.json"
-    camera = json.load(open(camera_path)) if os.path.exists(camera_path) else None
     if camera and camera.get("fov_y_degrees"):
         eye, fwd = np.array(camera["eye"]), np.array(camera["forward"])
         fwd /= np.linalg.norm(fwd)
