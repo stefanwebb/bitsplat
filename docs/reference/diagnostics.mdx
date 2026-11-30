@@ -47,6 +47,8 @@ toadstool.ply: depths and normals are consistent
 
 Renders with a [G-buffer](/raster/outputs#the-g-buffer) and checks it against the model. Every pixel that shows a surface must have a unit normal facing the camera and a depth inside the model's bounds; every pixel that does not must have infinite depth and a zero normal.
 
+Facing the camera is judged along the pixel's own ray, as the camera in use casts it: straight down the view axis for an orthographic camera (which the pixel-art preset, and so every demo, turns on), and with any lens shift taken into account. A splat's normal is turned to face the ray to its centre, so under a perspective camera a pixel elsewhere on the splat is allowed to see it from a little to one side, by the splat's reach over its distance.
+
 ## Benchmark
 
 ```sh

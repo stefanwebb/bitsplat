@@ -2515,6 +2515,13 @@ final class Renderer {
         let centreDepth = -(view * SIMD4(center, 1)).z
         // Depth planes may run up to half the centre's depth off a splat seen edge-on.
         let allowed = (max(centreDepth - radius, 0) * 0.5)...((centreDepth + radius) * 1.5)
+        // The camera as the frame was drawn: its rays all run down the view
+        // axis if it is orthographic, and start from a picture that a lens
+        // shift has moved off the axis otherwise.
+        let orthographic = options.orthographic
+        let focal = Float(height) / (2 * tan(camera.fovY / 2)), shift = -camera.lensShift * Float(height)
+        // How far a splat can reach from its centre, in the world.
+        let reach = instances.map { models[$0.model].margin * $0.transform.linear.largestStretch }.max() ?? 0
         var surfaces = 0, nearest = Float.infinity, farthest: Float = 0
         for i in 0..<(width * height) {
             let normal = SIMD4<Float>(normals[i])
@@ -2526,10 +2533,14 @@ final class Renderer {
             nearest = min(nearest, depths[i]); farthest = max(farthest, depths[i])
             guard abs(simd_length(normal.xyz) - 1) < 0.01 else { return ("a normal is not unit length", 0, 0...0) }
             // Facing the camera: the normal points back along the pixel's ray, give or take rounding.
-            let ray = simd_normalize(SIMD3((Float(i % width) + 0.5 - Float(width) / 2),
-                                           (Float(height) / 2 - Float(i / width) - 0.5),
-                                           -Float(height) / (2 * tan(camera.fovY / 2))))
-            guard simd_dot(normal.xyz, ray) < 0.05 else { return ("a normal faces away from the camera", 0, 0...0) }
+            // A splat's normal is turned to face the ray to its centre, and a pixel elsewhere on
+            // the splat looks at it from a slightly different direction: by no more than the
+            // splat's reach over its distance (with half as much again, for depths that run off
+            // a splat seen edge-on). Parallel rays all see it from the same one.
+            let point = SIMD2(Float(i % width) + 0.5 - Float(width) / 2, Float(height) / 2 - Float(i / width) - 0.5) - shift
+            let ray = orthographic ? SIMD3<Float>(0, 0, -1) : simd_normalize(SIMD3(point.x, point.y, -focal))
+            let apart = orthographic ? 0 : min(1.5 * reach * -ray.z / max(depths[i], 1e-6), 1)
+            guard simd_dot(normal.xyz, ray) < 0.05 + apart else { return ("a normal faces away from the camera", 0, 0...0) }
             guard allowed.contains(depths[i]) else { return ("a depth of \(depths[i]) is outside the model", 0, 0...0) }
         }
         guard surfaces > 0 else { return ("no pixel shows a surface", 0, 0...0) }

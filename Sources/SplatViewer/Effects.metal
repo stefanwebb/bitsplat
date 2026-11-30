@@ -13,6 +13,11 @@
 // at any level gives evenly spread points, which dithers without the
 // cross-hatched look of an ordered pattern. One thread group does it all,
 // once, when the renderer starts.
+//
+// Every thread keeps the energy of its own few cells, and whether each is
+// taken, to itself: no other thread reads them, and a thread group has only
+// 32 KB to share, half of that under Metal's shader validation, which the
+// energies alone would fill.
 
 #define BLUE_CELLS (BLUE_SIDE * BLUE_SIDE)
 #define BLUE_THREADS 1024u
@@ -22,24 +27,22 @@ kernel void blueNoiseRanks(uint local [[thread_index_in_threadgroup]],
                            uint lane [[thread_index_in_simdgroup]],
                            uint simd [[simdgroup_index_in_threadgroup]],
                            device ushort *ranks [[buffer(0)]]) {
-    threadgroup float energy[BLUE_CELLS];
-    threadgroup uchar taken[BLUE_CELLS];
+    float energy[BLUE_PER_THREAD];
+    bool taken[BLUE_PER_THREAD];
     threadgroup float groupBest[32];
     threadgroup uint groupCell[32];
     threadgroup uint chosen;
     for (uint k = 0; k < BLUE_PER_THREAD; k++) {
         uint cell = local * BLUE_PER_THREAD + k;
-        energy[cell] = hash01(cell * 2654435761u + 12345u) * 1e-3;   // breaks ties without a pattern
-        taken[cell] = 0;
+        energy[k] = hash01(cell * 2654435761u + 12345u) * 1e-3;   // breaks ties without a pattern
+        taken[k] = false;
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
     const float spread = 1.0 / (2.0 * 1.9 * 1.9);
     for (uint rank = 0; rank < BLUE_CELLS; rank++) {
         float least = INFINITY;
         uint cell = 0xffffffffu;
         for (uint k = 0; k < BLUE_PER_THREAD; k++) {
-            uint c = local * BLUE_PER_THREAD + k;
-            if (!taken[c] && energy[c] < least) { least = energy[c]; cell = c; }
+            if (!taken[k] && energy[k] < least) { least = energy[k]; cell = local * BLUE_PER_THREAD + k; }
         }
         float simdLeast = simd_min(least);
         uint simdCell = simd_min(least == simdLeast ? cell : 0xffffffffu);
@@ -51,7 +54,6 @@ kernel void blueNoiseRanks(uint local [[thread_index_in_threadgroup]],
             uint which = simd_min(best == overall ? groupCell[lane] : 0xffffffffu);
             if (lane == 0) {
                 chosen = which;
-                taken[which] = 1;
                 ranks[which] = ushort(rank);
             }
         }
@@ -59,9 +61,10 @@ kernel void blueNoiseRanks(uint local [[thread_index_in_threadgroup]],
         int2 at = int2(chosen % BLUE_SIDE, chosen / BLUE_SIDE);
         for (uint k = 0; k < BLUE_PER_THREAD; k++) {
             uint c = local * BLUE_PER_THREAD + k;
+            if (c == chosen) taken[k] = true;
             int2 d = abs(int2(c % BLUE_SIDE, c / BLUE_SIDE) - at);
             d = min(d, int2(BLUE_SIDE) - d);
-            energy[c] += exp(-float(d.x * d.x + d.y * d.y) * spread);
+            energy[k] += exp(-float(d.x * d.x + d.y * d.y) * spread);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
@@ -836,22 +839,25 @@ kernel void glitch(uint2 pixel [[thread_position_in_grid]],
 // Pixel sorting: in every row, each run of pixels brighter than a threshold
 // is sorted by brightness, which smears bright areas into streaks. One
 // thread group per row, one thread per pixel: an odd-even transposition
-// sort, in which neighbours swap only if both lie in the same run.
+// sort, in which neighbours swap only if both lie in the same run. What is
+// sorted is which pixel of the row each place shows, not the colours
+// themselves: a thread group has only 32 KB to share, half of that under
+// Metal's shader validation, and a row of colours would take all of it.
 #define SORT_ROW_MAX 1024u
 kernel void pixelSort(uint2 group [[threadgroup_position_in_grid]],
                       uint x [[thread_index_in_threadgroup]],
                       texture2d<float, access::read> image [[texture(0)]],
                       texture2d<float, access::write> out [[texture(1)]],
                       constant Finish &f [[buffer(0)]]) {
-    threadgroup float4 colors[SORT_ROW_MAX];
+    threadgroup ushort from[SORT_ROW_MAX];        // the pixel each place shows
     threadgroup float levels[SORT_ROW_MAX];
     threadgroup ushort runs[SORT_ROW_MAX];        // which run each place belongs to, 0 for none
     uint row = group.y;
     uint width = min(f.size.x, SORT_ROW_MAX);
     bool live = x < width && row < f.size.y;
     if (live) {
-        colors[x] = image.read(uint2(x, row));
-        levels[x] = luminance(colors[x].rgb);
+        from[x] = ushort(x);
+        levels[x] = luminance(image.read(uint2(x, row)).rgb);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (live) {
@@ -865,12 +871,12 @@ kernel void pixelSort(uint2 group [[threadgroup_position_in_grid]],
     for (uint pass = 0; pass < width; pass++) {
         uint i = x * 2 + (pass & 1);
         if (live && i + 1 < width && runs[i] != 0 && runs[i] == runs[i + 1] && levels[i] > levels[i + 1]) {
-            float4 c = colors[i]; colors[i] = colors[i + 1]; colors[i + 1] = c;
+            ushort p = from[i]; from[i] = from[i + 1]; from[i + 1] = p;
             float l = levels[i]; levels[i] = levels[i + 1]; levels[i + 1] = l;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    if (live) out.write(colors[x], uint2(x, row));
+    if (live) out.write(image.read(uint2(from[x], row)), uint2(x, row));
     else if (x < f.size.x && row < f.size.y) out.write(image.read(uint2(x, row)), uint2(x, row));
 }
 
