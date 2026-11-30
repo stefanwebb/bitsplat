@@ -82,11 +82,14 @@ final class ViewerView: MTKView, MTKViewDelegate {
 
     // MARK: Loading
 
-    func open(_ url: URL) {
+    /// Shows a model file. `atInitialView` is for the file named on the command line, which takes the camera
+    /// given there as a demo does; a file opened later, from the picker or a drop, is framed whole.
+    func open(_ url: URL, atInitialView: Bool = false) {
         do {
             let start = Date()
             let content = try SceneContent.file(url)
             try show(content)
+            if atInitialView { applyInitialView() }
             print(String(format: "Loaded %@: %d splats in %.2fs",
                          url.lastPathComponent, content.splatCount, Date().timeIntervalSince(start)))
         } catch {
