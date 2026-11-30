@@ -181,10 +181,17 @@ while let argument = arguments.popFirst() {
         poseTime = time
     case "--pair-colors":
         printPairColors = true
+    case "--spacing":
+        guard let spacing = Float(arguments.popFirst() ?? ""), spacing > 0, spacing.isFinite else { fail("--spacing expects the distance between splats on a .glb mesh, in its units (metres from Blender)") }
+        BoundModel.fileSpacing = spacing
+    case "--mesh-splats":
+        guard let count = Int(arguments.popFirst() ?? ""), (1_000...50_000_000).contains(count) else { fail("--mesh-splats expects a number of splats from 1000 to 50000000") }
+        BoundModel.fileSplatBudget = count
     case "-h", "--help":
         print("usage: SplatViewer [model.ply|.splat|.spz|.glb] [--snapshot out.png [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--target X,Y,Z] [--turned SECONDS] [--fov DEGREES] [--lens-shift X,Y]] [--verify-sort] [--benchmark]")
         print("shows: [--show \(Show.all.map(\.name).joined(separator: "|"))] [--shows]   (a scene with the options that bring out a group of features)")
         print("scene: [--demo \(SceneContent.demos.joined(separator: "|")) [--time SECONDS]] [--grid N] [--spin]")
+        print("mesh: [--mesh-splats N] [--spacing DISTANCE]   (a .glb's splats: how many at most, 2 million by default, spread by distance from NAME.camera.json if it is there; or this far apart everywhere, in the file's units)")
         print("snapshot: [--orbit FRAMES [--orbit-step RADIANS]] [--animate FRAMES]   (turn the camera into the view first; run the animation up to the moment first)")
         print("window: [--title TEXT] [--place X,Y,WIDTH,HEIGHT]   (its title, and where it opens: for several side by side)")
         print("video: --record out.mp4 [--size WxH] [--zoom Z] [--yaw RADIANS] [--pitch RADIANS] [--seconds S] [--hold S] [--turn RADIANS_PER_SECOND] [--audio FILE]   (needs ffmpeg)")

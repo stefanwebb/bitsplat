@@ -32,7 +32,7 @@ swift run -c release SplatViewer --demo adventurer --pixel-art --ramps \
 ## Working with other AI models
 
 - **Image models work best for references.** Generate a target mock-up, then match its palette size, value structure and outline style in the renderer. Running an image model over the output as a "pixelate" step breaks the grid and the palette.
-- **Text-to-3D mesh models need conversion.** `GLB.swift` reads vertex colours only (no textures, skins or compressed buffers), so bake textures to vertex colours in Blender first. Low-poly, flat-coloured outputs convert best.
+- **Text-to-3D mesh models need little conversion.** `GLB.swift` reads vertex colours and base colour textures (no other maps, skins or compressed buffers). Procedural Blender materials have to be baked first; the `blender-to-bitsplat` skill does that. Low-poly, flat-coloured outputs convert best.
 - **Splat generators and captures load directly** as `.ply` or `.spz`, but trained clouds are soft and translucent. Use `--top-k 3` rather than winner-takes-all, add `--min-splat-pixels`, and expect `--lit` to look wrong unless the splats are flat and surface-aligned.
 
 ## Possible addition

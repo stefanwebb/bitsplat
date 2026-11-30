@@ -38,6 +38,12 @@ struct SkinnedMesh {
     /// for panes of glass and the like (see `--glass-below`).
     var opacity: Float = 1
     var opacities: [Float] = []                 // per triangle, as `opacity` was when it was added; 1 where missing
+    /// Images that colour faces. A textured face's splats each take the
+    /// texture's colour where they sit (averaged over the patch they cover),
+    /// times the face's vertex colour there.
+    var textures: [MeshTexture] = []
+    var faceTextures: [Int32] = []              // per triangle: which of `textures`, or -1 for none; none where missing
+    var uvs: [SIMD2<Float>] = []                // per vertex, for textured faces; may stop short where no face is textured
 
     /// The surface normal at each vertex: the normals of the triangles that
     /// meet there, averaged with each triangle's area as its weight. Vertices
@@ -128,6 +134,11 @@ struct BoundModel {
         var center: SIMD3<Float>
         var radius: Float                       // reaches every vertex of its triangles in the rest pose
         var bones: [UInt32]                     // every bone that moves any of its vertices
+        /// Its triangles' splats are at least this many times the level's
+        /// spacing apart (the least `SkinnedMesh.grain` among them), for the
+        /// renderer to judge its level of detail by; 1 unless the model was
+        /// built with `grainedLOD`.
+        var grain: Float = 1
     }
     /// How far beyond its rest pose the model can reach when posed, as a
     /// multiple of the rest pose's radius. Used for framing and sort range.
@@ -143,10 +154,14 @@ struct BoundModel {
     /// Covers a mesh with splats, at several levels of detail: the first at
     /// `spacing`, each further one at twice the spacing of the one before,
     /// for as long as that still means fewer splats.
-    init(mesh: SkinnedMesh, spacing: Float, coverage: Float = 2.0, opacity: Float = 1, reach: Float = 1, maxLevels: Int = 4) {
+    ///
+    /// With `grainedLOD`, the renderer takes each cluster's grain into
+    /// account when it chooses that cluster's level: for a mesh whose grains
+    /// already make far faces coarse, which should not be coarsened again.
+    init(mesh: SkinnedMesh, spacing: Float, coverage: Float = 2.0, opacity: Float = 1, reach: Float = 1, maxLevels: Int = 4, grainedLOD: Bool = false) {
         self.mesh = mesh
         self.reach = reach
-        let order = makeClusters()
+        let order = makeClusters(grained: grainedLOD)
         var levelSpacing = spacing
         for _ in 0..<max(maxLevels, 1) {
             let first = splats.count
@@ -166,7 +181,7 @@ struct BoundModel {
     /// Morton code of their centres within the model's box), cut into runs
     /// of about equal size, at most `clusterCount` of them. Returns the
     /// triangles of each cluster in turn.
-    private mutating func makeClusters(clusterCount: Int = 256) -> [[Int]] {
+    private mutating func makeClusters(clusterCount: Int = 256, grained: Bool = false) -> [[Int]] {
         let triangles = mesh.triangles
         guard !triangles.isEmpty else { return [] }
         let lower = mesh.positions.reduce(SIMD3<Float>(repeating: .infinity)) { simd_min($0, $1) }
@@ -204,8 +219,9 @@ struct BoundModel {
                 let w = index < mesh.weights.count ? mesh.weights[index] : SIMD4(1, 0, 0, 0)
                 for k in 0..<4 where w[k] > 0 { bones.insert(b[k]) }
             }
+            let grain = grained ? faces.map { $0 < mesh.grains.count ? mesh.grains[$0] : 1 }.min() ?? 1 : 1
             return Cluster(center: center, radius: points.reduce(Float(1e-6)) { max($0, simd_distance($1, center)) },
-                           bones: bones.sorted())
+                           bones: bones.sorted(), grain: max(grain, 1e-3))
         }
         return runs
     }
@@ -233,9 +249,27 @@ struct BoundModel {
             func nibble(_ values: [Float]) -> UInt32 { UInt32(min(max(face < values.count ? values[face] : 0, 0), 1) * 15 + 0.5) }
             let glow = nibble(mesh.glows) << 28 | nibble(mesh.sheens) << 24
             let colors = (mesh.colors[Int(triangle.x)], mesh.colors[Int(triangle.y)], mesh.colors[Int(triangle.z)])
+            let faceOpacity = opacity * (face < mesh.opacities.count ? mesh.opacities[face] : 1)
+            // Its texture, if any: where its corners are on it, and how wide a
+            // patch of it each splat covers (a small triangle's longest side).
+            let which = face < mesh.faceTextures.count ? Int(mesh.faceTextures[face]) : -1
+            let texture = mesh.textures.indices.contains(which) && Int(triangle.max()) < mesh.uvs.count ? mesh.textures[which] : nil
+            let corners = texture == nil ? (SIMD2<Float>.zero, .zero, .zero)
+                                         : (mesh.uvs[Int(triangle.x)], mesh.uvs[Int(triangle.y)], mesh.uvs[Int(triangle.z)])
+            let footprint = max(simd_distance(corners.0, corners.1), simd_distance(corners.1, corners.2), simd_distance(corners.2, corners.0)) / Float(n)
             func add(_ u: Float, _ v: Float) {
-                let rgb = simd_clamp(colors.0 * (1 - u - v) + colors.1 * u + colors.2 * v, .zero, SIMD3(repeating: 1))
-                let bytes = SIMD4<UInt32>(SIMD4<Float>(rgb, opacity * (face < mesh.opacities.count ? mesh.opacities[face] : 1)) * 255 + 0.5)
+                var rgb = simd_clamp(colors.0 * (1 - u - v) + colors.1 * u + colors.2 * v, .zero, SIMD3(repeating: 1))
+                var alpha = faceOpacity
+                if let texture {
+                    let texel = texture.sample(corners.0 * (1 - u - v) + corners.1 * u + corners.2 * v, footprint: footprint)
+                    switch texture.alpha {
+                    case .opaque: break
+                    case .mask(let cutoff): if texel.w < cutoff { return }
+                    case .blend: alpha *= texel.w
+                    }
+                    rgb = SRGB.encode(SRGB.decode(rgb) * SIMD3(texel.x, texel.y, texel.z))
+                }
+                let bytes = SIMD4<UInt32>(SIMD4<Float>(rgb, alpha) * 255 + 0.5)
                 splats.append(BoundSplat(face: UInt32(face), u: u, v: v, cuu: 2 * scale, cuv: -scale, cvv: 2 * scale,
                                          color: bytes.x | bytes.y << 8 | bytes.z << 16 | bytes.w << 24, ramp: glow))
             }
