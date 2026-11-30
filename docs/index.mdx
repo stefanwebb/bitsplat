@@ -62,7 +62,7 @@ The technique became widely known in 2023 through the paper *3D Gaussian Splatti
   </Card>
 </Columns>
 
-There are two ways from a scene to a picture. The tile pipeline, the default, draws onto the screen's own grid. The [texel pipeline](/pipeline/texels) (`--pipeline texels`) draws the scene into cube maps round fixed points and puts their texels on screen as quads standing in the world, which keeps the pixels of a perspective view on the surfaces they belong to as the camera moves.
+There are three ways from a scene to a picture. The tile pipeline, the default, lights every splat and draws onto the screen's own grid. The [texel pipeline](/pipeline/texels) (`--pipeline texels`) draws the scene into cube maps round fixed points and puts their texels on screen as quads standing in the world, which keeps the pixels of a perspective view on the surfaces they belong to as the camera moves. The [deferred pipeline](/pipeline/deferred) (`--pipeline deferred`) draws the scene unlit and then lights each art pixel in flat steps and outlines it, for the full-colour, hard-shadowed look of t3ssel8r's 3D pixel art.
 
 Why splats for pixel art? Hand-drawn pixel art is slow to make and fixed to the angles it was drawn from. Drawing it from 3D models removes both limits, but triangles and textures drawn on a coarse grid tend to shimmer and lose their shapes. A splat is a simpler thing: one flat colour on one small piece of surface. It suits a palette, it can be merged with its neighbours when it gets smaller than a pixel, and every pixel knows which piece of surface it is showing. Those properties are what the pixel-art passes are built on.
 
@@ -182,6 +182,34 @@ Every picture here is a **show**: a scene built into the package, generated in c
         `--demo ega-glade`
       </Card>
     </Columns>
+  </Tab>
+  <Tab title="Lit by the pixel">
+    The [deferred pipeline](/pipeline/deferred): the scene is drawn unlit, and every art pixel is then lit in flat steps and outlined. Full colour, no dither, shadows that end on a pixel's edge.
+
+    <Columns cols={2}>
+      <Card title="A market square" img="/shows/deferred.png">
+        Three steps of sunlight, a darker line round every form and a lighter one along its outward edges.
+
+        `--show deferred`
+      </Card>
+      <Card title="Cloud shadows" img="/shows/cloud-shadows.png">
+        Clouds drift over the castle, and their shade has an edge like every other shadow.
+
+        `--show cloud-shadows`
+      </Card>
+      <Card title="Lamplight in rings" img="/shows/lamp-rings.png">
+        The forge: each lamp's light falls off in steps, across the floor and up the wall.
+
+        `--show lamp-rings`
+      </Card>
+      <Card title="Cel shading" img="/shows/cel.png">
+        The same pass at the screen's own resolution, with ink lines.
+
+        `--show cel`
+      </Card>
+    </Columns>
+
+    Any scene can be drawn this way: `--pipeline deferred` after a `--demo` or a `--show`.
   </Tab>
   <Tab title="Without the pixels">
     The pixel-art finish is optional. These are the same kind of scene at the screen's own resolution, with soft-edged splats.

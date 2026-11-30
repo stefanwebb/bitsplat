@@ -12,6 +12,10 @@ That choice has three consequences:
 - A blended pixel mixes lit colours, never normals. There is no silhouette artefact from lighting a blended normal.
 - Everything has the resolution of the splats. A shadow's edge is as sharp as the lattice is fine, which under a palette is usually as sharp as the picture can show anyway.
 
+<Note>
+  The [deferred pipeline](/pipeline/deferred) (`--pipeline deferred`) makes the other choice. Its cull pass lights nothing, and one pass after the rasteriser lights every art pixel from the depth and normal of the surface it shows, in flat steps, with shadows that end on a pixel's edge. The sun, the lamps, the shadow maps and the bounce probes described on this page are what it lights with.
+</Note>
+
 <Frame caption="A tree unlit; lit by the sun; with the sun's shadow map; and with bounce light, a warm lamp, ambient occlusion and contact shadows.">
   <img src="/images/lighting.png" alt="Four renders of a low-poly tree on a mound, each with more lighting than the last" />
 </Frame>

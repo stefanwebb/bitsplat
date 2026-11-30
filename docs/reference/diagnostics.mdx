@@ -171,7 +171,7 @@ Two measurements of how steady the picture is in motion. They are for the [pixel
 
     Turns the camera slowly. A turn legitimately changes pixels, so judge by the second figure: pixels that change and change straight back on the next frame. That is what the eye reads as flicker.
 
-    It is the measure to compare the two pipelines by. `--shimmer` is not: see [The texel pipeline](/pipeline/texels#measured).
+    It is the measure to compare pipelines by. `--shimmer` is not for the texel pipeline: see [The texel pipeline](/pipeline/texels#measured). For the [deferred pipeline](/pipeline/deferred#measured) run `--shimmer` with `--no-smooth-pixels`, or it counts every border between art pixels as it slides.
   </Tab>
   <Tab title="Popping: a very slow turn">
     ```sh

@@ -202,6 +202,11 @@ struct RenderOptions: Equatable {
     /// Which pipeline draws the frame, and the texel pipeline's settings; see TexelSplat.swift.
     var pipeline = Pipeline.tiles
     var texel = TexelOptions()
+    /// The deferred pipeline's settings; see Deferred.swift.
+    var deferred = DeferredOptions()
+    /// Whether surfaces are shaded by the light: by the cull pass, splat by
+    /// splat, or by the deferred pipeline, pixel by pixel.
+    var shaded: Bool { lit || pipeline == .deferred }
     /// The pixel-art look; see PixelArt.swift.
     var pixel = PixelArtOptions()
     /// Effects on the drawn image; see Effects.swift.
@@ -209,7 +214,7 @@ struct RenderOptions: Equatable {
 
     /// Bit flags as the shaders read them. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 {
-        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (kernel == .linear ? 262144 : kernel == .quadratic ? 524288 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0) | (sheen ? 1024 : 0) | (radialSort ? 8192 : 0) | (raySpace && !orthographic ? 16384 : 0) | (effects.sky.on ? 65536 : 0) | pixel.flags
+        (compensateOpacity ? 1 : 0) | (exactTileTest ? 2 : 0) | (kernel == .linear ? 262144 : kernel == .quadratic ? 524288 : 0) | (opacityCutoff ? 4 : 0) | (lit ? 8 : 0) | (sheen ? 1024 : 0) | (radialSort ? 8192 : 0) | (raySpace && !orthographic ? 16384 : 0) | (effects.sky.on ? 65536 : 0) | (pipeline == .deferred ? 1048576 : 0) | pixel.flags
     }
 
     /// One line per option, for the viewer's overlay.
@@ -219,8 +224,8 @@ struct RenderOptions: Equatable {
          "2  exact tile test \(exactTileTest ? "on" : "off")",
          "3  opacity-aware cut-off \(opacityCutoff ? "on" : "off")",
          "- =  cut-off r² \(String(format: "%.2f", cutoff))",
-         "L  lighting \(lit ? "on" : "off")",
-         ", .  ambient light \(String(format: "%.2f", ambient))\(lit ? "" : " (needs lighting)")",
+         "L  lighting \(pipeline == .deferred ? "per pixel (the deferred pipeline's)" : lit ? "on" : "off")",
+         ", .  ambient light \(String(format: "%.2f", ambient))\(shaded ? "" : " (needs lighting)")",
          "8  backdrop \(sky != nil && showSky ? "sky" : lightBackdrop ? "light" : "dark")",
          "V  view: \(show)",
          "W  reorder window \(sortWindow ? "on" : "off")",
@@ -232,7 +237,7 @@ struct RenderOptions: Equatable {
          "N  smooth normals \(smoothNormals ? "on" : "off")",
          ";  sheen on water \(sheen ? "on" : "off")",
          "7  level of detail \(levelOfDetail ? "on, \(String(format: "%.1f", lodPixels)) px" : "off")",
-         "`  pipeline: \(pipeline.rawValue)"] + pixel.summary
+         "`  pipeline: \(pipeline.rawValue)\(pipeline == .deferred ? " (light in \(deferred.bands == 0 ? "smooth shades" : "\(deferred.bands) steps"), lines \(deferred.edgeShade > 0 || deferred.edgeLight > 0 ? "on" : "off"))" : "")"] + pixel.summary
     }
 
     /// Handles a command-line flag. Returns false if it is not a render option.
@@ -247,12 +252,15 @@ struct RenderOptions: Equatable {
         if try pixel.parse(flag, value: value) { return true }
         if try effects.parse(flag, value: value) { return true }
         if try texel.parse(flag, value: value) { return true }
+        if try deferred.parse(flag, value: value) { return true }
         switch flag {
         case "--pipeline":
             guard let choice = Pipeline(rawValue: value() ?? "") else {
                 throw LoadError("--pipeline expects one of: \(Pipeline.allCases.map(\.rawValue).joined(separator: ", "))")
             }
             pipeline = choice
+            // The deferred pipeline brings its look with it, as the preset does; what follows adjusts it.
+            if choice == .deferred { DeferredOptions.enter(&self) }
         case "--no-compensation": compensateOpacity = false
         case "--no-tile-test": exactTileTest = false
         case "--no-opacity-cutoff": opacityCutoff = false
@@ -373,7 +381,7 @@ struct RenderOptions: Equatable {
         return true
     }
 
-    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--kernel gaussian|linear|quadratic] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError|walk] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-light-cache] [--no-shadow-lod] [--rebuild-all] [--no-shadow-split] [--no-lod] [--lod-pixels SPACING] [--no-cluster-lod] [--splat-budget N] [--flat-normals] [--no-sheen] [--radial-sort] [--stable-order SHARE] [--ray-space] [--orthographic] [--perspective] [--no-pixel-art] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--sun-color R,G,B] [--sun-position AZIMUTH,ELEVATION] [--day-length SECONDS] [--shadows] [--lamp-shadows] [--dof APERTURE[,FOCUS]] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage + " " + TexelOptions.usage
+    static let usage = "[--no-compensation] [--filter VARIANCE] [--no-tile-test] [--no-opacity-cutoff] [--cutoff R2] [--kernel gaussian|linear|quadratic] [--lit] [--no-lit] [--ambient LEVEL] [--light-backdrop] [--no-sky] [--view color|depth|normals|sortError|walk] [--window] [--depth-bits 16|24] [--no-instance-culling] [--no-backface-culling] [--occlusion-culling] [--no-light-cache] [--no-shadow-lod] [--rebuild-all] [--no-shadow-split] [--no-lod] [--lod-pixels SPACING] [--no-cluster-lod] [--splat-budget N] [--flat-normals] [--no-sheen] [--radial-sort] [--stable-order SHARE] [--ray-space] [--orthographic] [--perspective] [--no-pixel-art] [--no-sh] [--motion KIND] [--motion-amount A] [--motion-speed S] [--detail-tiles STRENGTH] [--sun STRENGTH] [--sun-color R,G,B] [--sun-position AZIMUTH,ELEVATION] [--day-length SECONDS] [--shadows] [--lamp-shadows] [--dof APERTURE[,FOCUS]] [--bounce S] [--subsurface S[,DEPTH]] \(Material.usage) [--lamp X,Y,Z[,R,G,B[,RANGE]]] [--spot X,Y,Z,TX,TY,TZ,ANGLE[,bars|leaves|dots|window]] [--area X,Y,Z,W,H[,R,G,B]] [--min-splat-pixels P] " + PixelArtOptions.usage + " " + EffectOptions.usage + " " + TexelOptions.usage + " " + DeferredOptions.usage
 
     /// Handles a key press in the viewer. Returns false if the key is not bound.
     mutating func handleKey(_ key: String) -> Bool {
@@ -397,7 +405,9 @@ struct RenderOptions: Equatable {
             else if !lightBackdrop { lightBackdrop = true }
             else { (showSky, lightBackdrop) = (true, false) }
         case "w": sortWindow.toggle()
-        case "`": pipeline = pipeline == .tiles ? .texels : .tiles
+        case "`":           // tiles, texels, deferred
+            pipeline = Pipeline.allCases[(Pipeline.allCases.firstIndex(of: pipeline)! + 1) % Pipeline.allCases.count]
+            if pipeline == .deferred { DeferredOptions.enter(&self) }
         case "\\": orthographic.toggle()
         case "4": cullInstances.toggle()
         case "5": cullBackFaces.toggle()

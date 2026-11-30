@@ -161,6 +161,7 @@ Explained on [The art grid](/art/grid).
 | `--pixel-aspect A` | 1 | Art pixels A times as wide as tall. |
 | `--snap`, `--no-snap` | off | Pin the scene's centre to a whole art pixel; `--no-snap` turns it off after the preset. |
 | `--no-eye-snap` | on | Under a perspective camera, snap by shifting the image, not by moving the eye. |
+| `--smooth-pixels`, `--no-smooth-pixels` | off; on in the deferred pipeline | Present with art pixels flat inside and blended over one screen pixel at their borders, so that a snapped pan slides smoothly. |
 | `--supersample`, `--no-supersample` | off | Draw at twice the grid and resolve edges by vote; `--no-supersample` turns it off after a scene's defaults. |
 | `--fill-holes` | off | Fill pinholes between splats. |
 | `--clean-pixels` | off | Replace lone stray pixels. |
@@ -171,13 +172,30 @@ Explained on [The texel pipeline](/pipeline/texels).
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `--pipeline tiles\|texels` | tiles | Which pipeline draws the frame: the tile rasteriser onto the screen's grid, or cube-map probes whose texels are drawn as quads in the world. |
+| `--pipeline tiles\|texels\|deferred` | tiles | Which pipeline draws the frame: the tile rasteriser onto the screen's grid, cube-map probes whose texels are drawn as quads in the world, or [unlit surfaces lit and outlined pixel by pixel](#the-deferred-pipeline). |
 | `--probe-size TEXELS` | from the pixel size, at most 1024 | Texels along the edge of a probe's face, 64 to 2048. |
 | `--probe-cell RADII` | a tenth of the camera's distance | The side of a cell of the grid the stable probe stands on, in scene radii. |
 | `--probe-fade FRAMES` | 30 | Frames a cross-fade between grid probes lasts at least; 0 changes over at once. |
 | `--eye-steps N` | 16 | The eye probe stands on a grid N times finer than the grid probe's; 0 puts it at the eye. |
 | `--no-eye-probe` | on | No eye probe. |
 | `--show-probes` | off | Tint every texel by its probe. |
+
+## The deferred pipeline
+
+Explained on [The deferred pipeline](/pipeline/deferred).
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--pipeline deferred` | tiles | Light and outline every art pixel from the one surface it shows. Sets a pixel size of 4 if none was asked for, the orthographic camera, snapping, shadows, no palette, and an ambient level of 0.35 unless one was given. |
+| `--bands N` | 3 | The steps sunlight comes in, 1 to 8; 0 shades smoothly. |
+| `--lamp-bands N` | 4 | The steps a lamp's light falls off in, 1 to 16; 0 for a smooth fall-off. |
+| `--edge-shade S` | 0.4 | How much darker an outline is; 0 for none. |
+| `--edge-light S` | 0.3 | How much lighter an outward edge is; 0 for none. |
+| `--crease-shade S` | 0.15 | How much darker an inside corner is; 0 for none. |
+| `--shade-color R,G,B` | 0.86,0.9,1 | The colour of the light in shade. |
+| `--shade-form S` | 0.15 | The share by which the light in shade rises towards the sun and falls away from it. |
+
+It ignores `--lit`, `--no-lit`, `--ramps`, `--hue-shift`, `--top-k`, `--outlines`, `--creases`, `--part-lines`, `--metallic`, `--clearcoat` and `--anisotropy`, and always draws hard-edged splats with the depth test.
 
 ## Sky, fog and sunbeams
 
@@ -299,7 +317,7 @@ Explained on [Finishing effects](/art/finishing).
     | `V` | View |
     | `W`, `B` | Reorder window; depth key bits |
     | `\` | Orthographic camera |
-    | `` ` `` | Pipeline: tiles, texels |
+    | `` ` `` | Pipeline: tiles, texels, deferred |
   </Accordion>
   <Accordion title="Pixel art" icon="palette">
     | Key | Option |

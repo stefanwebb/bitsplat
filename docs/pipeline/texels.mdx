@@ -5,7 +5,7 @@ description: "A second pipeline, chosen with --pipeline texels: the scene is dra
 icon: "cube"
 ---
 
-`bitsplat` has two pipelines. The **tile pipeline**, which the rest of this documentation describes, draws the scene straight onto the screen's grid. The **texel pipeline** is Texel Splatting ([Ebert, 2026](https://arxiv.org/abs/2603.14587); [reference implementation](https://github.com/dylanebert/texel-splatting)) over a scene of splats. It is chosen with `--pipeline texels`, or the `` ` `` key in the window.
+`bitsplat` has three pipelines. The **tile pipeline**, which the rest of this documentation describes, draws the scene straight onto the screen's grid. (The [deferred pipeline](/pipeline/deferred) is the tile pipeline with the lighting moved from the splats to the pixels.) The **texel pipeline** is Texel Splatting ([Ebert, 2026](https://arxiv.org/abs/2603.14587); [reference implementation](https://github.com/dylanebert/texel-splatting)) over a scene of splats. It is chosen with `--pipeline texels`, or the `` ` `` key in the window.
 
 ```sh
 swift run -c release SplatViewer --demo castle --pixel-art --pipeline texels
@@ -16,7 +16,7 @@ swift run -c release SplatViewer --demo castle --pixel-art --pipeline texels --s
   <img src="/images/texel-pipeline.png" alt="Three renders of a low-poly castle as pixel art: on a square screen grid, as quads that lie in the world, and tinted green with thin red slivers along silhouettes" />
 </Frame>
 
-## Why a second pipeline
+## Why another pipeline
 
 Under a perspective camera, things at different depths cross the screen at different rates, so no one shift of the image keeps all of them on the art grid. The tile pipeline's answer is to [move the eye in whole steps](/art/grid#under-a-perspective-camera): between steps nothing changes, and when the eye steps everything is re-sampled at once. The picture is still a grid of screen pixels, and a turn of the camera still re-samples it.
 

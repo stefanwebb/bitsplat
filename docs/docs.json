@@ -23,7 +23,8 @@
           "pipeline/overview",
           "pipeline/frame",
           "pipeline/data",
-          "pipeline/texels"
+          "pipeline/texels",
+          "pipeline/deferred"
         ]
       },
       {

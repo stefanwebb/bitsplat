@@ -4,7 +4,7 @@ description: "Which file holds which part of the pipeline, which structures must
 icon: "folder-tree"
 ---
 
-`bitsplat` is one Swift package target, about 12,000 lines of Swift and Metal. The target and its executable still carry the project's working name, `SplatViewer`, which is why that name appears in every path and command in this documentation. The three `.metal` files are compiled at build time into `default.metallib`. Everything the GPU does is in those three files; the Swift side builds small tables of settings each frame and encodes the passes.
+`bitsplat` is one Swift package target, about 12,000 lines of Swift and Metal. The target and its executable still carry the project's working name, `SplatViewer`, which is why that name appears in every path and command in this documentation. The four `.metal` files are compiled at build time into `default.metallib`. Everything the GPU does is in those four files; the Swift side builds small tables of settings each frame and encodes the passes.
 
 ## Files
 
@@ -17,6 +17,8 @@ icon: "folder-tree"
     <Tree.File name="GPUSort.swift" />
     <Tree.File name="TexelSplat.swift" />
     <Tree.File name="TexelSplat.metal" />
+    <Tree.File name="Deferred.swift" />
+    <Tree.File name="Deferred.metal" />
     <Tree.File name="RenderOptions.swift" />
     <Tree.File name="PixelArt.swift" />
     <Tree.File name="Effects.swift" />
@@ -42,10 +44,12 @@ icon: "folder-tree"
 | `Renderer.swift` | The `Renderer` class. `draw` encodes a frame: `encodeFrame` the tile pipeline's passes, `drawTexels` the texel pipeline's, which calls `encodeFrame` for each face it draws; `encodePrepare` the geometry passes; `gpuInstances` level of detail and instance culling; `setScene`, `setInstances` and `setPose` the scene. Also buffer allocation, the palette and ramp tables, and the measuring and verifying entry points. |
 | `Shaders.metal` | The renderer's kernels, in the order they run: posing, projection and culling, the shadow map and bounce probes, the tile size, the tile lists, the rasteriser, the stylise and present passes, and the radix sort. |
 | `Effects.metal` | The passes that work on the drawn image: blue noise, the supersampled resolve, hole filling, ambient occlusion and contact shadows, sky, fog, water, glass, bloom, grading, error diffusion, the finished-pixel effects, and the ASCII and mixed-resolution presents. |
-| `ShaderCommon.h` | What both shader files share: colour spaces, palette matching, noise, and the sky. |
+| `ShaderCommon.h` | What the shader files share: colour spaces, palette matching, noise, the sky, and the lamps and bounce light that both the cull pass and the deferred pipeline light with. |
 | `GPUSort.swift` | `RadixSorter`, and `CountState`, the count that lives on the GPU. |
 | `TexelSplat.swift` | The [texel pipeline](/pipeline/texels)'s own half: `TexelOptions`, and `TexelSplatter`, which keeps the probes' cube maps, places the grid probe, decides which faces are out of date and encodes the passes that put texels on screen. `Renderer.drawTexels` drives it and draws the faces. |
 | `TexelSplat.metal` | The texel pipeline's kernels, and its vertex and fragment functions: the only ones in the renderer. |
+| `Deferred.swift` | The [deferred pipeline](/pipeline/deferred)'s own half: `DeferredOptions`, what choosing the pipeline sets up, the options a frame of it is drawn with, and the uniforms of the pass that lights the pixels. `Renderer.encodeFrame` encodes that pass. |
+| `Deferred.metal` | `shadePixels`, which lights and outlines every art pixel, and `presentSmooth`, the anti-aliased present. |
 
 ### Options
 
@@ -94,9 +98,10 @@ Outside the target, `tools/make_sample.py` generates the sample model in all thr
 | Scene effects | `drawSky`, `water`, `glass`, `ambientOcclusion`, `repairVision`, `grade`, `bloomBright`, `bloomBlur`, `bloomAdd`, `fog`, `contactShadows`, `depthOfFieldDiscs`, `depthOfField` | `Effects.metal` |
 | Stylise | `styliseArt`, `diffuseErrors` | `Shaders.metal`, `Effects.metal` |
 | Finished pixels | `pixelSort`, `glitch`, `chromatic`, `frame`, `simulateVision` | `Effects.metal` |
-| Present | `presentArt`, `presentWithSky`, `presentASCII` | `Shaders.metal`, `Effects.metal` |
+| Present | `presentArt`, `presentSmooth`, `presentWithSky`, `presentASCII` | `Shaders.metal`, `Deferred.metal`, `Effects.metal` |
 | Start-up | `blueNoiseRanks` | `Effects.metal` |
 | Texel pipeline | `captureFace`, `texelReset`, `texelCull`, `texelClamp`; `texelVertex`, `texelFragment`, `backdropVertex`, `backdropFragment` | `TexelSplat.metal` |
+| Deferred pipeline | `shadePixels`, after the repairs and before the sky | `Deferred.metal` |
 
 ## Structures that must match
 
@@ -111,10 +116,11 @@ Swift and Metal each declare the records they share, and nothing checks that the
 | `Projected`, `Surface` | `ProjectedSplat`, `SplatSurface` | `Renderer.swift` |
 | `TileGrid`, `SplitRound` | the same names | `Renderer.swift` |
 | `CountState` | `CountState` | `GPUSort.swift` |
-| `Lamp` | `GPULamp` | `Lighting.swift` |
+| `Lamp` (in `ShaderCommon.h`) | `GPULamp` | `Lighting.swift` |
 | `Stylise`, `Present`, `Resolve` | `StyliseUniforms`, `PresentUniforms`, `ResolveUniforms` | `PixelArt.swift` |
 | `Finish`, `Sky`, `Grade` | `FinishUniforms`, `SkyUniforms`, `GradeUniforms` | `Effects.swift` |
 | `TexelFrame`, `Capture`, `DrawArguments` | `TexelFrame`, the pair of vectors in `encodeCapture`, `MTLDrawPrimitivesIndirectArguments` | `TexelSplat.swift` |
+| `Deferred`, `SmoothPresent` | `DeferredUniforms`, `PresentUniforms` | `Deferred.swift`, `PixelArt.swift` |
 
 <Warning>
   A mismatch does not fail to compile. It shows up as garbage in whatever field follows the one that moved. `--verify-sort` and a snapshot are the quickest checks after touching a shared structure.
@@ -138,6 +144,9 @@ The same holds for a handful of constants (`TILE_SIDE`, `SORT_GROUP`, `OCCLUSION
   <Accordion title="An effect on the drawn scene" icon="wand-magic-sparkles">
     Write a kernel in `Effects.metal` that takes the scene's colour, depth and normal and writes a spare colour texture, with `Finish` as its uniforms. Add its settings to `EffectOptions` and include them in `active` (and in `needsSurface` if it reads depth). Run it with `runEffect` in `draw`, at the point in the [fixed order](/pipeline/frame#image-passes) where it belongs: before the palette if it should be matched to it, after if it should not.
   </Accordion>
+  <Accordion title="Something that lights a surface" icon="lightbulb">
+    Light is worked out in two places: `projectSplat` in `Shaders.metal` lights each splat for the tile and texel pipelines, and `shadePixels` in `Deferred.metal` lights each art pixel for the [deferred pipeline](/pipeline/deferred). A new kind of light or material goes into both. What the two can share belongs in `ShaderCommon.h`, where the lamps and bounce light are; in `projectSplat`, keep it behind `!deferred`, so that the deferred pipeline's splats stay unlit.
+  </Accordion>
   <Accordion title="A built-in scene" icon="mountain-sun">
     Build a `SkinnedMesh` from the helpers in `Demos.swift` and the props in `Scenes/Kit.swift`, wrap it in a `BoundModel`, and return a `DemoModel` with a pose function. The scene's own options go in its `SceneDefaults`.
   </Accordion>
@@ -148,7 +157,7 @@ After any of these, run `--verify-sort` and `--benchmark` as described on [Perfo
 ## Building and previewing
 
 ```sh
-swift build -c release                       # compiles the Swift and both .metal files
+swift build -c release                       # compiles the Swift and the .metal files
 swift run -c release SplatViewer --shows     # list the built-in shows
 ```
 

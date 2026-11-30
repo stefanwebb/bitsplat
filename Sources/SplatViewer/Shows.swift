@@ -135,6 +135,16 @@ struct Show {
         Show("mire", "A mire by moonlight in few of the same sixteen colours: black trees hung with moss frame a ferryman poling a punt past lit islets",
              "--demo mire --pixel-art --perspective --top-k 0 --palette ega --palette-match hue --dither 1 --dither-pattern checker --pixels-high 200 --supersample --step-fps 10 --yaw 0 --pitch 0.08 --time 1"),
 
+        // The deferred pipeline: every art pixel lit and outlined from the one surface it shows
+        Show("deferred", "The deferred pipeline: the market lit pixel by pixel in flat steps, with shadows that end on a pixel's edge, dark outlines and light edges",
+             "--demo market --pipeline deferred --time 2.2 --yaw 0.9 --pitch 0.28 --zoom 0.6"),
+        Show("cloud-shadows", "Clouds drifting over the castle in the deferred pipeline: their shade has an edge, like every other shadow",
+             "--demo castle --pipeline deferred --sky --clouds 0.5 --horizon-bands 3 --zoom 0.4 --pitch 0.5 --time 3"),
+        Show("lamp-rings", "The forge in the deferred pipeline: each lamp's light falls off in steps, as rings on the floor and the wall",
+             "--demo forge --pipeline deferred --time 1.25 --yaw 0.75 --pitch 0.25 --zoom 0.45 --target 0.2,0.9,-0.3"),
+        Show("cel", "The same pass at the screen's own resolution: the castle cel-shaded, with ink lines",
+             "--demo castle --pipeline deferred --pixel-size 1 --zoom 0.45"),
+
         // The finished picture
         Show("film", "A film look: the dusk grade, halation, letterbox bars and a little chromatic aberration",
              "--demo trireme --lit --grade dusk --contrast 1.1 --halation 0.5 --bloom 0.3 --bloom-threshold 0.6 --letterbox 2.35 --chromatic 0.6 --time 2"),

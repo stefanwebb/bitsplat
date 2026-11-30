@@ -96,6 +96,13 @@ struct PixelArtOptions: Equatable {
     var eyeSnap = true
     /// Put every splat's centre on the centre of the art pixel it falls in.
     var snapSplats = false
+    /// Enlarge the art grid onto the screen with art pixels flat inside and
+    /// blended over one screen pixel at their borders, instead of each
+    /// screen pixel taking the one art pixel its centre falls in. Sliding
+    /// the picture by part of an art pixel, as `snap` does, then moves it
+    /// smoothly, where otherwise its pixels change width as they go. Nil
+    /// leaves it to the pipeline: on for the deferred one, off otherwise.
+    var smoothPixels: Bool?
     /// Snap every pixel to the nearest colour of a small palette.
     var palette = Palette.none
     /// How many colours the palette drawn from the model has.
@@ -337,7 +344,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--pixels-high N] [--pixel-aspect A] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--splat-shape circle|square|diamond|hexagon|triangle|star|cross] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--no-snap] [--no-eye-snap] [--snap-splats] [--palette none|model|pico8|sweetie16|gameboy|hercules|hercules-amber|cga|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--cycle START,LENGTH[,RATE]] [--dither AMOUNT] [--dither-pairs] [--no-dither-pairs] [--surface-history] [--error-diffusion] [--fill-holes] [--clean-pixels] [--supersample] [--no-supersample] [--dither-pattern bayer|blue|checker|diagonal|halftone|engraving|stipple] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--pixels-high N] [--pixel-aspect A] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--splat-shape circle|square|diamond|hexagon|triangle|star|cross] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--no-snap] [--no-eye-snap] [--snap-splats] [--smooth-pixels] [--no-smooth-pixels] [--palette none|model|pico8|sweetie16|gameboy|hercules|hercules-amber|cga|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--cycle START,LENGTH[,RATE]] [--dither AMOUNT] [--dither-pairs] [--no-dither-pairs] [--surface-history] [--error-diffusion] [--fill-holes] [--clean-pixels] [--supersample] [--no-supersample] [--dither-pattern bayer|blue|checker|diagonal|halftone|engraving|stipple] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges || coverageEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) | (snapSplats ? 4096 : 0) }
@@ -388,6 +395,8 @@ struct PixelArtOptions: Equatable {
         case "--no-snap": snap = false         // the preset turns snapping on; this takes it off again
         case "--no-eye-snap": eyeSnap = false
         case "--snap-splats": snapSplats = true
+        case "--smooth-pixels": smoothPixels = true
+        case "--no-smooth-pixels": smoothPixels = false
         case "--outlines": outlines = true
         case "--no-outlines": (outlines, creases) = (false, false)
         case "--creases": (outlines, creases) = (true, true)

@@ -128,38 +128,6 @@ struct Uniforms {
 
 #define PROBE_SIDE 4u         // must match Renderer.probeSide
 
-// Second-order spherical harmonics: the nine basis functions at direction d.
-static inline void shBasis(float3 d, thread float *y) {
-    y[0] = 0.282095;
-    y[1] = 0.488603 * d.y; y[2] = 0.488603 * d.z; y[3] = 0.488603 * d.x;
-    y[4] = 1.092548 * d.x * d.y; y[5] = 1.092548 * d.y * d.z; y[6] = 0.315392 * (3.0 * d.z * d.z - 1.0);
-    y[7] = 1.092548 * d.x * d.z; y[8] = 0.546274 * (d.x * d.x - d.y * d.y);
-}
-
-// Bounce light at a world-space point facing n: the probes' radiance,
-// interpolated between the eight around the point, convolved with the
-// cosine lobe (Ramamoorthi and Hanrahan's factors) and divided by pi, ready
-// to multiply a surface's colour by.
-static inline float3 bounceLight(float3 p, float3 n, constant Uniforms &u, const device float4 *probes) {
-    float3 g = clamp((p - u.probeOrigin.xyz) / u.probeOrigin.w - 0.5, 0.0, float(u.probeSide - 1) - 1e-3);
-    int3 base = int3(floor(g));
-    float3 t = g - float3(base);
-    float y[9];
-    shBasis(n, y);
-    const float band[9] = { 1.0, 0.666667, 0.666667, 0.666667, 0.25, 0.25, 0.25, 0.25, 0.25 };
-    float3 sum = float3(0);
-    for (uint corner = 0; corner < 8; corner++) {
-        int3 o = int3(corner & 1, (corner >> 1) & 1, corner >> 2);
-        int3 at = min(base + o, int3(u.probeSide - 1));
-        float w = (o.x ? t.x : 1.0 - t.x) * (o.y ? t.y : 1.0 - t.y) * (o.z ? t.z : 1.0 - t.z);
-        uint probe = (uint(at.z) * u.probeSide + uint(at.y)) * u.probeSide + uint(at.x);
-        float3 e = float3(0);
-        for (uint k = 0; k < 9; k++) e += band[k] * probes[probe * 9 + k].rgb * y[k];
-        sum += w * e;
-    }
-    return max(sum, 0.0);
-}
-
 // How much of the sun reaches a view-space point, 0 to 1, from the shadow
 // map, over a 3 x 3 neighbourhood of texels to soften the edge; and how far
 // the sunlight has travelled through whatever lies in front of it.
@@ -198,122 +166,6 @@ static inline float3 microfacet(float3 n, float3 v, float3 l, float3 t, float3 f
     float g = (ndl / (ndl * (1.0 - k) + k)) * (ndv / (ndv * (1.0 - k) + k));
     float3 f = f0 + (1.0 - f0) * pow(1.0 - saturate(dot(h, v)), 5.0);
     return f * d * g / (4.0 * ndv) * light;
-}
-
-// A lamp, in view space. Must match `GPULamp` in Lighting.swift.
-struct Lamp {
-    float4 position;     // w: LAMP_ kind
-    float4 color;        // w: range, where its light has faded out
-    float4 axis;         // the way a spot or area lamp faces; w: cosine of a spot's half-angle
-    float4 across;       // an area's half-width, or a spot's side; w: COOKIE_
-    float4 up;           // an area's half-height, or a spot's up; w: tangent of a spot's half-angle
-};
-
-#define LAMP_POINT 1u
-#define LAMP_SPOT 2u
-#define LAMP_AREA 3u
-
-#define COOKIE_BARS 1u
-#define COOKIE_LEAVES 2u
-#define COOKIE_DOTS 3u
-#define COOKIE_WINDOW 4u
-
-// How much of a spot lamp's light a cookie lets through, at a point on the
-// plane one unit in front of the lamp (the spot's edge is at radius 1).
-static inline float cookieShade(float2 q, uint cookie) {
-    switch (cookie) {
-    case COOKIE_BARS: return step(0.3, fract(q.x * 3.0 + 0.5));
-    case COOKIE_LEAVES: return smoothstep(0.42, 0.58, fbm(q * 3.0 + 7.0, 3));
-    case COOKIE_DOTS: return step(length(fract(q * 3.0) - 0.5), 0.3);
-    case COOKIE_WINDOW: {
-        float2 pane = abs(fract(q * 1.5 + 0.5) - 0.5);
-        return step(0.06, min(pane.x, pane.y)) * step(max(abs(q.x), abs(q.y)), 0.75);
-    }
-    default: return 1.0;
-    }
-}
-
-// The light a lamp throws on a surface at view-space point v facing n, as
-// an rgb amount (1 is a lamp at full strength straight on).
-static inline float3 lampLight(const device Lamp &lamp, float3 v, float3 n, thread float3 &towards) {
-    uint kind = uint(lamp.position.w);
-    float3 from = lamp.position.xyz;
-    if (kind == LAMP_AREA) {
-        // An area lamp lights from the nearest point of its rectangle, which
-        // softens its fall-off and widens its highlight like a real one's;
-        // it only shines from its front.
-        float3 off = v - from;
-        float2 within = clamp(float2(dot(off, lamp.across.xyz) / max(dot(lamp.across.xyz, lamp.across.xyz), 1e-12),
-                                     dot(off, lamp.up.xyz) / max(dot(lamp.up.xyz, lamp.up.xyz), 1e-12)), -1.0, 1.0);
-        from += within.x * lamp.across.xyz + within.y * lamp.up.xyz;
-        if (dot(v - from, lamp.axis.xyz) < 0.0) return float3(0);
-    }
-    float3 toLamp = from - v;
-    float distance = length(toLamp);
-    float3 l = toLamp / max(distance, 1e-6);
-    towards = l;
-    float fade = saturate(1.0 - (distance * distance) / (lamp.color.w * lamp.color.w));
-    float amount = fade * fade * max(dot(n, l), 0.0);
-    if (kind == LAMP_SPOT) {
-        float along = dot(-l, lamp.axis.xyz);
-        amount *= smoothstep(lamp.axis.w, mix(lamp.axis.w, 1.0, 0.25), along);
-        if (uint(lamp.across.w) != 0 && along > 0.0) {
-            float2 q = float2(dot(-l, normalize(lamp.across.xyz)), dot(-l, normalize(lamp.up.xyz))) / (along * lamp.up.w);
-            amount *= cookieShade(q, uint(lamp.across.w));
-        }
-    }
-    return lamp.color.rgb * amount;
-}
-
-// MARK: Lamp shadows
-//
-// A lamp shines every way, so its shadow map covers the whole sphere of
-// directions round it, unfolded onto a square (an octahedral map): each texel
-// keeps how far off the nearest splat in its direction is. The map is then
-// blurred into the mean distance and the mean squared distance over a few
-// texels, and a splat reads its shadow from those two moments with one
-// look-up: by Chebyshev's inequality, at most variance / (variance + d^2) of
-// the texels it averaged over can be as far as the splat when it lies d
-// beyond their mean (a variance shadow map), which gives a soft edge without
-// several look-ups per lamp.
-
-// A direction's place on the unfolded octahedron, 0 to 1 each way. Straight
-// down is the middle of the square and straight up its corners, where the
-// folds meet: lamps light floors and walls more than ceilings.
-static inline float2 octahedral(float3 d) {
-    float3 n = float3(d.x, d.z, -d.y);
-    n /= abs(n.x) + abs(n.y) + abs(n.z);
-    float2 folded = (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
-    return (n.z >= 0.0 ? n.xy : folded) * 0.5 + 0.5;
-}
-
-// And back: the direction a place on the square stands for.
-static inline float3 octahedralDirection(float2 at) {
-    float2 o = at * 2.0 - 1.0;
-    float3 n = float3(o, 1.0 - abs(o.x) - abs(o.y));
-    float fold = max(-n.z, 0.0);
-    n.x += n.x >= 0.0 ? -fold : fold;
-    n.y += n.y >= 0.0 ? -fold : fold;
-    n = normalize(n);
-    return float3(n.x, -n.z, n.y);
-}
-
-// How much of lamp `index`'s light reaches a point `off` from it (in world
-// space), 0 to 1.
-static inline float lampVisibility(uint index, float3 off, uint size, const device float2 *moments) {
-    float distance = length(off);
-    if (distance < 1e-5) return 1.0;
-    uint2 texel = min(uint2(octahedral(off / distance) * float(size)), uint2(size - 1));
-    float2 m = moments[(index * size + texel.y) * size + texel.x];
-    // A surface is as far as its own stamp, give or take the texel's width
-    // across it: that much nearer does not count as shadow.
-    float beyond = distance * 0.98 - m.x;
-    if (beyond <= 0.0) return 1.0;
-    float variance = max(m.y - m.x * m.x, 2e-4 * distance * distance);
-    float lit = variance / (variance + beyond * beyond);
-    // The bound is loose where two occluders overlap, which lets light
-    // leak through; cutting off its low end takes most of that away.
-    return saturate((lit - 0.25) / 0.75);
 }
 
 // Detail tiles: 4 x 4 marks laid on a splat along its own axes, so that a
@@ -426,6 +278,7 @@ struct Instance {
 #define FLAG_COVERAGE 131072u  // write how much of each pixel is covered in the image's alpha
 #define FLAG_KERNEL_LINEAR 262144u      // soft splats fall off as max(0, 1 - r^2 / 2) instead of exp(-r^2)
 #define FLAG_KERNEL_QUADRATIC 524288u   // or as max(0, 1 - r^2 / 3)^2
+#define FLAG_DEFERRED 1048576u  // the deferred pipeline: splats keep their own colour, and each art pixel is lit afterwards (Deferred.metal)
 
 // A splat's spherical-harmonic coefficients of degrees 1 to 3, rgb each.
 // Must match SplatCloud.shStride (48 halves).
@@ -498,7 +351,7 @@ struct Surface {
     uint normal;           // view-space normal facing the camera, 10 bits per axis
     uint splat;            // the splat's index in the splat buffer, and
     uint instance;         // the index of its instance: which bit of the scene it is, frame after frame
-    uint detail;           // with detail tiles: which tile is laid on it
+    uint detail;           // low byte: with detail tiles, which tile is laid on it; next four bits: how much it glows
 };
 
 // A visible splat's footprint on screen, computed once per camera move.
@@ -928,6 +781,11 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     if (turned) normal = -normal;
     surface.normal = packNormal(normal);
     float3 rgb = authored.rgb;
+    // In the deferred pipeline a splat is not lit here at all: it keeps its
+    // own colour, and every art pixel is lit from what the rasteriser
+    // records of the surface it shows.
+    bool deferred = u.flags & FLAG_DEFERRED;
+    uint lampCount = deferred ? 0u : u.lampCount;
     // The lamps' light at the splat. With ramps it steps the shade up the
     // ramp instead, never tinting it, as lamps light a palette picture.
     float3 lamped = float3(0);
@@ -936,12 +794,12 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     // (Looked up a little way out along the normal, so that a surface does
     // not shadow itself where it slopes away from the sun.)
     float3 worldPoint = (u.viewToWorld * float4(v, 1)).xyz;
-    if (u.flags & FLAG_SKY) sunLight *= cloudLight(worldPoint, sky);
-    if (u.shadowSize > 0) sunLight *= sunVisibility(v + normal * min(u.shadowBias, 1e30) * (1.0 + 2.0 * (1.0 - abs(dot(normal, u.light.xyz)))), u, shadow, thickness);
+    if (!deferred && (u.flags & FLAG_SKY)) sunLight *= cloudLight(worldPoint, sky);
+    if (!deferred && u.shadowSize > 0) sunLight *= sunVisibility(v + normal * min(u.shadowBias, 1e30) * (1.0 + 2.0 * (1.0 - abs(dot(normal, u.light.xyz)))), u, shadow, thickness);
     // Sunlight that has come through glass arrives in the glass's colour:
     // the glass map says whether any lies between the sun and the splat.
     float3 sunStain = u.sunColor.rgb;
-    if (u.shadowSize > 0 && u.glassBelow > 0.0) {
+    if (!deferred && u.shadowSize > 0 && u.glassBelow > 0.0) {
         float3 at = (u.viewToLight * float4(v, 1)).xyz;
         int2 texel = int2(floor(at.xy));
         if (all(texel >= 0) && all(texel < int2(u.shadowSize))) {
@@ -959,7 +817,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     float3 tangent = normalize(W * longest);
     tangent = normalize(tangent - normal * dot(tangent, normal) + 1e-6);
     float3 f0 = mix(float3(0.04), authored.rgb, u.metallic);
-    if (u.specular > 0.0) {
+    if (!deferred && u.specular > 0.0) {
         shine += microfacet(normal, toEyeView, u.light.xyz, tangent, f0, u.roughness, u.anisotropy, float3(sunLight * 2.5));
         if (u.clearcoat > 0.0) shine += u.clearcoat * microfacet(normal, toEyeView, u.light.xyz, tangent, float3(0.04), 0.08, 0.0, float3(sunLight * 2.5));
         float3 environment = u.background.rgb;
@@ -967,7 +825,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
         float3 mirrored = environment * (f0 + (1.0 - f0) * pow(1.0 - saturate(dot(normal, toEyeView)), 5.0));
         shine += mirrored * (1.0 - u.roughness) * (1.0 - u.roughness);
     }
-    for (uint i = 0; i < u.lampCount; i++) {
+    for (uint i = 0; i < lampCount; i++) {
         float3 towards;
         float3 light = lampLight(lamps[i], v, normal, towards);
         // What stands between the lamp and the splat, from the lamp's map;
@@ -982,9 +840,9 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
     }
     shine *= u.specular;
     // Bounce light: what the scene's own surfaces send back, from the probes.
-    if (u.probeSide > 0) {
+    if (!deferred && u.probeSide > 0) {
         float3 worldNormal = normalize((u.viewToWorld * float4(normal, 0)).xyz);
-        lamped += u.bounce * bounceLight((u.viewToWorld * float4(v, 1)).xyz, worldNormal, u, probes);
+        lamped += u.bounce * bounceLight((u.viewToWorld * float4(v, 1)).xyz, worldNormal, u.probeOrigin, u.probeSide, probes);
     }
     if (u.flags & FLAG_SH) rgb = saturate(rgb + harmonicColor(harmonics[splatIndex], normalize(ortho ? float3(0, 0, -1) * N : position - instance.eye.xyz)));
     if (u.flags & FLAG_RAMPS) {
@@ -1024,7 +882,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
             float through = u.subsurface * u.sun * exp(-thickness / max(u.subsurfaceDepth, 1e-6) * 1.1) * saturate(0.5 - 0.5 * dot(normal, u.light.xyz));
             rgb *= mix(u.light.w + (1.0 - u.light.w) * (1.4 * sunLight * max(dot(normal, u.light.xyz), 0.0) * sunStain + through), float3(1.0), glow);
         }
-        rgb = min(rgb * (1.0 - u.metallic * (u.specular > 0.0 ? 1.0 : 0.0)) + authored.rgb * lamped + shine, 1.0);
+        if (!deferred) rgb = min(rgb * (1.0 - u.metallic * (u.specular > 0.0 ? 1.0 : 0.0)) + authored.rgb * lamped + shine, 1.0);
         if ((u.flags & FLAG_SHEEN) && (extras & 15u)) {
             // A surface with a sheen, like water. Where it leans towards
             // the light it is paler and greener, as waves are with the sun
@@ -1110,7 +968,7 @@ static inline bool projectSplat(const Splat s, const device Instance &instance, 
 
     // Facing colour: towards the rim, where the surface turns away from the
     // camera, it takes on another colour, as velvet or a backlit edge does.
-    if (u.rim > 0.0) rgb = mix(rgb, u.rimColor.rgb, u.rim * pow(1.0 - saturate(dot(normal, -normalize(toward))), 3.0));
+    if (!deferred && u.rim > 0.0) rgb = mix(rgb, u.rimColor.rgb, u.rim * pow(1.0 - saturate(dot(normal, -normalize(toward))), 3.0));
     out.cut = cut;
     out.color = half4(float4(min(rgb * motionGlow, 1.0), glass ? -max(opacity, 1e-3) : opacity));
     float2 pixel = float2(centre.x + 0.5 * u.viewport.x, 0.5 * u.viewport.y - centre.y);
@@ -1445,6 +1303,8 @@ kernel void cullSplats(uint group [[threadgroup_position_in_grid]],
             surface.instance = instance.index;
             // The tile follows the splat's colour, so a material keeps one texture.
             surface.detail = hashUint(s.color & 0xFFFFFFu) % DETAIL_TILE_COUNT;
+            // And how much it glows, 0 to 15, for the deferred pipeline, which lights pixels, not splats.
+            surface.detail |= (uint(fract(float(half4(s.scale).w)) / 0.9 * 255.0 + 0.5) >> 4) << 8;
             uint slot = atomic_fetch_add_explicit(visible, 1, memory_order_relaxed);
             // Stable order: depths are put in slabs of the tolerance's
             // thickness, and within a slab every splat has a fixed place of
@@ -1937,7 +1797,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
             e = dot(e, e) > 1e-12 * mid * mid ? normalize(e) : float2(1, 0);
             float2 local = float2(sqrt(mid + spread) * dot(d, e), sqrt(max(mid - spread, 0.0)) * dot(d, float2(-e.y, e.x)));
             int2 cell = clamp(int2(floor((local / sqrt(HARD_EDGE) * 0.5 + 0.5) * 4.0)), int2(0), int2(3));
-            float mark = float(detailTiles[surfaces[slot].detail][cell.y * 4 + cell.x]);
+            float mark = float(detailTiles[surfaces[slot].detail & 255u][cell.y * 4 + cell.x]);
             f.color.rgb = saturate(f.color.rgb * (1.0 + u.detailStrength * mark));
         }
         if (TOP_K) {
@@ -2064,10 +1924,13 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         bool solid = blend.remaining < 0.5;
         float depth = INFINITY;
         float3 normal = float3(0);
+        float present = solid ? 1.0 : 0.0;
         if (solid) {
             Surface surface = surfaces[blend.front];
             depth = planeDepth(float3(surface.plane), float3(point, 1), u);
             normal = unpackNormal(surface.normal);
+            // For the deferred pipeline the surface's glow rides along: 1 for none, up to 2.
+            if (u.flags & FLAG_DEFERRED) present += float((surface.detail >> 8) & 15u) / 15.0;
         }
         if (u.flags & FLAG_IDS) {
             // Which splat of which instance the pixel shows; instance 0 is none.
@@ -2076,7 +1939,7 @@ kernel void rasterTiles(uint2 pixel [[thread_position_in_grid]],
         if (u.flags & FLAG_GBUFFER) {
             // Measuring sort error borrows the depth texture for the raw figure.
             depthTarget.write(float4(TRACK_DEPTH && u.show == SHOW_SORT_ERROR ? error : u.show == SHOW_WALK ? float(walked) : depth), pixel);
-            normalTarget.write(float4(normal, solid ? 1 : 0), pixel);
+            normalTarget.write(float4(normal, present), pixel);
         }
         if (TRACK_DEPTH && u.show == SHOW_SORT_ERROR) {
             // The image, dimmed, with the error over it: red from 0.01% of

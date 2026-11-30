@@ -70,7 +70,7 @@ struct Lamp: Equatable {
     }
 }
 
-/// Must match `Lamp` in Shaders.metal.
+/// Must match `Lamp` in ShaderCommon.h.
 struct GPULamp {
     var position: SIMD4<Float>      // view space; w: kind
     var color: SIMD4<Float>         // w: range

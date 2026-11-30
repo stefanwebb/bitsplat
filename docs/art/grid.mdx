@@ -70,7 +70,7 @@ On a coarse grid, a camera pan makes every edge crawl: each frame re-samples the
     Every projected point is moved by that much (the `shift` uniform), which puts the scene's centre exactly on the anchor pixel. As the camera pans, the picture on the grid moves by whole pixels only.
   </Step>
   <Step title="Slide the enlarged image back">
-    The present pass slides the enlarged picture by the leftover, so movement on screen stays smooth.
+    The present pass slides the enlarged picture by the leftover, so movement on screen stays smooth. Slid by part of an art pixel, art pixels no longer line up with screen pixels, and their widths on screen change as the picture moves; `--smooth-pixels` blends one screen pixel along each border instead (see [Presenting](#presenting)).
   </Step>
 </Steps>
 
@@ -126,11 +126,12 @@ Two small passes clean up what a lattice of splats on a coarse grid leaves behin
 
 ## Presenting
 
-The last pass puts the grid on the target. One of three kernels runs, one thread per screen pixel.
+The last pass puts the grid on the target. One of four kernels runs, one thread per screen pixel.
 
 | Kernel | When | Does |
 | --- | --- | --- |
 | `presentArt` | Normally | Each screen pixel takes the art pixel it falls in, with no smoothing, slid by the snapping leftover. |
+| `presentSmooth` | With `--smooth-pixels`, and in the [deferred pipeline](/pipeline/deferred#a-camera-that-glides) | Each screen pixel takes the art pixels it lies over, each by the share of it that it covers: art pixels stay flat inside, with a band one screen pixel wide blended along their borders, so the slide of a snapped pan is smooth. Lined up with the screen, the result is `presentArt`'s exactly. |
 | `presentWithSky` | With `--smooth-sky` | The same, except where an art pixel shows only background: there each screen pixel shows the sky along its own ray. See [A smooth sky](/art/atmosphere#a-smooth-sky-behind-the-art-grid). |
 | `presentASCII` | With `--ascii` | The picture as text. See [ASCII](/art/finishing#ascii). |
 
@@ -145,6 +146,7 @@ The last pass puts the grid on the target. One of three kernels runs, one thread
 | `--pixel-aspect A` | 1 | Art pixels A times as wide as tall. |
 | `--snap`, `--no-snap` | off | Pin the scene's centre to a whole art pixel; `--no-snap` turns it off after the preset. |
 | `--no-eye-snap` | on | Under a perspective camera, snap by shifting the image, not by moving the eye. |
+| `--smooth-pixels`, `--no-smooth-pixels` | off; on in the deferred pipeline | Blend one screen pixel at each art pixel's border when presenting. |
 | `--supersample`, `--no-supersample` | off | Draw at twice the grid and resolve by vote; `--no-supersample` turns it off after a scene's defaults. |
 | `--fill-holes` | off | Fill pinholes between splats. |
 | `--clean-pixels` | off | Replace lone stray pixels. |

@@ -10,7 +10,7 @@ icon: "map"
 The whole renderer is a chain of Metal compute kernels. Nothing goes through the hardware rasteriser: every stage, from skinning a mesh to choosing a palette colour for each pixel, is a kernel in `Shaders.metal` or `Effects.metal`, encoded into one command buffer per frame by `Renderer.draw`.
 
 <Note>
-  This is the **tile pipeline**, which draws straight onto the screen's grid. A second one, the [texel pipeline](/pipeline/texels) (`--pipeline texels`), has the tile pipeline draw the scene into cube maps round fixed points and then puts their texels on screen as quads in the world. That last step is the one place the hardware rasteriser is used.
+  This is the **tile pipeline**, which draws straight onto the screen's grid. Two others are built on it. The [texel pipeline](/pipeline/texels) (`--pipeline texels`) has it draw the scene into cube maps round fixed points and then puts their texels on screen as quads in the world; that last step is the one place the hardware rasteriser is used. The [deferred pipeline](/pipeline/deferred) (`--pipeline deferred`) has it draw the scene unlit, one surface to a pixel, and then lights and outlines every art pixel.
 </Note>
 
 <Frame caption="One scene at four points in the pipeline: the blended image, the depth and the normal of the surface each pixel shows, and how many list entries each pixel had to walk.">
@@ -101,7 +101,10 @@ Nothing up to the rasteriser is specific to pixel art. The pixel-art look is a s
     The pixel-art look and every effect that works on the drawn image.
   </Card>
   <Card title="The texel pipeline" icon="cube" href="/pipeline/texels">
-    The other way to a picture: cube-map probes whose texels stand in the world.
+    Another way to a picture: cube-map probes whose texels stand in the world.
+  </Card>
+  <Card title="The deferred pipeline" icon="layer-group" href="/pipeline/deferred">
+    And a third: unlit surfaces, then light in flat steps and lines, pixel by pixel.
   </Card>
   <Card title="Options reference" icon="sliders" href="/reference/options">
     Every command-line option, grouped by the stage it belongs to.
