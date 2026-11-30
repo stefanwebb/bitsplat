@@ -6,7 +6,7 @@ icon: "palette"
 
 `styliseArt` is the pass that makes the picture pixel art. It runs once per art pixel, after every effect on the scene, and does two things in order: it draws **lines**, then it reduces the pixel to a **palette** colour, by a dither pattern if the colour lies between two entries.
 
-It runs whenever a palette, outlines, creases, part lines, hole filling or pixel cleaning is on.
+It runs whenever a palette, outlines, creases, part lines, hole filling or pixel cleaning is on. In the [deferred pipeline](/pipeline/deferred#lines) the lines are drawn earlier, by the pass that lights the pixels, and only the palette is left to this one.
 
 ## Lines
 

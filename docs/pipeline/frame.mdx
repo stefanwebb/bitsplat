@@ -4,7 +4,7 @@ description: "Every pass of the render pipeline in the order it runs, what makes
 icon: "list-ol"
 ---
 
-`Renderer.draw(camera:target:gBuffer:)` encodes one frame into a single command buffer and hands it back uncommitted, so that the caller can present a drawable or read the texture back. This page walks through what it encodes for the tile pipeline, which is the work of `encodeFrame`. The later sections of the documentation take each pass apart. With `--pipeline texels`, `draw` calls `drawTexels` instead, which runs these same passes once for each part of a cube-map face it needs and then puts the texels on screen: see [The texel pipeline](/pipeline/texels).
+`Renderer.draw(camera:target:gBuffer:)` encodes one frame into a single command buffer and hands it back uncommitted, so that the caller can present a drawable or read the texture back. This page walks through what it encodes for the tile pipeline, which is the work of `encodeFrame`. The later sections of the documentation take each pass apart. With `--pipeline texels`, `draw` calls `drawTexels` instead, which runs these same passes once for each part of a cube-map face it needs and then puts the texels on screen: see [The texel pipeline](/pipeline/texels). With `--pipeline deferred` it runs these passes with step 4 lighting nothing, one more pass after step 10 to light and outline the pixels, and another present: see [The deferred pipeline](/pipeline/deferred).
 
 ## Two decisions made first
 
@@ -71,7 +71,7 @@ The rasteriser runs every frame. Everything after it runs only on the art grid, 
 | | [Depth of field](/art/light-and-colour#depth-of-field) | `depthOfFieldDiscs`, `depthOfField` | Work out every pixel's blur disc from its depth, then gather what neighbours spread onto each pixel. Only with `--dof`. |
 | 20 | [Stylise](/art/stylise) | `styliseArt`, optionally `diffuseErrors` | Outlines, creases and part lines; then the palette, with dithering, hysteresis and palette cycling. |
 | 21 | [Finished-pixel effects](/art/finishing) | `pixelSort`, `glitch`, `chromatic`, `frame`, `simulateVision` | Effects that should not be re-matched to the palette. |
-| 22 | [Present](/art/grid#presenting) | `presentArt`, `presentWithSky` or `presentASCII` | Enlarge the art grid onto the target without smoothing. |
+| 22 | [Present](/art/grid#presenting) | `presentArt`, `presentSmooth`, `presentWithSky` or `presentASCII` | Enlarge the art grid onto the target without smoothing, or with `--smooth-pixels` blended over one screen pixel at each art pixel's border. |
 
 <Tip>
   The order of steps 11 to 19 is fixed. All of them run before the palette, so whatever they add (a fog bank, a bloom halo, a caustic) is matched to the palette and dithered like the rest of the picture. The effects in step 21 run after it, on pixels that are already palette colours.

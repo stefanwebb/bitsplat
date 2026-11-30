@@ -1,0 +1,232 @@
+---
+title: "The deferred pipeline"
+sidebarTitle: "Deferred pipeline"
+description: "A third pipeline, chosen with --pipeline deferred: the splats keep their own colours, and every art pixel is then lit in flat steps and outlined from the one surface it shows, the way t3ssel8r's 3D pixel art is drawn."
+icon: "layer-group"
+---
+
+`bitsplat` has three pipelines. The **tile pipeline** lights every splat and draws the lit splats onto the screen's grid. The [texel pipeline](/pipeline/texels) has it draw into cube maps and puts their texels in the world. The **deferred pipeline** has it draw the scene unlit, and then lights and outlines each art pixel. It is chosen with `--pipeline deferred`, or the `` ` `` key in the window.
+
+```sh
+swift run -c release SplatViewer --demo castle --pipeline deferred
+swift run -c release SplatViewer --show deferred          # the market
+swift run -c release SplatViewer --show cloud-shadows     # clouds over the castle
+swift run -c release SplatViewer --show lamp-rings        # the forge by lamplight
+swift run -c release SplatViewer --show cel               # the same pass at full resolution
+```
+
+<Frame caption="The castle under drifting cloud, on the same art grid three ways. Left: the tile pipeline, each splat lit as it is projected. Middle: the deferred pipeline's light, each art pixel on one of three steps, the clouds' shade and the towers' shadows ending on a pixel's edge. Right: with its lines, darker along silhouettes and lighter along the edges that face the camera.">
+  <img src="/images/deferred-pipeline.png" alt="Three pixel-art renders of a low-poly castle: with soft, smudged cloud shadows; with flat tones and hard-edged shadows; and with dark outlines and light edge lines added" />
+</Frame>
+
+## The look it is for
+
+The pipeline draws the look that the game developer [t3ssel8r](https://www.youtube.com/channel/UCIjUIjWig0r5DIixQrt6A3A) showed in a run of videos from 2020 to 2023, and that others have since rebuilt in three.js, Godot and Unity: a 3D scene on a low-resolution grid under an orthographic camera, lit in a few flat tones, with shadows as crisp as the pixels, a darker line one pixel wide round every form and a lighter one along its outward edges, in full colour with no dithering, and a camera that glides although the grid it draws on moves in whole steps.
+
+Every part of that is a decision made **once per pixel**: which tone, lit or shadowed, on a line or not. That is why it needs a pipeline of its own.
+
+In the tile pipeline a pixel's light is whatever its splats brought with them. Each splat is lit in the cull pass, at its centre, and the rasteriser blends what it is given. The edge of a shadow is then as soft as the splats are wide, a band of light ends where a splat does, not where a pixel does, and the palette is what tidies the result into flat colours afterwards. That suits a palette picture. It cannot give a hard terminator in full colour.
+
+## A frame
+
+```mermaid
+flowchart LR
+    A["Geometry passes:<br/>splats projected<br/>but not lit"] --> B["Rasterise: one surface<br/>per art pixel. Colour,<br/>depth, normal, glow"] --> C["shadePixels: light in<br/>steps, shadows,<br/>lamps, lines"] --> D["The tile pipeline's<br/>image passes: sky, water,<br/>fog, bloom, palette"] --> E["presentSmooth: enlarge,<br/>blending one screen pixel<br/>at each border"]
+```
+
+`Renderer.draw` runs the tile pipeline's own `encodeFrame` with the frame's options changed in three ways (`DeferredOptions.frameOptions`), and `encodeFrame` adds one pass after the rasteriser and chooses another present.
+
+### What the cull pass leaves out
+
+With the `FLAG_DEFERRED` bit set, `projectSplat` does everything it did except light the splat. The sun, its shadow map, the clouds' shade, the lamps and their shadow maps, bounce light, highlights and the rim colour are all skipped. A splat's colour is its own: what it was authored with, its spherical harmonics, and the [sheen](/geometry/lighting#sheen) of water, which is a property of the surface and not of the light.
+
+The shadow maps and the bounce probes are still made, by the same passes, for the pixels to read.
+
+So the cull pass is cheaper here than in the tile pipeline. It no longer reads nine texels of the shadow map and walks the list of lamps for every splat in view, most of which will be hidden behind others.
+
+### One surface per pixel
+
+A pixel can only be lit as one surface. So the frame is drawn with [hard edges, winner takes all and the depth test](/raster/edges-and-shapes): the splat whose surface is nearest along the pixel's own ray is the pixel, whole. Top-k blending and colour ramps are off, whatever the options say.
+
+Beside the colour, the rasteriser writes the [depth and normal](/raster/outputs#the-g-buffer) of that surface, as it does for any pass that asks. One thing is added. A splat can [glow](/geometry/lighting#glow), showing a share of its own colour whatever the light does, and the cull pass used to settle that. Now the glow rides along to the pixel: four bits in the surface record, written into the normal texture's fourth channel as 1 for no glow up to 2.
+
+### The pass that lights the pixels
+
+`shadePixels`, in `Deferred.metal`, runs once per art pixel, after [hole filling and pixel cleaning](/art/grid#repairs) and before the sky. A pixel that shows nothing is left alone. For the rest it finds the point in view space from the pixel's depth, and from there the light and then the lines.
+
+After it the frame is the tile pipeline's again. Sky, water, glass, ambient occlusion, grading, bloom, fog, sunbeams and depth of field all work on the lit picture as they did, and a palette can still be applied at the end.
+
+## Light
+
+### Steps
+
+How squarely a surface faces the sun, times how much of the sun reaches it, is a level from 0 to 1. It is rounded **up** to the next of `--bands` even steps (3 by default):
+
+```
+step = ceil(level × bands) / bands
+```
+
+That is the step every toon shader in this family takes. Its property is that anything the sun reaches at all is on the first step at least, and only what it does not reach is in the tone of the shade. The terminator on a rounded form and the edge of a cast shadow are then the same boundary, between the same two tones.
+
+Each step is drawn as bright as the middle of the levels that round up to it, so the picture is as bright overall as a smoothly shaded one. `--bands 0` shades smoothly.
+
+### Shadows that end on a pixel's edge
+
+The sun's [shadow map](/geometry/lighting#shadows) is the tile pipeline's. A pixel looks itself up in it over 3 x 3 texels, a little way out along its normal, as a splat does. The tile pipeline uses the share of the nine that are lit as a soft edge. Here the nine **vote**: more than half lit and the pixel is in the sun, otherwise in shadow. The vote takes the stair-steps off the map's own texels and still answers yes or no.
+
+The clouds are treated the same way. `cloudLight` gives the share of sunlight that passes the [cloud layer](/art/atmosphere#clouds) above a point, which fades at a cloud's rim; a pixel is under the cloud or not, by whether more or less than half its shade falls there. A cloud's shadow then crosses the ground with an edge, like every other shadow. Under a cloud the sun is dimmer, not gone, so the ground there drops a step or two.
+
+### The shade
+
+What the sun does not reach is lit by the ambient level alone. Two things keep that from being flat and grey.
+
+- **Its colour.** The ambient light is tinted by `--shade-color`, a pale blue by default (0.86, 0.9, 1), so shaded surfaces turn towards the sky's colour instead of only getting darker.
+- **Its form.** The ambient level is raised on surfaces that lean towards the sun and lowered on those that lean away, by up to `--shade-form` (0.15) of itself either way, in the same steps as sunlight and with no colour of its own. A tower in the shadow of another still shows which of its faces is which. t3ssel8r describes the same device: shadowed regions shaded "using a simple monochromatic Lambertian BRDF, resulting in a soft fake ambient lighting effect".
+
+### Lamps
+
+Each [lamp](/geometry/lighting#lamps) adds its light to the pixel as it added it to a splat, with one change: the amount is rounded to the nearest of `--lamp-bands` steps (4). A lamp's light then falls off in rings, on the floor round it and up the wall behind it, which is how this look draws a point light. With `--lamp-shadows` a lamp's [shadow map](/geometry/lighting#lamp-shadows) answers yes or no as the sun's does. Bounce light is added unstepped: it is meant to be soft.
+
+<Frame caption="The lamp-rings show: the forge's fire and lanterns, each falling off in four steps.">
+  <img src="/shows/lamp-rings.png" alt="A pixel-art blacksmith's forge lit by its fire, the light on the wall and floor in distinct rings of brightness" />
+</Frame>
+
+### The rest of the lighting model
+
+| | In the deferred pipeline |
+| --- | --- |
+| [Glass](/art/water-and-glass#stained-light) | Sunlight that has come through glass arrives in the glass's colour, read from the glass map per pixel. |
+| [Subsurface](/geometry/lighting#what-else-the-shadow-map-gives) | Light through thin parts from behind, from the shadow map's depth, in steps. |
+| `--specular`, `--roughness` | A flat patch of light where the surface throws the sun or a lamp at the camera (a Blinn-Phong lobe cut off at half its height). `--metallic`, `--clearcoat` and `--anisotropy` have no effect. |
+| `--rim` | The facing colour, in steps. |
+| `--ramps`, `--hue-shift` | No effect: the steps of light take their place. |
+
+## Lines
+
+Lines are found from the pixel's four neighbours, and multiply the pixel's **lit** colour, so a line takes the colour of what it lies on and is dimmer where that is in shade.
+
+<Tabs>
+  <Tab title="Outlines">
+    A pixel is on an outline if a neighbour shows nothing, or shows a surface that is both
+
+    - more than 1.5 art pixels' widths **deeper** than the pixel, and
+    - more than 1.5 widths **off the plane** of the pixel's own surface, the plane through its point with its normal.
+
+    The second test is what makes depth usable. A floor running away from the camera gets deeper with every row, by any amount at a low enough pitch, and a threshold on depth alone outlines every row of it. Measured against the pixel's own plane, a neighbour on the same flat surface is always at zero. t3ssel8r gives the same test in a sentence: checking whether "the depth of neighbouring pixels are further than the depth of the current pixel extrapolated by the screenspace normal".
+
+    Outlines belong to the **nearer** surface and are drawn on its pixels, as in the [stylise pass](/art/stylise#lines), so a form does not grow by its outline. The pixel is drawn `--edge-shade` darker (0.4). A scene's [horizon](/scene/splats#what-a-scene-can-carry-besides-its-model) is respected.
+  </Tab>
+  <Tab title="Edges">
+    Where two faces of one form meet, their pixels are at nearly the same depth and their normals differ. For each neighbour that is not an outline, the pass adds up how far the normals have turned, 1 minus the cosine of the angle between them, and calls it an edge at 0.1 in all (one neighbour at 26 degrees).
+
+    Which way the form turns there comes from the same plane as before. If the neighbour's point lies **behind** the pixel's plane, the faces meet in an outward corner, a **ridge**, and the pixel is drawn `--edge-light` lighter (0.3). If it lies in front, they meet in an inside corner, a **crease**, and the pixel is drawn `--crease-shade` darker (0.15).
+  </Tab>
+  <Tab title="One pixel wide">
+    Two faces meet along a line, and both have pixels beside it. If both drew the edge it would be two pixels wide. So of each pair only one draws: the pixel whose normal has the larger sum of components in view space, the face that looks more up, right and towards the camera. That is where a pixel artist puts the light on an edge, and it is the rule of [Kody King's three.js shader](https://github.com/KodyJKing/hello-threejs), which the edge strengths' defaults are also taken from.
+  </Tab>
+</Tabs>
+
+`--outlines`, `--creases` and `--part-lines` have no effect in this pipeline: this pass draws the lines.
+
+## A camera that glides
+
+Two things make a pan smooth, and the first is not new.
+
+[Snapping](/art/grid#snapping) pins the scene to the art grid: the picture is drawn with the scene's centre on a whole art pixel, so a pan moves it in whole steps and nothing crawls between them, and the leftover part of a pixel is handed to the present pass. The pipeline turns it on.
+
+`presentSmooth` then puts the grid on the screen. The tile pipeline's `presentArt` gives each screen pixel the one art pixel its centre falls in. Slid by part of an art pixel, that makes columns of art pixels come out three screen pixels wide here and five there, and the widths change as the picture moves. `presentSmooth` gives each screen pixel the art pixels it lies **over**, each by the share of it that it covers:
+
+```
+low, high    = the screen pixel's span on the art grid
+share        = (high − floor(high)) / (high − low)      if the span crosses a border, else 0
+colour       = mix(art[floor(low)], art[floor(high)], share)       each way, in linear light
+```
+
+A screen pixel wholly inside one art pixel takes its colour untouched. One that straddles a border takes a mix in proportion. So every art pixel stays flat inside, the only smoothing is a band one screen pixel wide along the borders, and when the grid lines up with the screen there is none at all: the result is `presentArt`'s exactly. It is the box filter that the anti-aliased pixel-art samplers approximate, and the one t3ssel8r's [upscaling video](https://www.youtube.com/watch?v=d6tp43wZqps) arrives at with a smoothstep in place of the straight ramp.
+
+`--smooth-pixels` turns it on in the tile pipeline too, and `--no-smooth-pixels` off here.
+
+## What choosing it sets up
+
+`--pipeline deferred` brings its look with it, as `--pixel-art` does. Options after it adjust it.
+
+| Setting | Becomes | Why |
+| --- | --- | --- |
+| Pixel size | 4, if none was asked for | An art grid to draw on. |
+| Camera | Orthographic | One snap then holds every depth still. |
+| [Snapping](/art/grid#snapping) | On | Pans in whole art pixels. |
+| Palette | None | The look is full colour, with no dither. `--palette NAME` after it adds one. |
+| Shadows | On | They are most of the look. |
+| Ambient level | 0.35, unless one was given | The preset's 0.85 would leave the steps nothing to show. |
+
+It works at any pixel size. At `--pixel-size 1` the art grid is the screen, and the pass is cel shading with ink lines:
+
+<Frame caption="The cel show: the deferred pipeline at the screen's own resolution.">
+  <img src="/shows/cel.png" alt="A low-poly castle drawn at full resolution with flat tones of light and thin dark outlines" />
+</Frame>
+
+Under `--perspective` everything holds except that a snap can only pin one depth; the tile pipeline's [eye snap](/art/grid#under-a-perspective-camera) applies.
+
+## Measured
+
+GPU time from `--benchmark` on an Apple M5 at 960 x 720, summed over its four zoom levels with the camera moving, against the pixel-art preset in the tile pipeline:
+
+| Scene | Tile pipeline, preset | Deferred pipeline |
+| --- | --- | --- |
+| Castle | 9.5 ms | 6.5 ms |
+| Market | 7.8 ms | 6.7 ms |
+| Tavern | 14.8 ms | 13.4 ms |
+
+It is cheaper because the cull pass lights nothing, one surface is taken per pixel in place of three blended, and no pixel is matched against 256 palette colours. `shadePixels` itself reads nine shadow texels and four neighbours per art pixel.
+
+Steadiness, by the [diagnostics](/reference/diagnostics#shimmer-and-flicker):
+
+| | Tile pipeline, preset | Deferred pipeline |
+| --- | --- | --- |
+| `--flicker`, castle: pixels that change and change straight back in a slow turn | 0.082% | 0.060% |
+| `--flicker`, market | 1.00% | 0.56% |
+| `--shimmer`, castle: pixels that change other than by moving in a pan (with `--no-smooth-pixels`) | 0.01% | 0.08% |
+
+A step of light is a threshold, and a pixel near one could flip with every hair's breadth the camera moves. Under the snapped orthographic camera it does not, because between steps of the grid every pixel shows exactly the point it showed before. `--shimmer` counts any screen pixel whose value changed, so with `presentSmooth` on it counts every border as it slides; measure with `--no-smooth-pixels`.
+
+## What it does not do
+
+The look as t3ssel8r builds it has parts that belong to the scene, not to a pass over it, and those are not here.
+
+<AccordionGroup>
+  <Accordion title="Grass and leaves lit as the ground beneath them" icon="seedling">
+    His grass is sprites that take the terrain's position and normal and are shaded "as if they were the terrain", so a meadow is lit as one surface. Here grass is geometry like any other, each blade lit and outlined by itself, which is busy on the `meadow`. `--edge-shade 0 --edge-light 0` takes the lines off such a scene.
+  </Accordion>
+  <Accordion title="A palette per material" icon="palette">
+    He matches each pixel's brightness to its object's own ramp of colours, with whole ramps swapped for the time of day. Here a step of light is a multiple of the surface's colour, tinted in the shade.
+  </Accordion>
+  <Accordion title="Steps for turning and for moving things" icon="rotate">
+    Snapping holds a pan still. Turning the camera re-samples the whole picture, and an object that moves crosses the grid by parts of a pixel. The recreations quantise both (three.js's example turns the camera in steps of 9 degrees and snaps moving objects to the grid). Nothing here does.
+  </Accordion>
+  <Accordion title="Mirror reflections and screen-space weather" icon="water">
+    His water mirrors the scene with a second camera, and his dust and rain are layers of the final pass. The [water](/art/water-and-glass#water) here reflects by marching the depth buffer, and there is no weather.
+  </Accordion>
+</AccordionGroup>
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--pipeline deferred` | tiles | Draw with this pipeline, and set up its look. |
+| `--bands N` | 3 | The steps sunlight comes in, 1 to 8; 0 shades smoothly, with soft shadow edges. |
+| `--lamp-bands N` | 4 | The steps a lamp's light falls off in, 1 to 16; 0 for a smooth fall-off. |
+| `--edge-shade S` | 0.4 | How much darker an outline is, 0 to 1; 0 for none. |
+| `--edge-light S` | 0.3 | How much lighter a ridge is; 0 for none. |
+| `--crease-shade S` | 0.15 | How much darker an inside corner is; 0 for none. |
+| `--shade-color R,G,B` | 0.86,0.9,1 | The colour of the light in shade. |
+| `--shade-form S` | 0.15 | The share by which the light in shade rises towards the sun and falls away from it; 0 for one flat tone. |
+| `--smooth-pixels`, `--no-smooth-pixels` | on here, off in the tile pipeline | Present with art pixels blended over one screen pixel at their borders. |
+
+The sun, the lamps, shadows, the sky and every effect on the drawn image keep their own options: see the [options reference](/reference/options).
+
+## Sources
+
+- t3ssel8r, [YouTube channel](https://www.youtube.com/channel/UCIjUIjWig0r5DIixQrt6A3A): the videos' descriptions and his replies under them are where the method is described. He has published no code. [Subpixel Camera for a 3D Pixel Art Game Engine](https://www.youtube.com/watch?v=NutO1jzuVXU) (2020) gives the 640 x 360 target, the snapped camera and the shaded shadows; [Crafting a Better Shader for Pixel Art Upscaling](https://www.youtube.com/watch?v=d6tp43wZqps) (2023) the present filter.
+- Kody King, [Pixel Art 3D](https://github.com/KodyJKing/hello-threejs), which became three.js's [`RenderPixelatedPass`](https://threejs.org/examples/#webgl_postprocessing_pixel): the depth and normal edge pass most recreations start from.
+- David Holland, [3D Pixel Art Rendering](https://www.davidhol.land/articles/3d-pixel-art-rendering/): a Godot recreation, with the camera snap, the shift that undoes it on screen, and its lighting described.
+- `reports/t3ssel8r pixel art rendering.md` in the repository: what was read for this pipeline, with what each source does and does not say.
