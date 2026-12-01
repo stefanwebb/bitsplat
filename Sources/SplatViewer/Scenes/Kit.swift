@@ -12,6 +12,9 @@ extension SkinnedMesh {
     /// A floor of planks running along x, from `corner`, each its own length and shade.
     mutating func addPlanks(corner: SIMD3<Float>, across: Float, deep: Float, color: SIMD3<Float>, width: Float = 0.25,
                             dice: inout Dice, skin: Skin = rigid(0)) {
+        // Under the cracks between the planks, the dark of what is below them.
+        addBacking([corner + SIMD3(0, 0.002, 0), corner + SIMD3(across, 0.002, 0), corner + SIMD3(across, 0.002, deep), corner + SIMD3(0, 0.002, deep)],
+                   color: color * 0.7, awayFrom: corner - SkinnedMesh.y * 100, skin: skin)
         var row: Float = 0
         while row < deep - 1e-3 {
             let wide = min(width, deep - row)
@@ -34,6 +37,10 @@ extension SkinnedMesh {
     /// A floor of square flagstones or tiles from `corner`, in two colours, some of them mossy.
     mutating func addFlagstones(corner: SIMD3<Float>, across: Int, deep: Int, size: Float, _ first: SIMD3<Float>, _ second: SIMD3<Float>,
                                 mossy: Float = 0, moss: SIMD3<Float> = SIMD3(0.40, 0.55, 0.30), dice: inout Dice, skin: Skin = rigid(0)) {
+        // Under the joints between the stones, the bed they are laid in.
+        let far = SIMD3(Float(across) * size, 0.002, Float(deep) * size)
+        addBacking([corner + SIMD3(0, 0.002, 0), corner + SIMD3(far.x, 0.002, 0), corner + far, corner + SIMD3(0, 0.002, far.z)],
+                   color: (first + second) * 0.4, awayFrom: corner - SkinnedMesh.y * 100, skin: skin)
         for i in 0..<across {
             for j in 0..<deep {
                 let low = corner + SIMD3(Float(i) * size, 0.004, Float(j) * size)

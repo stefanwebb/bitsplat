@@ -185,6 +185,32 @@ extension SkinnedMesh {
         }
     }
 
+    /// A flat, convex face that only the triangle pipeline draws: what lies
+    /// just under a surface laid in pieces with gaps between them, and shows
+    /// through the gaps (see `SkinnedMesh.backing`).
+    mutating func addBacking(_ corners: [SIMD3<Float>], color: SIMD3<Float>, awayFrom inside: SIMD3<Float>, skin: Skin = rigid(0)) {
+        guard corners.count >= 3 else { return }
+        var corners = corners
+        var normal = SIMD3<Float>.zero
+        for (index, corner) in corners.enumerated() { normal += simd_cross(corner, corners[(index + 1) % corners.count]) }
+        guard simd_length(normal) > 1e-9 else { return }
+        let centre = corners.reduce(.zero, +) / Float(corners.count)
+        if simd_dot(normal, centre - inside) < 0 {
+            corners.reverse()
+            normal = -normal
+        }
+        let first = UInt32(backing.positions.count)
+        for corner in corners {
+            let (bones, weights) = skin(corner)
+            backing.positions.append(corner)
+            backing.colors.append(color)
+            backing.normals.append(simd_normalize(normal))
+            backing.bones.append(bones)
+            backing.weights.append(weights)
+        }
+        for index in 1..<(corners.count - 1) { backing.triangles.append(SIMD3(first, first + UInt32(index), first + UInt32(index) + 1)) }
+    }
+
     /// A thin sheet seen from both sides: two faces back to back.
     mutating func addFin(_ corners: [SIMD3<Float>], color: SIMD3<Float>, skin: Skin = rigid(0)) {
         addFace(corners, color: color, skin: skin)

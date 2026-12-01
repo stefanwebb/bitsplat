@@ -44,6 +44,25 @@ struct SkinnedMesh {
     var textures: [MeshTexture] = []
     var faceTextures: [Int32] = []              // per triangle: which of `textures`, or -1 for none; none where missing
     var uvs: [SIMD2<Float>] = []                // per vertex, for textured faces; may stop short where no face is textured
+    /// Faces that only the triangle pipeline draws (`--pipeline triangles`)
+    /// and that are never covered in splats: what closes a surface that was
+    /// modelled with gaps in it. Splats overlap their neighbours, so a floor
+    /// laid as separate flagstones with a crack between each is whole when
+    /// it is drawn as splats; drawn as triangles the cracks are open, and
+    /// show whatever is behind the floor. A backing face laid just under
+    /// such a surface closes it. They are kept apart from the mesh's own
+    /// vertices and triangles, so that nothing about the splats (their
+    /// number, their order, the model's bounds) changes by their being here.
+    var backing = Backing()
+
+    struct Backing {
+        var positions: [SIMD3<Float>] = []
+        var colors: [SIMD3<Float>] = []
+        var normals: [SIMD3<Float>] = []
+        var bones: [SIMD4<UInt32>] = []
+        var weights: [SIMD4<Float>] = []
+        var triangles: [SIMD3<UInt32>] = []     // into the arrays above
+    }
 
     /// The surface normal at each vertex: the normals of the triangles that
     /// meet there, averaged with each triangle's area as its weight. Vertices

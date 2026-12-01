@@ -252,6 +252,9 @@ func loadScene(for mode: String) throws -> SceneContent {
     }
     try content.install(in: renderer, side: gridSide, turned: turnedTime)
     content.pose(in: renderer, time: poseTime)
+    if !renderer.hasTriangles, renderer.options.pipeline == .triangles || renderer.options.compare == .triangles {
+        fail("\(content.name) is a cloud of splats with no mesh under it, so the triangle pipeline has nothing to draw. It draws .glb files and the built-in demos other than opal and galaxy.")
+    }
     return content
 }
 
@@ -638,6 +641,11 @@ if benchmark {
             }
             total += median(moving)
             let stats = renderer.statistics
+            if let triangles = renderer.trianglesDrawn {
+                // The triangle pipeline has no splats in view, tiles or tile entries to report.
+                print(String(format: "  %4.2fx  %8.2f               %8.2f        %9d triangles", zoom, median(moving), median(still), triangles))
+                continue
+            }
             print(String(format: "  %4.2fx  %8.2f               %8.2f        %9d  %4d  %10d", zoom, median(moving), median(still),
                          stats.visible, stats.tileSize, stats.entries))
         }

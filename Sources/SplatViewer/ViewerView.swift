@@ -68,6 +68,10 @@ final class ViewerView: MTKView, MTKViewDelegate {
         var lines = ["\(rate)", "\(splatCount.formatted()) splats", "\(visible.formatted()) on screen"]
         let instances = renderer.instanceCounts
         if instances.total > 1 { lines.append("\(instances.drawn) of \(instances.total) instances in view") }
+        if let triangles = renderer.trianglesDrawn {
+            lines[1] = "\(triangles.formatted()) triangles"
+            lines.remove(at: 2)
+        }
         if let texels = renderer.texelStatistics {
             lines[2] = "\(texels.texels.formatted()) texels on screen"
             lines.append("probes \(texels.side) texels a side, cell \(String(format: "%.3g", texels.cell)), \(texels.faces) faces redrawn")
@@ -303,6 +307,11 @@ final class ViewerView: MTKView, MTKViewDelegate {
             guard renderer.options.handleKey(key) else {
                 super.keyDown(with: event)
                 return
+            }
+            // A cloud of splats from a file has no mesh for the triangle pipeline: the key passes it over.
+            if !renderer.hasTriangles {
+                if renderer.options.pipeline == .triangles { _ = renderer.options.handleKey("`") }
+                if renderer.options.compare == .triangles || renderer.options.pipeline == .triangles { renderer.options.compare = nil }
             }
             showOptions = true
             updateStats()
