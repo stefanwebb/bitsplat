@@ -172,7 +172,8 @@ Explained on [The texel pipeline](/pipeline/texels).
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `--pipeline tiles\|texels\|deferred` | tiles | Which pipeline draws the frame: the tile rasteriser onto the screen's grid, cube-map probes whose texels are drawn as quads in the world, or [unlit surfaces lit and outlined pixel by pixel](#the-deferred-pipeline). |
+| `--pipeline tiles\|texels\|deferred\|triangles` | tiles | Which pipeline draws the frame: the tile rasteriser onto the screen's grid, cube-map probes whose texels are drawn as quads in the world, [unlit surfaces lit and outlined pixel by pixel](#the-deferred-pipeline), or [the scene's meshes as triangles, with no splats](#the-triangle-pipeline). |
+| `--compare PIPELINE` | off | Draw the frame twice from one camera, each half the width: `--pipeline`'s picture on the left, this pipeline's on the right. |
 | `--probe-size TEXELS` | from the pixel size, at most 1024 | Texels along the edge of a probe's face, 64 to 2048. |
 | `--probe-cell RADII` | a tenth of the camera's distance | The side of a cell of the grid the stable probe stands on, in scene radii. |
 | `--probe-fade FRAMES` | 30 | Frames a cross-fade between grid probes lasts at least; 0 changes over at once. |
@@ -194,6 +195,16 @@ Explained on [The deferred pipeline](/pipeline/deferred).
 | `--crease-shade S` | 0.15 | How much darker an inside corner is; 0 for none. |
 | `--shade-color R,G,B` | 0.86,0.9,1 | The colour of the light in shade. |
 | `--shade-form S` | 0.15 | The share by which the light in shade rises towards the sun and falls away from it. |
+
+## The triangle pipeline
+
+Explained on [The triangle pipeline](/pipeline/triangles). The deferred pipeline's options above apply to it too.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--pipeline triangles` | tiles | Draw the scene's meshes through the GPU's rasteriser, with no splats, and light and outline the pixels as the deferred pipeline does. Sets up the same look. Not for clouds of splats (`.ply`, `.splat`, `.spz`, `opal`, `galaxy`), which have no mesh. |
+| `--triangle-samples 1\|2\|4` | 4 | Samples to an art pixel in a second drawing of the meshes, from which a pixel takes what its centre missed and stands clearly in front: a rope thinner than a pixel is then a line, not dots. 1 for centres only. |
+| `--open-cracks` | closed | Leave hairline cracks between faces that do not quite meet as they are drawn. |
 
 It ignores `--lit`, `--no-lit`, `--ramps`, `--hue-shift`, `--top-k`, `--outlines`, `--creases`, `--part-lines`, `--metallic`, `--clearcoat` and `--anisotropy`, and always draws hard-edged splats with the depth test.
 
@@ -317,7 +328,8 @@ Explained on [Finishing effects](/art/finishing).
     | `V` | View |
     | `W`, `B` | Reorder window; depth key bits |
     | `\` | Orthographic camera |
-    | `` ` `` | Pipeline: tiles, texels, deferred |
+    | `` ` `` | Pipeline: tiles, texels, deferred, triangles |
+    | `'` | Side by side: splats against triangles |
   </Accordion>
   <Accordion title="Pixel art" icon="palette">
     | Key | Option |

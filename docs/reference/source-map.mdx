@@ -19,6 +19,8 @@ icon: "folder-tree"
     <Tree.File name="TexelSplat.metal" />
     <Tree.File name="Deferred.swift" />
     <Tree.File name="Deferred.metal" />
+    <Tree.File name="Triangles.swift" />
+    <Tree.File name="Triangles.metal" />
     <Tree.File name="RenderOptions.swift" />
     <Tree.File name="PixelArt.swift" />
     <Tree.File name="Effects.swift" />
@@ -47,9 +49,11 @@ icon: "folder-tree"
 | `ShaderCommon.h` | What the shader files share: colour spaces, palette matching, noise, the sky, and the lamps and bounce light that both the cull pass and the deferred pipeline light with. |
 | `GPUSort.swift` | `RadixSorter`, and `CountState`, the count that lives on the GPU. |
 | `TexelSplat.swift` | The [texel pipeline](/pipeline/texels)'s own half: `TexelOptions`, and `TexelSplatter`, which keeps the probes' cube maps, places the grid probe, decides which faces are out of date and encodes the passes that put texels on screen. `Renderer.drawTexels` drives it and draws the faces. |
-| `TexelSplat.metal` | The texel pipeline's kernels, and its vertex and fragment functions: the only ones in the renderer. |
+| `TexelSplat.metal` | The texel pipeline's kernels, and its vertex and fragment functions. |
 | `Deferred.swift` | The [deferred pipeline](/pipeline/deferred)'s own half: `DeferredOptions`, what choosing the pipeline sets up, the options a frame of it is drawn with, and the uniforms of the pass that lights the pixels. `Renderer.encodeFrame` encodes that pass. |
 | `Deferred.metal` | `shadePixels`, which lights and outlines every art pixel, and `presentSmooth`, the anti-aliased present. |
+| `Triangles.swift` | The [triangle pipeline](/pipeline/triangles)'s own half: `TriangleRasteriser`, which uploads each mesh as corners in runs and encodes the render passes that draw the scene, the sun's and the lamps' shadow maps and the bounce probes from it. `Renderer.encodeTriangles` drives it. |
+| `Triangles.metal` | The triangle pipeline's vertex and fragment functions, the kernels that turn its shadow maps into the buffers the shading pass reads, `triangleBounce`, `takeNearer`, `closeCracks`, and `joinHalves` for `--compare`. |
 
 ### Options
 
@@ -102,6 +106,7 @@ Outside the target, `tools/make_sample.py` generates the sample model in all thr
 | Start-up | `blueNoiseRanks` | `Effects.metal` |
 | Texel pipeline | `captureFace`, `texelReset`, `texelCull`, `texelClamp`; `texelVertex`, `texelFragment`, `backdropVertex`, `backdropFragment` | `TexelSplat.metal` |
 | Deferred pipeline | `shadePixels`, after the repairs and before the sky | `Deferred.metal` |
+| Triangle pipeline | Render passes before every kernel (`triangleVertex` and `triangleFragment` onto the grid; the shadow and lamp passes), then `takeNearer` and `closeCracks` before `shadePixels` | `TriangleRasteriser.encode` in `Triangles.swift`, `Renderer.encodeTriangles`, `Triangles.metal` |
 
 ## Structures that must match
 
@@ -121,6 +126,7 @@ Swift and Metal each declare the records they share, and nothing checks that the
 | `Finish`, `Sky`, `Grade` | `FinishUniforms`, `SkyUniforms`, `GradeUniforms` | `Effects.swift` |
 | `TexelFrame`, `Capture`, `DrawArguments` | `TexelFrame`, the pair of vectors in `encodeCapture`, `MTLDrawPrimitivesIndirectArguments` | `TexelSplat.swift` |
 | `Deferred`, `SmoothPresent` | `DeferredUniforms`, `PresentUniforms` | `Deferred.swift`, `PixelArt.swift` |
+| `TriangleCorner`, `TriangleFrame`, `TriangleInstance`, `TriangleMaterial`, `TriangleBounce` | the same names | `Triangles.swift` |
 
 <Warning>
   A mismatch does not fail to compile. It shows up as garbage in whatever field follows the one that moved. `--verify-sort` and a snapshot are the quickest checks after touching a shared structure.
@@ -145,7 +151,7 @@ The same holds for a handful of constants (`TILE_SIDE`, `SORT_GROUP`, `OCCLUSION
     Write a kernel in `Effects.metal` that takes the scene's colour, depth and normal and writes a spare colour texture, with `Finish` as its uniforms. Add its settings to `EffectOptions` and include them in `active` (and in `needsSurface` if it reads depth). Run it with `runEffect` in `draw`, at the point in the [fixed order](/pipeline/frame#image-passes) where it belongs: before the palette if it should be matched to it, after if it should not.
   </Accordion>
   <Accordion title="Something that lights a surface" icon="lightbulb">
-    Light is worked out in two places: `projectSplat` in `Shaders.metal` lights each splat for the tile and texel pipelines, and `shadePixels` in `Deferred.metal` lights each art pixel for the [deferred pipeline](/pipeline/deferred). A new kind of light or material goes into both. What the two can share belongs in `ShaderCommon.h`, where the lamps and bounce light are; in `projectSplat`, keep it behind `!deferred`, so that the deferred pipeline's splats stay unlit.
+    Light is worked out in two places: `projectSplat` in `Shaders.metal` lights each splat for the tile and texel pipelines, and `shadePixels` in `Deferred.metal` lights each art pixel for the [deferred pipeline](/pipeline/deferred) and the [triangle pipeline](/pipeline/triangles). A new kind of light or material goes into both. What the two can share belongs in `ShaderCommon.h`, where the lamps and bounce light are; in `projectSplat`, keep it behind `!deferred`, so that the deferred pipeline's splats stay unlit.
   </Accordion>
   <Accordion title="A built-in scene" icon="mountain-sun">
     Build a `SkinnedMesh` from the helpers in `Demos.swift` and the props in `Scenes/Kit.swift`, wrap it in a `BoundModel`, and return a `DemoModel` with a pose function. The scene's own options go in its `SceneDefaults`.

@@ -5,7 +5,7 @@ description: "A second pipeline, chosen with --pipeline texels: the scene is dra
 icon: "cube"
 ---
 
-`bitsplat` has three pipelines. The **tile pipeline**, which the rest of this documentation describes, draws the scene straight onto the screen's grid. (The [deferred pipeline](/pipeline/deferred) is the tile pipeline with the lighting moved from the splats to the pixels.) The **texel pipeline** is Texel Splatting ([Ebert, 2026](https://arxiv.org/abs/2603.14587); [reference implementation](https://github.com/dylanebert/texel-splatting)) over a scene of splats. It is chosen with `--pipeline texels`, or the `` ` `` key in the window.
+`bitsplat` has four pipelines. The **tile pipeline**, which the rest of this documentation describes, draws the scene straight onto the screen's grid. (The [deferred pipeline](/pipeline/deferred) is the tile pipeline with the lighting moved from the splats to the pixels, and the [triangle pipeline](/pipeline/triangles) is the deferred pipeline with the scene's meshes drawn in place of its splats.) The **texel pipeline** is Texel Splatting ([Ebert, 2026](https://arxiv.org/abs/2603.14587); [reference implementation](https://github.com/dylanebert/texel-splatting)) over a scene of splats. It is chosen with `--pipeline texels`, or the `` ` `` key in the window.
 
 ```sh
 swift run -c release SplatViewer --demo castle --pixel-art --pipeline texels

@@ -62,7 +62,7 @@ The technique became widely known in 2023 through the paper *3D Gaussian Splatti
   </Card>
 </Columns>
 
-There are three ways from a scene to a picture. The tile pipeline, the default, lights every splat and draws onto the screen's own grid. The [texel pipeline](/pipeline/texels) (`--pipeline texels`) draws the scene into cube maps round fixed points and puts their texels on screen as quads standing in the world, which keeps the pixels of a perspective view on the surfaces they belong to as the camera moves. The [deferred pipeline](/pipeline/deferred) (`--pipeline deferred`) draws the scene unlit and then lights each art pixel in flat steps and outlines it, for the full-colour, hard-shadowed look of t3ssel8r's 3D pixel art.
+There are four ways from a scene to a picture. The tile pipeline, the default, lights every splat and draws onto the screen's own grid. The [texel pipeline](/pipeline/texels) (`--pipeline texels`) draws the scene into cube maps round fixed points and puts their texels on screen as quads standing in the world, which keeps the pixels of a perspective view on the surfaces they belong to as the camera moves. The [deferred pipeline](/pipeline/deferred) (`--pipeline deferred`) draws the scene unlit and then lights each art pixel in flat steps and outlines it, for the full-colour, hard-shadowed look of t3ssel8r's 3D pixel art. The [triangle pipeline](/pipeline/triangles) (`--pipeline triangles`) draws that same look from the scenes' meshes with no splats, through the GPU's own rasteriser, and `--compare` puts any two pipelines side by side.
 
 Why splats for pixel art? Hand-drawn pixel art is slow to make and fixed to the angles it was drawn from. Drawing it from 3D models removes both limits, but triangles and textures drawn on a coarse grid tend to shimmer and lose their shapes. A splat is a simpler thing: one flat colour on one small piece of surface. It suits a palette, it can be merged with its neighbours when it gets smaller than a pixel, and every pixel knows which piece of surface it is showing. Those properties are what the pixel-art passes are built on.
 
@@ -210,6 +210,29 @@ Every picture here is a **show**: a scene built into the package, generated in c
     </Columns>
 
     Any scene can be drawn this way: `--pipeline deferred` after a `--demo` or a `--show`.
+  </Tab>
+  <Tab title="As triangles">
+    The [triangle pipeline](/pipeline/triangles): no splats. The meshes the splats are laid on are drawn by the GPU's rasteriser and lit by the same pass, to compare the two ways of drawing.
+
+    <Columns cols={2}>
+      <Card title="A market square" img="/shows/triangles.png">
+        The market's 61,170 triangles, where the other pipelines draw 3.4 million splats.
+
+        `--show triangles`
+      </Card>
+      <Card title="Side by side" img="/shows/side-by-side.png">
+        The shrine from one camera: splats on the left, triangles on the right.
+
+        `--show side-by-side`
+      </Card>
+      <Card title="Thin lines" img="/shows/thin-lines.png">
+        Rigging and oars thinner than an art pixel, kept as lines by four samples to a pixel.
+
+        `--show thin-lines`
+      </Card>
+    </Columns>
+
+    Any built-in scene or `.glb` file can be drawn this way: `--pipeline triangles`, or `--pipeline deferred --compare triangles` for both at once.
   </Tab>
   <Tab title="Without the pixels">
     The pixel-art finish is optional. These are the same kind of scene at the screen's own resolution, with soft-edged splats.
