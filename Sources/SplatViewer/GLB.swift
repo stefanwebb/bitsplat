@@ -200,6 +200,21 @@ struct GLBScene {
 
     func index(named name: String) -> Int? { nodes.firstIndex { $0.name == name } }
 
+    /// Where a node's own origin is at rest, in the model's units.
+    func origin(of node: Int) -> SIMD3<Float> {
+        guard rest.indices.contains(node) else { return .zero }
+        return SIMD3(rest[node].columns.3.x, rest[node].columns.3.y, rest[node].columns.3.z)
+    }
+
+    /// A node and every node under it.
+    func family(of node: Int) -> [Int] {
+        nodes.indices.filter { index in
+            var at: Int? = index, depth = 0
+            while let here = at, depth < 64 { if here == node { return true }; at = nodes[here].parent; depth += 1 }
+            return false
+        }
+    }
+
     /// Where each node is in the world, given each one's place in its parent.
     private func world(_ locals: [simd_float4x4]) -> [simd_float4x4] {
         var placed = [simd_float4x4?](repeating: nil, count: nodes.count)

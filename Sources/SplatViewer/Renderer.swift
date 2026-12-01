@@ -207,6 +207,9 @@ final class Renderer {
         let vertexCount: Int
         let boneCount: Int
         var pose: [simd_float4x4]               // one matrix per bone
+        var given: [simd_float4x4] = []         // the pose as it was set, before its rigid parts were put on the art grid
+        var parts: [BoundModel.RigidPart] = []  // the rigid parts, and where each was last put
+        var steps: [PartStep] = []
         var stale = true                        // the splat buffer does not match the pose yet
         var unskinned = true                    // nor do the posed vertices, which the triangle pipeline draws
         var whole = true                        // and every splat is to be rebuilt, not only those whose bones have moved
@@ -769,7 +772,9 @@ final class Renderer {
                                    posed: try makeBuffer(vertices.count * MemoryLayout<SIMD4<Float>>.stride),
                                    posedNormals: try makeBuffer(vertices.count * MemoryLayout<SIMD4<Float>>.stride),
                                    vertexCount: vertices.count, boneCount: mesh.boneCount,
-                                   pose: [simd_float4x4](repeating: matrix_identity_float4x4, count: mesh.boneCount)))
+                                   pose: [simd_float4x4](repeating: matrix_identity_float4x4, count: mesh.boneCount),
+                                   given: [simd_float4x4](repeating: matrix_identity_float4x4, count: mesh.boneCount),
+                                   parts: model.rigidParts, steps: [PartStep](repeating: PartStep(), count: model.rigidParts.count)))
             let bounds = model.bounds
             // A bound splat's covariance is J C J^T; its trace follows from the triangle's edges.
             func trace(_ splat: BoundSplat) -> Float {
@@ -875,11 +880,116 @@ final class Renderer {
             assertionFailure("setPose needs one matrix per bone of an existing bound model")
             return
         }
+        skinned[index].given = pose
+        take(pose, forBound: index)
+    }
+
+    private func take(_ pose: [simd_float4x4], forBound index: Int) {
         skinned[index].pose = pose
         skinned[index].stale = true
         skinned[index].unskinned = true
         models[skinned[index].model].poseVersion += 1
         sceneVersion += 1
+    }
+
+    // MARK: Rigid parts on the art grid
+
+    /// Where a rigid part was last put: the art pixel its pivot is on,
+    /// counted from the pixel the scene's centre is on, its turning as whole
+    /// steps about each axis, with the size of a step as a power of the
+    /// square root of two, and under a perspective camera its distance as
+    /// whole steps of the same size, in the distance's logarithm.
+    private struct PartStep {
+        var pixel = SIMD2<Float>.zero
+        var turn = SIMD3<Float>.zero
+        var octave: Float = 0
+        var depth: Float = 0
+        var known = false
+    }
+
+    /// The nearest whole number, but the one it was last time for as long as
+    /// that is within three quarters: a part that sits halfway between two
+    /// pixels must not jump to and fro between them.
+    private static func whole(_ value: Float, last: Float, known: Bool) -> Float {
+        known && abs(value - last) <= 0.75 ? last : value.rounded()
+    }
+
+    /// Puts every model's rigid parts on the art grid for this frame's
+    /// camera (`--snap-objects`, `--snap-turns`), or back where their poses
+    /// have them if `on` is false. `origin` is the art pixel the scene's
+    /// centre is on, which a snapped camera keeps whole: counted from there,
+    /// a pan leaves every part on the pixel it was on.
+    private func placeParts(camera: Camera, uniforms: Uniforms, origin: SIMD2<Float>, on: Bool) {
+        let places = on && options.pixel.snapObjects, turns = on && options.pixel.snapTurns
+        for index in skinned.indices where !skinned[index].parts.isEmpty {
+            let item = skinned[index]
+            var pose = item.given
+            let placed = instances.filter { $0.model == item.model }
+            // (A model drawn in several places would need a pose for each.)
+            if places || turns, placed.count == 1, pose.count == item.boneCount {
+                let modelView = camera.viewMatrix * placed[0].transform
+                let stretch = placed[0].transform.linear.largestStretch
+                var turned = [simd_float3x3](repeating: matrix_identity_float3x3, count: item.parts.count)
+                for (number, part) in item.parts.enumerated() where pose.indices.contains(part.frame) {
+                    let motion = pose[part.frame]
+                    let columns = motion.linear.columns
+                    guard simd_length(columns.0) > 1e-6, simd_length(columns.1) > 1e-6, simd_length(columns.2) > 1e-6 else { continue }
+                    let rotation = simd_float3x3(simd_normalize(columns.0), simd_normalize(columns.1), simd_normalize(columns.2))
+                    turned[number] = rotation
+                    let at = motion * SIMD4(part.pivot, 1), seen = modelView * at
+                    let depth = uniforms.ortho > 0 ? uniforms.ortho : -seen.z
+                    guard depth > uniforms.near else { continue }
+                    var step = item.steps[number]
+                    var change = matrix_identity_float4x4          // what is done to the part where its pose has it
+                    // A step moves the part's rim by about one art pixel:
+                    // that is its size in radians, and as a share of the
+                    // part's distance. It goes in half octaves, so that it
+                    // does not creep as the part nears the camera.
+                    let across = max(part.radius * stretch * uniforms.focal / depth, 1)
+                    step.octave = Renderer.whole(-2 * log2(across), last: step.octave, known: step.known)
+                    let size = pow(2, step.octave / 2)
+                    if turns {
+                        // Its turning from rest, or from the part it is on, as a vector along the axis.
+                        let base = part.within.flatMap { turned.indices.contains($0) && $0 < number ? turned[$0] : nil } ?? matrix_identity_float3x3
+                        var own = simd_quatf(base.transpose * rotation)
+                        if own.real < 0 { own = simd_quatf(vector: -own.vector) }
+                        let sine = simd_length(own.imag), angle = 2 * atan2(sine, own.real)
+                        let vector = sine > 1e-7 ? own.imag / sine * angle : .zero
+                        step.turn = SIMD3(Renderer.whole(vector.x / size, last: step.turn.x, known: step.known),
+                                          Renderer.whole(vector.y / size, last: step.turn.y, known: step.known),
+                                          Renderer.whole(vector.z / size, last: step.turn.z, known: step.known))
+                        let stepped = step.turn * size, through = simd_length(stepped)
+                        turned[number] = base * (through > 0 ? simd_float3x3(simd_quatf(angle: through, axis: stepped / through)) : matrix_identity_float3x3)
+                        change = simd_float4x4(simd_quatf(turned[number] * rotation.transpose))
+                    }
+                    var pivot = SIMD3(at.x, at.y, at.z)
+                    if places, part.within == nil {
+                        let pixel = uniforms.focal * SIMD2(seen.x * uniforms.stretch, seen.y) / depth + uniforms.shift - origin
+                        step.pixel = SIMD2(Renderer.whole(pixel.x, last: step.pixel.x, known: step.known),
+                                           Renderer.whole(pixel.y, last: step.pixel.y, known: step.known))
+                        let off = step.pixel - pixel
+                        var moved = SIMD3(off.x / uniforms.stretch, off.y, 0) * (depth / uniforms.focal)
+                        if uniforms.ortho == 0 {
+                            // Nearer is larger: the part comes and goes in
+                            // steps too, each of which grows or shrinks it
+                            // by a pixel at the rim. It is slid along its
+                            // own line of sight, which leaves its pixel be.
+                            step.depth = Renderer.whole(log(depth) / size, last: step.depth, known: step.known)
+                            let stepped = exp(step.depth * size) / depth
+                            moved = (SIMD3(seen.x, seen.y, seen.z) + moved) * stepped - SIMD3(seen.x, seen.y, seen.z)
+                        }
+                        pivot += modelView.linear.inverse * moved
+                    }
+                    step.known = true
+                    skinned[index].steps[number] = step
+                    if !turns && part.within != nil { continue }
+                    // Turned about the pivot where the pose has it, and then moved to where the pivot goes.
+                    change = .translation(pivot) * change * .translation(-SIMD3(at.x, at.y, at.z))
+                    for bone in part.bones where pose.indices.contains(bone) { pose[bone] = change * pose[bone] }
+                }
+            }
+            if pose != item.pose { take(pose, forBound: index) }
+        }
     }
 
     /// Encodes the passes that bring every re-posed model's splats up to
@@ -1573,7 +1683,7 @@ final class Renderer {
         // whole pixel and the part of a pixel left over. Drawing with the
         // image shifted by minus the leftover puts the centre on the whole
         // pixel; presenting slides it back.
-        var anchor = SIMD2<Int32>.zero, leftover = SIMD2<Float>.zero
+        var anchor = SIMD2<Int32>.zero, leftover = SIMD2<Float>.zero, centrePixel = SIMD2<Float>.zero
         // (A probe's face has no anchor: its patterns are laid out from the
         // face's own corner, the same wherever the scene falls on it and
         // whichever part of the face is drawn.)
@@ -1583,6 +1693,7 @@ final class Renderer {
             if -centre.z > uniforms.near {
                 let at = uniforms.focal * SIMD2(centre.x * uniforms.stretch, centre.y) / (uniforms.ortho > 0 ? uniforms.ortho : -centre.z) + uniforms.shift
                 let whole = at.rounded(.toNearestOrEven)
+                centrePixel = whole
                 // In texel coordinates: x across, y down, from the grid's corner.
                 anchor = SIMD2(Int32(whole.x + size.x / 2), Int32(size.y / 2 - whole.y))
                 if pixel.snap {
@@ -1609,6 +1720,8 @@ final class Renderer {
                 }
             }
         }
+        // The scene's rigid parts go on the grid too, now that the grid is where it will be.
+        placeParts(camera: camera, uniforms: uniforms, origin: centrePixel, on: onArtGrid && probe == nil && gBuffer == nil)
         // Supersampling: the scene is drawn at twice the art grid's
         // resolution and resolved to it afterwards (see resolveFine).
         // Everything after that works at the art grid's own resolution.

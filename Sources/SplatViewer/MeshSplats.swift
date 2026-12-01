@@ -2,6 +2,19 @@ import Foundation
 import simd
 
 /// A triangle mesh whose vertices follow bones: the carrier for bound splats.
+extension SkinnedMesh {
+    /// How far the vertices that any of `bones` moves reach from a point, in the rest pose.
+    func reach(of bones: [Int], from point: SIMD3<Float>) -> Float {
+        let wanted = Set(bones.map { UInt32($0) })
+        var most: Float = 0
+        for vertex in positions.indices where vertex < self.bones.count {
+            let own = self.bones[vertex], weight = vertex < weights.count ? weights[vertex] : SIMD4(1, 0, 0, 0)
+            if (0..<4).contains(where: { weight[$0] > 0 && wanted.contains(own[$0]) }) { most = max(most, simd_distance(positions[vertex], point)) }
+        }
+        return most
+    }
+}
+
 struct SkinnedMesh {
     var positions: [SIMD3<Float>] = []
     var colors: [SIMD3<Float>] = []             // per vertex, display space
@@ -169,6 +182,30 @@ struct BoundModel {
     /// not, its triangles all face outwards and splats that face away from
     /// the camera can be skipped.
     var doubleSided = false
+    /// The parts of the model that move as rigid things: a ship on a swell,
+    /// a sail on its mast. On the art grid a part that drifts by less than a
+    /// pixel a frame has its shallow edges crawl, each stair sliding along
+    /// as the edge crosses the rows. The renderer can instead put each part
+    /// where it belongs to the nearest whole art pixel, and turn it in
+    /// steps of a pixel at its rim, so that it holds still and then moves
+    /// all at once (`--snap-objects`, `--snap-turns`). A part that is on
+    /// another comes after it in the list.
+    var rigidParts: [RigidPart] = []
+
+    struct RigidPart {
+        /// Every bone that goes where the part goes, those of the parts on it included.
+        var bones: [Int]
+        /// The bone whose motion is the part's own.
+        var frame: Int
+        /// A point of the part in the rest pose: the one put on a whole
+        /// pixel, and the one it is turned about.
+        var pivot: SIMD3<Float>
+        /// How far the part reaches from its pivot, which sets the size of a step of turning.
+        var radius: Float
+        /// The part this one is on, if any, as an index into the list. Such
+        /// a part is carried by the other and only its turning on it is stepped.
+        var within: Int? = nil
+    }
 
     /// Covers a mesh with splats, at several levels of detail: the first at
     /// `spacing`, each further one at twice the spacing of the one before,

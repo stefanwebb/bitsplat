@@ -94,6 +94,29 @@ Measured with `--shimmer` on a slow pan at 960 x 600, as the share of drawn pixe
 
 Over all frames the change is 3 to 15% less, not more: what used to creep now happens on the steps. `--no-eye-snap` goes back to shifting the image.
 
+### Moving objects
+
+Snapping the camera does nothing for a thing that moves by itself. The trireme rides its swell by less than two art pixels in four seconds, about a fiftieth of a pixel a frame. Its sail's top and bottom edges lie at a slope of one row in five columns, so every fifth of a pixel the ship rises slides each stair of those edges one column along. The edges crawl the whole time, under either camera.
+
+A scene can say which of its parts move as rigid things (`BoundModel.rigidParts`: a set of bones, the bone whose motion is the part's own, a pivot, and how far the part reaches from it). Each frame, once the grid is where it will be, the renderer moves those bones before the mesh is skinned, so every pipeline draws the result:
+
+- **`--snap-objects`** puts each part's pivot on the nearest whole art pixel, counted from the scene's anchor so that a pan carries it along. Under a perspective camera the part's distance goes in steps too, each of which grows or shrinks it by about a pixel at its rim.
+- **`--snap-turns`** turns each part in steps of about one art pixel at its rim. A part that is on another, as the sail is on the ship, is carried by it, and only its turning on it is stepped.
+
+A part stays where it was last put until it is three quarters of a step away, so one that sits halfway between two pixels does not jump to and fro. Both options are on in the preset and in the deferred and triangle pipelines; `--no-snap-objects` and `--no-snap-turns` turn them off, and `S` in the window goes round off, the camera, objects, and their turning.
+
+Measured on the trireme's sail under a perspective camera held still, over six seconds (360 frames), as the frames in which any pixel of the sail's outline changes:
+
+| | Frames in which the outline changes |
+| --- | --- |
+| Neither | 309 |
+| `--snap-objects` | 277 |
+| `--snap-objects --snap-turns` | 41 |
+
+The sail is far from the ship's pivot, so the ship's rolling moves it more than its rising does, and placing alone gains little there. With both, the outline holds still and then moves all at once, about four times a second. The number of pixels that change is the same as before (about 120 a second): they change together, which reads as a drawn frame, where one or two a frame read as shimmer.
+
+Only the trireme declares its parts so far. A model that bends (a figure, a flag) has no rigid motion to step; [`--step-fps`](/art/finishing) steps the whole scene's clock instead.
+
 ## Supersampling
 
 `--supersample` draws the scene at twice the art grid's resolution and resolves each art pixel from its 2 x 2 samples in `resolveFine`. Plain averaging would make edge pixels a blend of two surfaces, which a palette then matches to some unrelated entry. So the resolve treats edges differently.
@@ -146,6 +169,8 @@ The last pass puts the grid on the target. One of four kernels runs, one thread 
 | `--pixel-aspect A` | 1 | Art pixels A times as wide as tall. |
 | `--snap`, `--no-snap` | off | Pin the scene's centre to a whole art pixel; `--no-snap` turns it off after the preset. |
 | `--no-eye-snap` | on | Under a perspective camera, snap by shifting the image, not by moving the eye. |
+| `--snap-objects`, `--no-snap-objects` | off; on in the preset | Put each rigid part a scene declares on a whole art pixel. |
+| `--snap-turns`, `--no-snap-turns` | off; on in the preset | Turn each rigid part in steps of a pixel at its rim. |
 | `--smooth-pixels`, `--no-smooth-pixels` | off; on in the deferred pipeline | Blend one screen pixel at each art pixel's border when presenting. |
 | `--supersample`, `--no-supersample` | off | Draw at twice the grid and resolve by vote; `--no-supersample` turns it off after a scene's defaults. |
 | `--fill-holes` | off | Fill pinholes between splats. |

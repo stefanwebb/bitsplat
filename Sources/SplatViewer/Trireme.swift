@@ -250,6 +250,16 @@ extension LowPoly {
 
         var model = BoundModel(mesh: mesh, spacing: 0.04, reach: 1.02)
         model.framing = (SIMD3(0, 1.1, 0), 4.4)             // the ship, not the whole sea
+        // The ship is one rigid thing on the swell, oars and all, and its
+        // sail another that stirs on it. Both drift by less than an art
+        // pixel a frame, so the renderer is told of them: it can move the
+        // ship in whole pixels, and turn each in steps.
+        let afloatBones = Array(0..<still), keel = SIMD3<Float>(0, level, 0)
+        model.rigidParts = [.init(bones: afloatBones, frame: root, pivot: keel, radius: mesh.reach(of: afloatBones, from: keel))]
+        if let sail {
+            let cloth = ship.family(of: sail), yard = ship.origin(of: sail)
+            model.rigidParts.append(.init(bones: cloth, frame: sail, pivot: yard, radius: mesh.reach(of: cloth, from: yard), within: 0))
+        }
         var demo = DemoModel(name: "trireme", model: model, isAnimated: true) { time in
             var bones = [simd_float4x4](repeating: matrix_identity_float4x4, count: firstCloud + clouds.count)
             guard let time else { return bones }
