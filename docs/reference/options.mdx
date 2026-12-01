@@ -160,6 +160,8 @@ Explained on [The art grid](/art/grid).
 | `--pixels-high N` | off | The picture is N art pixels high. |
 | `--pixel-aspect A` | 1 | Art pixels A times as wide as tall. |
 | `--snap`, `--no-snap` | off | Pin the scene's centre to a whole art pixel; `--no-snap` turns it off after the preset. |
+| `--snap-objects`, `--no-snap-objects` | off; on in the preset | Put each rigid part a scene declares on a whole art pixel, so that it moves a pixel at a time. See [Moving objects](/art/grid#moving-objects). |
+| `--snap-turns`, `--no-snap-turns` | off; on in the preset | Turn each rigid part in steps of a pixel at its rim. |
 | `--no-eye-snap` | on | Under a perspective camera, snap by shifting the image, not by moving the eye. |
 | `--smooth-pixels`, `--no-smooth-pixels` | off; on in the deferred pipeline | Present with art pixels flat inside and blended over one screen pixel at their borders, so that a snapped pan slides smoothly. |
 | `--supersample`, `--no-supersample` | off | Draw at twice the grid and resolve edges by vote; `--no-supersample` turns it off after a scene's defaults. |
@@ -339,7 +341,7 @@ Explained on [Finishing effects](/art/finishing).
     | `E`, `Q` | Hard edges; square splats |
     | `T`, `J`, `I` | Winner takes all; depth test; top-k |
     | `M`, `U` | Ramps; hue shift |
-    | `S`, `Y` | Snapping; hysteresis |
+    | `S`, `Y` | Snapping (off, the camera, objects, their turning); hysteresis |
     | `O` | Outlines |
     | `C`, `9` | Palette; mood |
     | `D` | Dither |
