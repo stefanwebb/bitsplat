@@ -96,6 +96,13 @@ struct PixelArtOptions: Equatable {
     var eyeSnap = true
     /// Put every splat's centre on the centre of the art pixel it falls in.
     var snapSplats = false
+    /// Put each of a scene's rigid parts (`BoundModel.rigidParts`) where it
+    /// belongs to the nearest whole art pixel, so that a thing drifting
+    /// slowly holds still and then moves a pixel all at once, instead of its
+    /// edges crawling.
+    var snapObjects = false
+    /// Turn each rigid part in steps of about one art pixel at its rim.
+    var snapTurns = false
     /// Enlarge the art grid onto the screen with art pixels flat inside and
     /// blended over one screen pixel at their borders, instead of each
     /// screen pixel taking the one art pixel its centre falls in. Sliding
@@ -312,6 +319,8 @@ struct PixelArtOptions: Equatable {
         options.topK = 3
         options.palette = .u7
         options.snap = true
+        options.snapObjects = true
+        options.snapTurns = true
         options.hysteresis = true
         return options
     }
@@ -336,7 +345,7 @@ struct PixelArtOptions: Equatable {
          "Q  splat shape \(splatShape.rawValue)",
          "M  colour ramps \(ramps ? "\(rampColors) x \(rampSteps) shades" : "off")",
          "U  hue shift \(hueShift > 0 ? String(format: "%.0f°", hueShift) : "off")",
-         "S  snap to grid \(snap ? "on" : "off")",
+         "S  snap to grid \(snap ? "on" : "off")\(snapObjects ? snapTurns ? ", objects and their turning too" : ", objects too" : snapTurns ? ", objects' turning too" : "")",
          "O  outlines \(creases ? "and creases" : outlines ? "on" : "off")",
          "C  palette \(palette.rawValue)\(palette == .model ? ", \(paletteSize) colours" : "")",
          "D  dither \(dither > 0 ? String(format: "%.2f", dither) : "off")",
@@ -344,7 +353,7 @@ struct PixelArtOptions: Equatable {
          "Y  palette hysteresis \(hysteresis ? "on" : "off")"]
     }
 
-    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--pixels-high N] [--pixel-aspect A] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--splat-shape circle|square|diamond|hexagon|triangle|star|cross] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--no-snap] [--no-eye-snap] [--snap-splats] [--smooth-pixels] [--no-smooth-pixels] [--palette none|model|pico8|sweetie16|gameboy|hercules|hercules-amber|cga|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--cycle START,LENGTH[,RATE]] [--dither AMOUNT] [--dither-pairs] [--no-dither-pairs] [--surface-history] [--error-diffusion] [--fill-holes] [--clean-pixels] [--supersample] [--no-supersample] [--dither-pattern bayer|blue|checker|diagonal|halftone|engraving|stipple] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
+    static let usage = "[--pixel-art] [--pixel-size N] [--pixels-across N] [--pixels-high N] [--pixel-aspect A] [--hard-edges] [--coverage-edges] [--winner-takes-all] [--depth-test] [--top-k 0|2|3|4] [--square-splats] [--splat-shape circle|square|diamond|hexagon|triangle|star|cross] [--ramps] [--ramp-colors N] [--ramp-steps N] [--hue-shift DEGREES] [--outlines] [--no-outlines] [--creases] [--part-lines] [--snap] [--no-snap] [--no-eye-snap] [--snap-splats] [--snap-objects] [--no-snap-objects] [--snap-turns] [--no-snap-turns] [--smooth-pixels] [--no-smooth-pixels] [--palette none|model|pico8|sweetie16|gameboy|hercules|hercules-amber|cga|ega|ega64|u7|vga] [--palette-size N] [--mood day|twilight|night|rain|snow] [--cycle START,LENGTH[,RATE]] [--dither AMOUNT] [--dither-pairs] [--no-dither-pairs] [--surface-history] [--error-diffusion] [--fill-holes] [--clean-pixels] [--supersample] [--no-supersample] [--dither-pattern bayer|blue|checker|diagonal|halftone|engraving|stipple] [--dither-space screen|world|object|view] [--palette-match perceptual|rgb|brightness|chroma|hue] [--hysteresis]"
 
     /// Bits added to RenderOptions.flags. Must match the FLAG_ constants in Shaders.metal.
     var flags: UInt32 { (hardEdges || coverageEdges ? 64 : 0) | (ownerTakesAll && topK == 0 ? 128 : 0) | (squareSplats ? 256 : 0) | (ramps ? 512 : 0) | (snapSplats ? 4096 : 0) }
@@ -395,6 +404,10 @@ struct PixelArtOptions: Equatable {
         case "--no-snap": snap = false         // the preset turns snapping on; this takes it off again
         case "--no-eye-snap": eyeSnap = false
         case "--snap-splats": snapSplats = true
+        case "--snap-objects": snapObjects = true
+        case "--no-snap-objects": snapObjects = false
+        case "--snap-turns": snapTurns = true
+        case "--no-snap-turns": snapTurns = false
         case "--smooth-pixels": smoothPixels = true
         case "--no-smooth-pixels": smoothPixels = false
         case "--outlines": outlines = true
@@ -469,7 +482,8 @@ struct PixelArtOptions: Equatable {
         case "i": topK = topK == 0 ? 2 : topK == 4 ? 0 : topK + 1
         case "q": squareSplats.toggle()
         case "m": ramps.toggle()
-        case "s": snap.toggle()
+        // Off; the camera; and moving objects; and their turning.
+        case "s": (snap, snapObjects, snapTurns) = !snap ? (true, false, false) : !snapObjects ? (true, true, false) : !snapTurns ? (true, true, true) : (false, false, false)
         case "o": (outlines, creases) = creases ? (false, false) : outlines ? (true, true) : (true, false)
         case "u": hueShift = hueShift > 0 ? 0 : 20
         case "c": palette = Palette.allCases[(Palette.allCases.firstIndex(of: palette)! + 1) % Palette.allCases.count]

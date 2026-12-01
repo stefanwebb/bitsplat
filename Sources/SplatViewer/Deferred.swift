@@ -59,6 +59,8 @@ struct DeferredOptions: Equatable {
         if options.pixel.pixelSize == 1 && !options.pixel.tiedToModel && options.pixel.pixelsHigh == nil { options.pixel.pixelSize = 4 }
         options.orthographic = true
         options.pixel.snap = true
+        options.pixel.snapObjects = true
+        options.pixel.snapTurns = true
         options.pixel.palette = .none
         options.shadows = true
         // (The preset's ambient level is high, to keep shaded faces near a
