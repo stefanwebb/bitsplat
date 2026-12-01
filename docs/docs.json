@@ -24,7 +24,8 @@
           "pipeline/frame",
           "pipeline/data",
           "pipeline/texels",
-          "pipeline/deferred"
+          "pipeline/deferred",
+          "pipeline/triangles"
         ]
       },
       {

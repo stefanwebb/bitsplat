@@ -145,6 +145,14 @@ struct Show {
         Show("cel", "The same pass at the screen's own resolution: the castle cel-shaded, with ink lines",
              "--demo castle --pipeline deferred --pixel-size 1 --zoom 0.45"),
 
+        // The triangle pipeline: the same scenes with no splats, drawn by the GPU's own rasteriser
+        Show("triangles", "The triangle pipeline: the market's mesh drawn as triangles, with no splats, and lit and outlined by the deferred pipeline's pass",
+             "--demo market --pipeline triangles --time 2.2 --yaw 0.9 --pitch 0.28 --zoom 0.6"),
+        Show("side-by-side", "Splats on the left, triangles on the right: the shrine drawn by the deferred pipeline and by the triangle pipeline, from one camera",
+             "--demo shrine --pipeline deferred --compare triangles"),
+        Show("thin-lines", "The trireme as triangles: its rigging and oars are thinner than an art pixel, and are lines because each pixel looks among four samples for what its centre missed",
+             "--demo trireme --pipeline triangles --zoom 0.5"),
+
         // The finished picture
         Show("film", "A film look: the dusk grade, halation, letterbox bars and a little chromatic aberration",
              "--demo trireme --lit --grade dusk --contrast 1.1 --halation 0.5 --bloom 0.3 --bloom-threshold 0.6 --letterbox 2.35 --chromatic 0.6 --time 2"),

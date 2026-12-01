@@ -5,7 +5,7 @@ description: "A third pipeline, chosen with --pipeline deferred: the splats keep
 icon: "layer-group"
 ---
 
-`bitsplat` has three pipelines. The **tile pipeline** lights every splat and draws the lit splats onto the screen's grid. The [texel pipeline](/pipeline/texels) has it draw into cube maps and puts their texels in the world. The **deferred pipeline** has it draw the scene unlit, and then lights and outlines each art pixel. It is chosen with `--pipeline deferred`, or the `` ` `` key in the window.
+`bitsplat` has four pipelines. The **tile pipeline** lights every splat and draws the lit splats onto the screen's grid. The [texel pipeline](/pipeline/texels) has it draw into cube maps and puts their texels in the world. The **deferred pipeline** has it draw the scene unlit, and then lights and outlines each art pixel. It is chosen with `--pipeline deferred`, or the `` ` `` key in the window. The [triangle pipeline](/pipeline/triangles) is this one with the scene's meshes drawn as triangles in place of its splats: everything on this page from `shadePixels` on is its too.
 
 ```sh
 swift run -c release SplatViewer --demo castle --pipeline deferred

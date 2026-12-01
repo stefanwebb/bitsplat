@@ -206,7 +206,11 @@ struct RenderOptions: Equatable {
     var deferred = DeferredOptions()
     /// Whether surfaces are shaded by the light: by the cull pass, splat by
     /// splat, or by the deferred pipeline, pixel by pixel.
-    var shaded: Bool { lit || pipeline == .deferred }
+    var shaded: Bool { lit || pipeline == .deferred || pipeline == .triangles }
+    /// A second pipeline to draw the same view with, beside the first: the
+    /// picture is then two halves, `pipeline`'s on the left and this one's
+    /// on the right, each half the width (`--compare`).
+    var compare: Pipeline?
     /// The pixel-art look; see PixelArt.swift.
     var pixel = PixelArtOptions()
     /// Effects on the drawn image; see Effects.swift.
@@ -224,7 +228,7 @@ struct RenderOptions: Equatable {
          "2  exact tile test \(exactTileTest ? "on" : "off")",
          "3  opacity-aware cut-off \(opacityCutoff ? "on" : "off")",
          "- =  cut-off r² \(String(format: "%.2f", cutoff))",
-         "L  lighting \(pipeline == .deferred ? "per pixel (the deferred pipeline's)" : lit ? "on" : "off")",
+         "L  lighting \(pipeline == .deferred || pipeline == .triangles ? "per pixel (the \(pipeline.rawValue) pipeline's)" : lit ? "on" : "off")",
          ", .  ambient light \(String(format: "%.2f", ambient))\(shaded ? "" : " (needs lighting)")",
          "8  backdrop \(sky != nil && showSky ? "sky" : lightBackdrop ? "light" : "dark")",
          "V  view: \(show)",
@@ -237,7 +241,8 @@ struct RenderOptions: Equatable {
          "N  smooth normals \(smoothNormals ? "on" : "off")",
          ";  sheen on water \(sheen ? "on" : "off")",
          "7  level of detail \(levelOfDetail ? "on, \(String(format: "%.1f", lodPixels)) px" : "off")",
-         "`  pipeline: \(pipeline.rawValue)\(pipeline == .deferred ? " (light in \(deferred.bands == 0 ? "smooth shades" : "\(deferred.bands) steps"), lines \(deferred.edgeShade > 0 || deferred.edgeLight > 0 ? "on" : "off"))" : "")"] + pixel.summary
+         "`  pipeline: \(pipeline.rawValue)\(pipeline == .deferred || pipeline == .triangles ? " (light in \(deferred.bands == 0 ? "smooth shades" : "\(deferred.bands) steps"), lines \(deferred.edgeShade > 0 || deferred.edgeLight > 0 ? "on" : "off"))" : "")",
+         "'  side by side \(compare.map { "on: \(pipeline.rawValue) left, \($0.rawValue) right" } ?? "off")"] + pixel.summary
     }
 
     /// Handles a command-line flag. Returns false if it is not a render option.
@@ -260,7 +265,13 @@ struct RenderOptions: Equatable {
             }
             pipeline = choice
             // The deferred pipeline brings its look with it, as the preset does; what follows adjusts it.
-            if choice == .deferred { DeferredOptions.enter(&self) }
+            // The triangle pipeline is lit by the same pass, and takes the same look.
+            if choice == .deferred || choice == .triangles { DeferredOptions.enter(&self) }
+        case "--compare":
+            guard let choice = Pipeline(rawValue: value() ?? "") else {
+                throw LoadError("--compare expects one of: \(Pipeline.allCases.map(\.rawValue).joined(separator: ", "))")
+            }
+            compare = choice
         case "--no-compensation": compensateOpacity = false
         case "--no-tile-test": exactTileTest = false
         case "--no-opacity-cutoff": opacityCutoff = false
@@ -405,9 +416,11 @@ struct RenderOptions: Equatable {
             else if !lightBackdrop { lightBackdrop = true }
             else { (showSky, lightBackdrop) = (true, false) }
         case "w": sortWindow.toggle()
-        case "`":           // tiles, texels, deferred
+        case "`":           // tiles, texels, deferred, triangles
             pipeline = Pipeline.allCases[(Pipeline.allCases.firstIndex(of: pipeline)! + 1) % Pipeline.allCases.count]
-            if pipeline == .deferred { DeferredOptions.enter(&self) }
+            if pipeline == .deferred || pipeline == .triangles { DeferredOptions.enter(&self) }
+        case "'":           // side by side: splats against triangles
+            compare = compare != nil ? nil : pipeline == .triangles ? .deferred : .triangles
         case "\\": orthographic.toggle()
         case "4": cullInstances.toggle()
         case "5": cullBackFaces.toggle()

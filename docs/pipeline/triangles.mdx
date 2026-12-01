@@ -1,0 +1,173 @@
+---
+title: "The triangle pipeline"
+sidebarTitle: "Triangle pipeline"
+description: "A fourth pipeline, chosen with --pipeline triangles: no splats at all. The scene's meshes go through the GPU's own rasteriser and are lit and outlined by the deferred pipeline's pass, so that the two ways of drawing can be compared side by side."
+icon: "draw-polygon"
+---
+
+`bitsplat` is a Gaussian-splat renderer, and three of its four pipelines draw splats. The **triangle pipeline** draws none. Every built-in scene, and every `.glb` file, is a triangle mesh before it is anything else: the other pipelines cover that mesh in splats and draw the splats with compute kernels. This one draws the mesh itself, the way a game engine does, with a vertex function, a fragment function and a depth buffer.
+
+It is here for comparison. It fills the art grid with exactly what the [deferred pipeline](/pipeline/deferred)'s rasteriser fills it with (each pixel's own colour, depth and normal), and everything after that is shared: the pass that lights and outlines the pixels in the manner of t3ssel8r's 3D pixel art, the sky, fog, the palette, the present. So the same scene, from the same camera, under the same light, can be drawn both ways, and the pictures differ only in how the surfaces got onto the grid.
+
+```sh
+swift run -c release SplatViewer --demo castle --pipeline triangles
+swift run -c release SplatViewer --demo castle --pipeline deferred --compare triangles    # splats left, triangles right
+swift run -c release SplatViewer --show triangles         # the market
+swift run -c release SplatViewer --show side-by-side      # the shrine, both ways
+swift run -c release SplatViewer --show thin-lines        # the trireme's rigging
+```
+
+In the window, the `` ` `` key steps through the pipelines and `'` puts splats and triangles side by side.
+
+<Frame caption="The castle from one camera. Left: the deferred pipeline, 3.3 million splats, one to a pixel. Right: the triangle pipeline, the 18,854 triangles those splats were laid on. The light, the shadows and the lines come from the same pass in both.">
+  <img src="/images/triangle-pipeline.png" alt="Two pixel-art renders of the same low-poly castle side by side, the right one with thinner drawbridge chains, sharper battlements and narrower outlines" />
+</Frame>
+
+## A frame
+
+```mermaid
+flowchart LR
+    A["Pose: the meshes'<br/>vertices, by<br/>their bones"] --> B["Shadow maps and<br/>bounce probes,<br/>from the triangles"] --> C["Draw the meshes:<br/>colour, depth,<br/>normal per pixel"] --> D["takeNearer,<br/>closeCracks"] --> E["shadePixels and the<br/>rest of the deferred<br/>pipeline's frame"]
+```
+
+`Renderer.encodeFrame` runs as it does for the deferred pipeline, with two differences. None of the splats' geometry passes run, and nor does the rasteriser: in their place `Renderer.encodeTriangles` has `TriangleRasteriser` (`Triangles.swift`) encode render passes at the head of the command buffer. And two small passes tidy the grid before it is lit. From `shadePixels` on, the frame is the [deferred pipeline's](/pipeline/deferred#a-frame).
+
+### The mesh on the GPU
+
+A mesh's faces have attributes of their own (a texture, an opacity, a glow, a sheen), so it is drawn unindexed: three **corners** to a face, each saying which of the mesh's posed vertices it stands at and carrying its colour and texture coordinate. Faces that are drawn alike (the same texture, solid or see-through) are sorted together into **runs**, and a run is one draw call.
+
+The vertices are the ones the splats are bound to. `skinVertices`, the kernel that moves them with their bones, runs for this pipeline too; `rebuildSplats`, which lays the splats over them again, does not, and is left for the next frame a pipeline that draws splats is asked for.
+
+### Onto the grid
+
+`triangleVertex` writes the tile pipeline's own projection (a focal length in pixels, a stretch, a shift, perspective or orthographic) as a clip-space position, so a pixel shows the same point of the scene whichever pipeline drew it. Snapping shifts both alike.
+
+`triangleFragment` writes four targets at once:
+
+| Target | What it holds |
+| --- | --- |
+| Colour | The surface's own colour, unlit: its vertices' colour, times its texture's, with the look of water worked in where a face has a sheen. |
+| Depth | Its depth in view space. |
+| Normal | Its normal in view space, turned to face the camera as a splat's is; and in the fourth channel 1 plus its glow, or 0 where there is no surface. |
+| Identity | Which face of which instance it is, for the passes that keep a pixel's palette colour steady from frame to frame. |
+
+Solid faces are drawn first, with back faces culled unless the model is seen from both sides. See-through faces (a pane of glass, a texture with soft edges) are drawn after them, mixed over the colour and leaving depth and normal as the solid faces made them.
+
+### Shadows and bounce light
+
+Nothing in this pipeline reads a splat, so the light it needs is made from the triangles too.
+
+<AccordionGroup>
+  <Accordion title="The sun's shadow map" icon="sun">
+    The casters are drawn from the sun into a depth buffer 1,024 texels a side (`triangleShadowVertex`), and `triangleShadowResolve` reads that into the buffer of distances `shadePixels` looks shadows up in. A face with a cut-out texture is tested against it; a see-through face casts when it is at least 40% opaque, as a splat does.
+  </Accordion>
+  <Accordion title="Lamp shadow maps" icon="lightbulb">
+    With `--lamp-shadows` the casters are drawn onto the six faces of a cube round each lamp, all in one pass, each face a layer of the target (`triangleLampVertex`). `triangleLampResolve` reads the cubes into the octahedral maps the splats' maps use, and `lampShadowBlur` blurs them as it does those.
+  </Accordion>
+  <Accordion title="Bounce light" icon="arrows-rotate">
+    With `--bounce`, `triangleBounce` fills the same grid of probes as [`gatherBounce`](/geometry/lighting#bounce-light), from the faces: each is a patch giving off its colour, and a face that is large beside the grid's cells is taken as several. A face counts for the area the splats' pass would give the splats laid on it (0.403 of its own), so that `--bounce` is the same strength in both pipelines. Measured on the market's floor, the two agree to within one level in 255.
+  </Accordion>
+</AccordionGroup>
+
+All three hold nothing of the camera, and are made again only when the scene or the light moves.
+
+## Where a mesh and its splats differ
+
+The scenes were modelled for splats. Three things a splat does by its nature have to be done on purpose here, and each is a real difference between the two ways of drawing.
+
+### Things thinner than a pixel
+
+A triangle is drawn on the pixels whose centres it covers. A rope, an oar or a chain thinner than an art pixel is drawn on some of the pixels along it and missed on the rest: a dotted line. A splat's footprint is never much less than a pixel wide, so the splat pipelines draw the same rope as a line, a fat one.
+
+<Frame caption="The trireme three ways. Left: splats. Middle: triangles drawn on the pixels whose centres they cover, with the rigging and the yard's braces in dots. Right: with four samples to a pixel, the default.">
+  <img src="/images/triangle-samples.png" alt="Three pixel-art renders of a galley on a blue sea: with thick rigging, with dotted rigging, and with thin unbroken rigging" />
+</Frame>
+
+So the meshes are drawn a second time with four samples to a pixel, and `takeNearer` looks among them: where one of a pixel's samples hit something that stands clearly in front of what its centre shows (by three art pixels' widths, twice the step that makes an outline), the pixel takes that. Every other pixel is left exactly as its centre found it, and each is still one whole surface, never a blend of two. `--triangle-samples 1` draws centres only.
+
+### Gaps the splats closed
+
+Splats overlap their neighbours, so a surface modelled in pieces that do not quite touch is whole when it is drawn as splats. As triangles it is not.
+
+<Frame caption="The shrine's ground is rings of faces whose corners fall at different places along the edge two rings share. Left: drawn as they are, each crack a dot of the backdrop with an outline round it. Right: with the cracks closed.">
+  <img src="/images/triangle-cracks.png" alt="Two renders of a forest clearing, the left with rows of small dark crosses over the grass and the right without" />
+</Frame>
+
+Two things close them:
+
+- **Backing faces.** A floor laid as separate flagstones or planks, with a joint between each, gets one face just under it (`SkinnedMesh.backing`, added by `addFlagstones` and `addPlanks`). Only this pipeline draws them. They are kept apart from the mesh's own vertices and triangles, so the splats, their order and the model's bounds are exactly what they were.
+- **`closeCracks`.** A pixel that shows nothing, or something behind the plane that two opposite neighbours both lie on, facing the same way, is a hairline crack. It takes the colour and normal of the nearer of the two. `--open-cracks` leaves them.
+
+### Edges
+
+A splat is an ellipse with a soft edge and a least size, so a form drawn in splats is a little larger than its mesh and its outline is a pixel or two wide. A triangle's edge is where the mesh's is. Windows, battlements and the lines `shadePixels` draws are all narrower and sharper here, and a bunting flag casts a flag's shadow, not a blur.
+
+## Side by side
+
+`--compare PIPELINE` draws the frame twice from one camera, each picture half the width: the `--pipeline` on the left and this one on the right, with a line between them. It works for any two pipelines. Each half keeps the camera's field of view, so both show the same subject in the middle.
+
+```sh
+swift run -c release SplatViewer --demo forge --pipeline deferred --compare triangles --lamp-shadows
+swift run -c release SplatViewer --demo castle --compare triangles      # the tile pipeline's preset against triangles
+```
+
+`--compare` changes nothing but which pipeline draws the right half: it does not set up the deferred look as `--pipeline deferred` and `--pipeline triangles` do. For a like-for-like picture, name one of those two as the `--pipeline`. What a picture remembers of the one before it (`--hysteresis`, `--surface-history`) is off in both halves.
+
+## Measured
+
+On an Apple M5 at 960 x 720, pixel size 4. Times are `--benchmark`'s median GPU milliseconds for a moving camera, summed over its four zooms; they vary by a few tenths from run to run.
+
+| Scene | Splats | Triangles | Deferred | Triangles | Triangles, 1 sample |
+| --- | --- | --- | --- | --- | --- |
+| Castle | 3,278,740 | 18,854 | 6.9 to 8.3 ms | 1.4 ms | 1.0 ms |
+| Market | 3,435,929 | 61,170 | 6.6 to 7.2 ms | 1.8 to 2.4 ms | 1.6 ms |
+| Tavern | 3,133,864 | 5,645 | 13.5 to 14.0 ms | 2.0 ms | 1.8 ms |
+| Shrine | 2,742,565 | 13,802 | 8.6 ms | 2.0 ms | 1.5 ms |
+
+The triangle pipeline is three to seven times faster. That is not a fair race between the two methods in general: these scenes are low-poly meshes covered densely in splats, and the splats outnumber the triangles by 56 to 555 times. It is a measure of what covering a mesh in splats costs.
+
+Steadiness, with [`--flicker` and `--shimmer`](/reference/diagnostics#shimmer-and-flicker):
+
+| Measure | Deferred | Triangles |
+| --- | --- | --- |
+| Castle, pixels that change and change straight back in a slow turn | 0.057% | 0.043% |
+| Market, the same | 0.58% | 1.11% |
+| Castle, pixels that change other than by moving in a snapped pan | 0.08% | 0.01% |
+| Market, the same | 24.7% | 17.2% |
+
+A mesh's edges hold still better in a pan. In a turn the market's small flags and thin posts flicker more as triangles than as splats, which are wider.
+
+<Note>
+  The splat pipelines' pictures are unchanged by any of this. Where a scene draws the same picture twice running, the release before this pipeline and the build with it give the same bytes; where it does not (some scenes differ from themselves by 0.01% to 1.4% of pixels from run to run), the two builds differ by no more than that.
+</Note>
+
+## What it does not do
+
+<AccordionGroup>
+  <Accordion title="Clouds of splats" icon="cloud">
+    A `.ply`, `.splat` or `.spz` file, and the `opal` and `galaxy` demos, have no mesh under them. Asked to draw one, `SplatViewer` says so and stops; in the window the `` ` `` key passes this pipeline over.
+  </Accordion>
+  <Accordion title="Procedural motion" icon="wind">
+    `--motion` moves splats, each by its own number, in the cull pass. The meshes do not move with it. Animation by bones, which is how the scenes move, works as in every pipeline.
+  </Accordion>
+  <Accordion title="The glass pass" icon="wine-glass">
+    `--glass-below` gathers see-through splats and bends and tints the view through them, and stains the sunlight that passes them. Here glass is mixed over what is behind it as it is drawn, in the order the mesh has it, not sorted by depth; it casts no coloured shadow; and it does not take its glow with it, so a lit window is as bright as the wall behind it is lit.
+  </Accordion>
+  <Accordion title="Levels of detail and culling" icon="layer-group">
+    Every triangle of every instance is drawn every frame, and the GPU clips what is out of view. The scenes are small enough that nothing else has been needed. The shadow maps are redrawn whole when anything moves, without the splat pipelines' split into what stands still and what does not.
+  </Accordion>
+  <Accordion title="What only the splat rasteriser has" icon="circle-nodes">
+    `--supersample`, `--fill-holes`, `--clean-pixels`, occlusion culling, spherical harmonics, the splat shapes and the diagnostic views of sort error and list length. A caller of `Renderer.draw` that asks for a G-buffer gets the tile pipeline, as it does with the deferred pipeline.
+  </Accordion>
+</AccordionGroup>
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--pipeline triangles` | tiles | Draw the scene's meshes with this pipeline, and set up the deferred pipeline's look. |
+| `--compare PIPELINE` | off | Draw the frame twice, side by side: `--pipeline`'s picture on the left, this pipeline's on the right. |
+| `--triangle-samples 1\|2\|4` | 4 | Samples to an art pixel in the second drawing, from which a pixel takes what its centre missed. 1 for centres only. |
+| `--open-cracks` | closed | Leave hairline cracks between faces as they are drawn. |
+
+The [deferred pipeline's options](/pipeline/deferred#options) (`--bands`, `--edge-shade` and the rest) apply here as they do there, and so do `--flat-normals`, `--no-backface-culling` and `--no-sheen`.

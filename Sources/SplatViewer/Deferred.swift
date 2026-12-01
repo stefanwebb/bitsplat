@@ -1,7 +1,8 @@
 import Foundation
 import simd
 
-/// The deferred pipeline's own settings (`--pipeline deferred`): 3D drawn as
+/// The deferred pipeline's own settings (`--pipeline deferred`), which the
+/// triangle pipeline (`--pipeline triangles`) shares: 3D drawn as
 /// pixel art the way t3ssel8r's renders are. The splats keep their own
 /// colours, the rasteriser records the one surface each art pixel shows, and
 /// a pass over the art grid then lights every pixel in a few flat tones and
@@ -34,6 +35,18 @@ struct DeferredOptions: Equatable {
     /// from it, in the same steps as sunlight, so that what stands in
     /// shadow keeps its form. 0 leaves the shade one flat tone.
     var shadeForm: Float = 0.15
+    /// The triangle pipeline only: close hairline cracks, where faces of one
+    /// surface do not quite meet and a dotted line of what is behind shows
+    /// between them. Splats overlap and have no such cracks; the scenes were
+    /// modelled for them.
+    var closeCracks = true
+    /// The triangle pipeline only: how many samples to an art pixel the
+    /// meshes are drawn with a second time, 1, 2 or 4. A pixel whose centre
+    /// missed something that one of its samples hit, standing clearly in
+    /// front, takes that, so that a rope or an oar thinner than a pixel is a
+    /// line and not a row of dots. 1 draws a triangle on the pixels whose
+    /// centres it covers and no others.
+    var triangleSamples = 4
 
     /// What choosing the pipeline sets up, as `--pixel-art` sets up its
     /// look: an art grid of 4 screen pixels if none was asked for, the
@@ -55,9 +68,19 @@ struct DeferredOptions: Equatable {
 
     /// The options a frame of the deferred pipeline is drawn with: the
     /// frame's own, but with nothing lit in the cull pass, and one surface to
-    /// a pixel, whole, since a pixel can only be lit as one surface.
+    /// a pixel, whole, since a pixel can only be lit as one surface. The
+    /// triangle pipeline, lit by the same pass, takes them too, without what
+    /// only splats have or need.
     static func frameOptions(_ shown: RenderOptions) -> RenderOptions {
         var frame = shown
+        if shown.pipeline == .triangles {
+            // A mesh has no gaps between splats to fill and no stray splats
+            // to clean away, and its glass is mixed over what is behind it
+            // as it is drawn.
+            (frame.pixel.fillHoles, frame.pixel.cleanPixels, frame.pixel.supersample) = (false, false, false)
+            frame.effects.glassBelow = 0
+            frame.occlusionCulling = false
+        }
         frame.lit = false
         frame.pixel.ramps = false
         frame.pixel.hardEdges = true
@@ -69,7 +92,7 @@ struct DeferredOptions: Equatable {
         return frame
     }
 
-    static let usage = "[--bands N] [--lamp-bands N] [--edge-shade S] [--edge-light S] [--crease-shade S] [--shade-color R,G,B] [--shade-form S]"
+    static let usage = "[--bands N] [--lamp-bands N] [--edge-shade S] [--edge-light S] [--crease-shade S] [--shade-color R,G,B] [--shade-form S] [--open-cracks] [--triangle-samples 1|2|4]"
 
     /// Handles a command-line flag. Returns false if it is not one of these.
     mutating func parse(_ flag: String, value: () -> String?) throws -> Bool {
@@ -88,6 +111,10 @@ struct DeferredOptions: Equatable {
         case "--edge-light": edgeLight = try strength()
         case "--crease-shade": creaseShade = try strength()
         case "--shade-form": shadeForm = try strength()
+        case "--open-cracks": closeCracks = false
+        case "--triangle-samples":
+            guard let v = value().flatMap({ Int($0) }), [1, 2, 4].contains(v) else { throw LoadError("--triangle-samples expects 1, 2 or 4") }
+            triangleSamples = v
         case "--shade-color":
             let numbers = (value() ?? "").split(separator: ",").compactMap { Float($0) }
             guard numbers.count == 3 else { throw LoadError("--shade-color expects R,G,B") }

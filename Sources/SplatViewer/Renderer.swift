@@ -208,6 +208,7 @@ final class Renderer {
         let boneCount: Int
         var pose: [simd_float4x4]               // one matrix per bone
         var stale = true                        // the splat buffer does not match the pose yet
+        var unskinned = true                    // nor do the posed vertices, which the triangle pipeline draws
         var whole = true                        // and every splat is to be rebuilt, not only those whose bones have moved
         var rebuiltPose: [simd_float4x4] = []   // the pose the splat buffer was last rebuilt for
     }
@@ -654,7 +655,7 @@ final class Renderer {
            art.color.width * art.color.height <= 4 * width * height { return art }
         func texture(_ format: MTLPixelFormat) -> MTLTexture? {
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
-            descriptor.usage = [.shaderWrite, .shaderRead]
+            descriptor.usage = [.shaderWrite, .shaderRead, .renderTarget]      // the triangle pipeline draws into them
             descriptor.storageMode = .shared
             return device.makeTexture(descriptor: descriptor)
         }
@@ -675,7 +676,7 @@ final class Renderer {
         func texture(_ format: MTLPixelFormat) -> MTLTexture? {
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(
                 pixelFormat: format, width: width, height: height, mipmapped: false)
-            descriptor.usage = [.shaderWrite, .shaderRead]
+            descriptor.usage = [.shaderWrite, .shaderRead, .renderTarget]
             descriptor.storageMode = .shared
             return device.makeTexture(descriptor: descriptor)
         }
@@ -747,9 +748,14 @@ final class Renderer {
                   mesh.triangles.allSatisfy({ $0.max() < UInt32(mesh.positions.count) }),
                   !mesh.positions.isEmpty, !model.splats.isEmpty else { throw LoadError("A mesh-bound model is malformed or empty.") }
             let normals = mesh.vertexNormals
+            // The mesh's own vertices, then those of the faces only the triangle pipeline draws.
+            let backing = mesh.backing
             let vertices = (0..<mesh.positions.count).map {
                 SkinVertex(position: SIMD4(mesh.positions[$0], 1), normal: SIMD4(normals[$0], 0),
                            bones: mesh.bones[$0], weights: mesh.weights[$0])
+            } + backing.positions.indices.map {
+                SkinVertex(position: SIMD4(backing.positions[$0], 1), normal: SIMD4(backing.normals[$0], 0),
+                           bones: simd_min(backing.bones[$0], SIMD4(repeating: UInt32(mesh.boneCount - 1))), weights: backing.weights[$0])
             }
             let triangles = mesh.triangles.map { SIMD4($0, 0) }
             func upload<T>(_ values: [T]) throws -> MTLBuffer {
@@ -839,6 +845,8 @@ final class Renderer {
         splatBuffer = splats
         models = described
         skinned = posable
+        triangleSource = bound.map { ($0.mesh, $0.doubleSided) }
+        triangleMeshesStale = true
         occlusionFrame = nil
         self.instances = instances
         count = total
@@ -869,6 +877,7 @@ final class Renderer {
         }
         skinned[index].pose = pose
         skinned[index].stale = true
+        skinned[index].unskinned = true
         models[skinned[index].model].poseVersion += 1
         sceneVersion += 1
     }
@@ -926,6 +935,7 @@ final class Renderer {
             encoder.setBytes(&vertexCount, length: MemoryLayout<UInt32>.stride, index: 3)
             encoder.setBuffer(item.posedNormals, offset: 0, index: 4)
             run(skinKernel, threads: item.vertexCount)
+            skinned[index].unskinned = false
 
             encoder.setBuffer(item.bound, offset: 0, index: 0)
             encoder.setBuffer(item.triangles, offset: 0, index: 1)
@@ -1210,17 +1220,49 @@ final class Renderer {
     /// size is given, its depth and normal textures are filled too.
     func draw(camera: Camera, target: MTLTexture, gBuffer: GBuffer? = nil) -> MTLCommandBuffer? {
         guard let commands = queue.makeCommandBuffer() else { return nil }
+        // Side by side: the same view twice, each half the target's width,
+        // the left by the frame's own pipeline and the right by another.
+        if let other = options.compare, other != options.pipeline, gBuffer == nil, profileStage == nil, target.width >= 64,
+           let join = joinHalvesKernel, let halves = halfTargets(width: target.width / 2, height: target.height) {
+            let shown = options
+            options.compare = nil
+            // (What a picture remembers of the one before it would be the other half's.)
+            (options.pixel.hysteresis, options.pixel.surfaceHistory) = (false, false)
+            var drawn = encode(camera: camera, target: halves.left, into: commands)
+            options.pipeline = other
+            drawn = drawn && encode(camera: camera, target: halves.right, into: commands)
+            let across = options.pixel.pixelsAcross
+            options = shown
+            options.pixel.pixelsAcross = across
+            guard drawn, let encoder = commands.makeComputeCommandEncoder() else { return nil }
+            encoder.setComputePipelineState(join)
+            encoder.setTexture(halves.left, index: 0)
+            encoder.setTexture(halves.right, index: 1)
+            encoder.setTexture(target, index: 2)
+            let width = join.threadExecutionWidth
+            encoder.dispatchThreads(MTLSize(width: target.width, height: target.height, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: width, height: join.maxTotalThreadsPerThreadgroup / width, depth: 1))
+            encoder.endEncoding()
+            return commands
+        }
+        return encode(camera: camera, target: target, into: commands, gBuffer: gBuffer) ? commands : nil
+    }
+
+    /// Encodes one picture by the pipeline the options name.
+    private func encode(camera: Camera, target: MTLTexture, into commands: MTLCommandBuffer, gBuffer: GBuffer? = nil) -> Bool {
         // The texel pipeline draws the scene into its probes with the passes
         // below and puts their texels on screen itself (see TexelSplat.swift).
         // A caller that wants a G-buffer, or to time the tile pipeline's
         // stages, gets the tile pipeline.
         if options.pipeline == .texels, gBuffer == nil, profileStage == nil {
-            return drawTexels(camera: camera, target: target, into: commands) ? commands : nil
+            return drawTexels(camera: camera, target: target, into: commands)
         }
         // The deferred pipeline is the tile pipeline with nothing lit in the
         // cull pass and one surface to a pixel; the pass that lights the
-        // pixels comes after the rasteriser (see Deferred.swift).
-        if options.pipeline == .deferred {
+        // pixels comes after the rasteriser (see Deferred.swift). The
+        // triangle pipeline has that same pass light what it draws from the
+        // meshes instead (see Triangles.swift).
+        if options.pipeline == .deferred || options.pipeline == .triangles {
             let shown = options
             options = DeferredOptions.frameOptions(shown)
             defer {
@@ -1229,9 +1271,109 @@ final class Renderer {
                 options = shown
                 options.pixel.pixelsAcross = across
             }
-            return encodeFrame(into: commands, camera: camera, target: target, gBuffer: gBuffer) ? commands : nil
+            return encodeFrame(into: commands, camera: camera, target: target, gBuffer: gBuffer)
         }
-        return encodeFrame(into: commands, camera: camera, target: target, gBuffer: gBuffer) ? commands : nil
+        return encodeFrame(into: commands, camera: camera, target: target, gBuffer: gBuffer)
+    }
+
+    // Side by side (`--compare`): the two halves, and the pass that joins them.
+    private lazy var joinHalvesKernel = try? makeKernel("joinHalves")
+    private var halves: (left: MTLTexture, right: MTLTexture)?
+    private func halfTargets(width: Int, height: Int) -> (left: MTLTexture, right: MTLTexture)? {
+        if let halves, halves.left.width == width, halves.left.height == height { return halves }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Renderer.colorFormat, width: width, height: height, mipmapped: false)
+        descriptor.usage = [.shaderWrite, .shaderRead]
+        guard let left = device.makeTexture(descriptor: descriptor), let right = device.makeTexture(descriptor: descriptor) else { return nil }
+        halves = (left, right)
+        return halves
+    }
+
+    // MARK: The triangle pipeline
+
+    /// The triangle pipeline's meshes and render passes, made when it is first chosen.
+    private lazy var triangleRasteriser = try? TriangleRasteriser(device: device, library: library)
+    private lazy var closeCracksKernel = try? makeKernel("closeCracks")
+    private lazy var takeNearerKernel = try? makeKernel("takeNearer")
+    private var triangleSource: [(mesh: SkinnedMesh, doubleSided: Bool)] = []
+    private var triangleMeshesStale = true
+
+    /// Whether the scene has any mesh for the triangle pipeline to draw (a
+    /// cloud of splats from a file has none).
+    var hasTriangles: Bool { !skinned.isEmpty }
+
+    /// Triangles the triangle pipeline drew last frame, over all instances.
+    var trianglesDrawn: Int? { options.pipeline == .triangles ? triangleRasteriser?.trianglesDrawn : nil }
+
+    /// Encodes the triangle pipeline's part of a frame: the posed meshes
+    /// drawn onto the art grid, unlit, and before that the shadow maps the
+    /// frame wants, from the same meshes.
+    private func encodeTriangles(into commands: MTLCommandBuffer, art: ArtTargets, uniforms: Uniforms, view: simd_float4x4,
+                                 width: Int, height: Int) -> Bool {
+        guard let rasteriser = triangleRasteriser else { return false }
+        if triangleMeshesStale {
+            guard (try? rasteriser.setMeshes(triangleSource)) != nil else { return false }
+            triangleMeshesStale = false
+        }
+        // The meshes' vertices, where the bones have carried them. (The
+        // splats bound to them are left as they are, for the next frame a
+        // pipeline that draws splats is asked for.)
+        let unposed = skinned.indices.filter { skinned[$0].unskinned }
+        if !unposed.isEmpty {
+            guard let encoder = commands.makeComputeCommandEncoder() else { return false }
+            for index in unposed {
+                let item = skinned[index]
+                guard let bones = item.pose.withUnsafeBytes({
+                    device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+                }) else { continue }
+                var vertexCount = UInt32(item.vertexCount)
+                encoder.setComputePipelineState(skinKernel)
+                encoder.setBuffer(item.vertices, offset: 0, index: 0)
+                encoder.setBuffer(bones, offset: 0, index: 1)
+                encoder.setBuffer(item.posed, offset: 0, index: 2)
+                encoder.setBytes(&vertexCount, length: MemoryLayout<UInt32>.stride, index: 3)
+                encoder.setBuffer(item.posedNormals, offset: 0, index: 4)
+                encoder.dispatchThreads(
+                    MTLSize(width: item.vertexCount, height: 1, depth: 1),
+                    threadsPerThreadgroup: MTLSize(width: min(item.vertexCount, skinKernel.threadExecutionWidth), height: 1, depth: 1))
+                skinned[index].unskinned = false
+            }
+            encoder.endEncoding()
+        }
+        let meshOf = Dictionary(uniqueKeysWithValues: skinned.enumerated().map { ($1.model, $0) })
+        let draws = instances.enumerated().compactMap { index, instance -> TriangleRasteriser.Draw? in
+            guard let mesh = meshOf[instance.model] else { return nil }
+            return TriangleRasteriser.Draw(mesh: mesh, positions: skinned[mesh].posed, normals: skinned[mesh].posedNormals,
+                                           transform: instance.transform, index: index)
+        }
+        instanceCounts = (draws.count, instances.count)
+        // The depth buffer spans the scene's sphere, from the near plane on.
+        let (center, radius) = sceneBounds(tight: true)
+        let centreDepth = -(view * SIMD4(center, 1)).z
+        let near = max(centreDepth - 1.05 * radius, uniforms.near), far = max(centreDepth + 1.05 * radius, 2 * near)
+        let frame = TriangleFrame(viewToWorld: view.inverse, light: uniforms.light, background: uniforms.background,
+                                  size: SIMD2(Float(width), Float(height)), shift: uniforms.shift,
+                                  focal: uniforms.focal, stretch: uniforms.stretch, ortho: uniforms.ortho, near: near, far: far,
+                                  time: time, depthNear: uniforms.depthNear, depthFar: uniforms.depthFar, show: options.show.rawValue,
+                                  flags: (options.sheen ? 1 : 0) | (options.effects.sky.on ? 2 : 0))
+        let wantsSun = options.shadows || options.subsurface > 0 || options.effects.needsShadowMap
+        // The lamps that cast shadows, as places in the world with their ranges.
+        var places: [SIMD4<Float>] = []
+        if options.lampShadows {
+            let framing = sceneBounds(), toWorld = view.inverse
+            places = gpuLamps(view: view, center: framing.center, radius: framing.radius).map { lamp in
+                let p = toWorld * SIMD4(lamp.position.x, lamp.position.y, lamp.position.z, 1)
+                return SIMD4(p.x, p.y, p.z, lamp.color.w)
+            }
+        }
+        // Which of the two id textures this frame writes.
+        idTurn = 1 - idTurn
+        let targets = TriangleRasteriser.Targets(color: art.color, depth: art.surface.depth, normal: art.surface.normal, ids: art.ids[idTurn],
+                                                 width: width, height: height)
+        return rasteriser.encode(into: commands, targets: targets, frame: frame, sky: skyUniforms(view: view), view: view,
+                                 draws: draws, smooth: options.smoothNormals, cullBack: options.cullBackFaces,
+                                 samples: options.deferred.triangleSamples, scene: sceneVersion,
+                                 sun: (lightDirection, center, radius), shadows: wantsSun, probes: options.bounce > 0 ? Renderer.probeSide : 0,
+                                 lamps: places, uniforms: uniforms)
     }
 
     private lazy var shadePixelsKernel = try? makeKernel("shadePixels")
@@ -1387,7 +1529,9 @@ final class Renderer {
         // the plain image at full resolution instead.
         let pixel = options.pixel
         // The deferred pipeline lights whole art pixels, so it always has an art grid, if only one of screen pixels.
-        let deferred = options.pipeline == .deferred && gBuffer == nil && probe == nil
+        // The triangle pipeline fills the same grid from the scene's meshes, and is lit by the same pass.
+        let triangles = options.pipeline == .triangles && gBuffer == nil && probe == nil
+        let deferred = (options.pipeline == .deferred || triangles) && gBuffer == nil && probe == nil
         let onArtGrid = (pixel.usesArtGrid || options.effects.active || options.depthOfField.aperture > 0 || probe != nil || deferred) && gBuffer == nil
         var target = finalTarget
         var focal: Float?
@@ -1422,7 +1566,6 @@ final class Renderer {
             focal = Float(finalTarget.height) / scale / (2 * tan(camera.fovY / 2))
         }
         let size = SIMD2(Float(drawWidth), Float(drawHeight))
-        guard let encoder = commands.makeComputeCommandEncoder() else { return false }
         updateRamps()
         var uniforms = uniforms(camera: camera, size: size, focal: focal, stretch: onArtGrid ? 1 / pixel.pixelAspect : 1)
 
@@ -1481,12 +1624,19 @@ final class Renderer {
         }
         let rasterSize = uniforms.viewport
         let fine = supersampling ? fineTargets(width: rasterWidth, height: rasterHeight) : nil
-        if supersampling && fine == nil { encoder.endEncoding(); return false }
+        if supersampling && fine == nil { return false }
         // The tile lists only change with the camera, the target size, the
         // options or the scene. Command buffers run in the order they are
         // committed, so reusing the buffers from frame to frame is safe.
         let view = camera.viewMatrix
-        encodePoses(encoder)
+        // The triangle pipeline draws the grid with render passes of its
+        // own, which come before every pass below; none of the splats'
+        // geometry passes run, nor the rasteriser.
+        if triangles {
+            guard let art, encodeTriangles(into: commands, art: art, uniforms: uniforms, view: view, width: drawWidth, height: drawHeight) else { return false }
+        }
+        guard let encoder = commands.makeComputeCommandEncoder() else { return false }
+        if !triangles { encodePoses(encoder) }
         if profileStage == 0 {
             preparedFor = nil
             encoder.endEncoding()
@@ -1516,7 +1666,7 @@ final class Renderer {
 
         // Procedural motion moves splats with every tick of the clock.
         let clock = options.motion != .none || options.sunPosition.dayLength > 0 ? time : 0
-        if count > 0, preparedFor?.view != view || preparedFor?.size != rasterSize || preparedFor?.options != options
+        if count > 0, !triangles, preparedFor?.view != view || preparedFor?.size != rasterSize || preparedFor?.options != options
             || preparedFor?.scene != sceneVersion || preparedClock != clock {
             preparedClock = clock
             // Each face of a probe looks another way: a level of detail kept
@@ -1543,7 +1693,7 @@ final class Renderer {
         let wantsIDs = onArtGrid && (ditherFixed && pixel.ditherSpace == .object || pixel.surfaceHistory && pixel.palette != .none || probe != nil)
         if wantsIDs { uniforms.flags |= 2048 }                               // FLAG_IDS
         if onArtGrid { uniforms.flags |= 131072 }                            // FLAG_COVERAGE
-        if wantsIDs { idTurn = 1 - idTurn }
+        if wantsIDs && !triangles { idTurn = 1 - idTurn }
         let recordOcclusion = options.occlusionCulling && count > 0 && occlusionBuffer != nil
         var features: RasterFeatures = []
         if options.sortWindow { features.insert([.window, .trackDepth]) }
@@ -1559,28 +1709,30 @@ final class Renderer {
         if pixel.ownerTakesAll && pixel.depthTest { features.insert(.depthTest) }
         if pixel.topK > 0 { features.insert(.topK) }
         if pixel.squareSplats { features.insert(.squareSplats) }
-        guard let rasterKernel = try? rasterKernel(features) else {
-            encoder.endEncoding()
-            return false
+        if !triangles {
+            guard let rasterKernel = try? rasterKernel(features) else {
+                encoder.endEncoding()
+                return false
+            }
+            encoder.setComputePipelineState(rasterKernel)
+            encoder.setTexture(fine?.color ?? target, index: 0)
+            encoder.setTexture((fine?.surface ?? gBuffer ?? artSurface ?? noGBuffer).depth, index: 1)
+            encoder.setTexture((fine?.surface ?? gBuffer ?? artSurface ?? noGBuffer).normal, index: 2)
+            encoder.setTexture(wantsIDs ? (fine?.ids ?? art?.ids[idTurn]) : noIDs, index: 3)
+            encoder.setTexture(glassing ? glassTexture(width: rasterWidth, height: rasterHeight) : noGBuffer.normal, index: 4)
+            encoder.setBuffer(surfaceBuffer ?? rangeBuffer, offset: 0, index: 5)
+            encoder.setBuffer(projectedBuffer ?? rangeBuffer, offset: 0, index: 0)   // placeholders when nothing is loaded
+            encoder.setBuffer(count > 0 ? entryBuffers[0] : rangeBuffer, offset: 0, index: 1)
+            encoder.setBuffer(rangeBuffer, offset: 0, index: 2)
+            encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 3)
+            encoder.setBuffer(gridBuffer, offset: 0, index: 4)
+            encoder.setBuffer(occlusionBuffer ?? rangeBuffer, offset: 0, index: 6)
+            encoder.setBuffer(rayBuffer ?? rangeBuffer, offset: 0, index: 7)
+            // One thread group per occlusion block.
+            encoder.dispatchThreads(
+                MTLSize(width: rasterWidth, height: rasterHeight, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: Renderer.occlusionBlock, height: Renderer.occlusionBlock, depth: 1))
         }
-        encoder.setComputePipelineState(rasterKernel)
-        encoder.setTexture(fine?.color ?? target, index: 0)
-        encoder.setTexture((fine?.surface ?? gBuffer ?? artSurface ?? noGBuffer).depth, index: 1)
-        encoder.setTexture((fine?.surface ?? gBuffer ?? artSurface ?? noGBuffer).normal, index: 2)
-        encoder.setTexture(wantsIDs ? (fine?.ids ?? art?.ids[idTurn]) : noIDs, index: 3)
-        encoder.setTexture(glassing ? glassTexture(width: rasterWidth, height: rasterHeight) : noGBuffer.normal, index: 4)
-        encoder.setBuffer(surfaceBuffer ?? rangeBuffer, offset: 0, index: 5)
-        encoder.setBuffer(projectedBuffer ?? rangeBuffer, offset: 0, index: 0)   // placeholders when nothing is loaded
-        encoder.setBuffer(count > 0 ? entryBuffers[0] : rangeBuffer, offset: 0, index: 1)
-        encoder.setBuffer(rangeBuffer, offset: 0, index: 2)
-        encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 3)
-        encoder.setBuffer(gridBuffer, offset: 0, index: 4)
-        encoder.setBuffer(occlusionBuffer ?? rangeBuffer, offset: 0, index: 6)
-        encoder.setBuffer(rayBuffer ?? rangeBuffer, offset: 0, index: 7)
-        // One thread group per occlusion block.
-        encoder.dispatchThreads(
-            MTLSize(width: rasterWidth, height: rasterHeight, depth: 1),
-            threadsPerThreadgroup: MTLSize(width: Renderer.occlusionBlock, height: Renderer.occlusionBlock, depth: 1))
         if let fine, let art {
             updatePalette()
             updateMood()
@@ -1637,6 +1789,41 @@ final class Renderer {
             runOnGrid(cleanPixelsKernel)
             swap(&sceneColor, &spareColor)
         }
+        // The triangle pipeline: what was too thin for the pixels' centres to catch is taken from the samples (see Triangles.metal).
+        if triangles, let samples = triangleRasteriser?.samplesDrawn, let kernel = takeNearerKernel,
+           let current = sceneColor, let surface = sceneSurface, let spare = spareColor, let spareSurface {
+            var grid = SIMD4(Float(drawWidth), Float(drawHeight), nativeFocal, uniforms.ortho)
+            for (index, texture) in [current, surface.depth, surface.normal, spare, spareSurface.depth, spareSurface.normal,
+                                     samples.color, samples.depth, samples.normal].enumerated() { encoder.setTexture(texture, index: index) }
+            encoder.setBytes(&grid, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+            runOnGrid(kernel)
+            swapScene()
+        }
+        // The triangle pipeline: hairline cracks where a mesh's faces do not quite meet are closed (see Triangles.metal).
+        if triangles, options.deferred.closeCracks, let kernel = closeCracksKernel,
+           let current = sceneColor, let surface = sceneSurface, let spare = spareColor, let spareSurface {
+            var grid = SIMD4(Float(drawWidth), Float(drawHeight), nativeFocal, uniforms.ortho)
+            encoder.setTexture(current, index: 0)
+            encoder.setTexture(surface.depth, index: 1)
+            encoder.setTexture(surface.normal, index: 2)
+            encoder.setTexture(spare, index: 3)
+            encoder.setTexture(spareSurface.depth, index: 4)
+            encoder.setTexture(spareSurface.normal, index: 5)
+            encoder.setBytes(&grid, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+            runOnGrid(kernel)
+            swapScene()
+        }
+        // The shadow maps the passes below read: the splats' own, or those
+        // the triangle pipeline drew from the meshes.
+        var sunShadow: (viewToLight: simd_float4x4, bias: Float, glassScale: Float, shadow: MTLBuffer, glass: MTLBuffer)?
+        var lampShadow: (casting: UInt32, side: UInt32, moments: MTLBuffer)?
+        if triangles {
+            if let map = triangleRasteriser?.sunMap { sunShadow = (map.toLight, map.bias, 0, map.shadow, map.glass) }
+            lampShadow = triangleRasteriser?.lampMaps
+        } else {
+            if let shadowFrame, let shadowBuffer, let glassMap { sunShadow = (shadowFrame.viewToLight, shadowFrame.bias, shadowFrame.glassScale, shadowBuffer, glassMap) }
+            if let lampShadowFrame, let lampMoments { lampShadow = (lampShadowFrame.casting, lampShadowFrame.side, lampMoments) }
+        }
         // The deferred pipeline: so far the grid holds every pixel's own
         // colour. Light it, and draw its lines (see Deferred.metal).
         if deferred, options.show == .color, let kernel = shadePixelsKernel,
@@ -1655,16 +1842,16 @@ final class Renderer {
             shade.clouds = effects.sky.on ? 1 : 0
             shade.shadeForm = settings.shadeForm
             // The sun's shadow map, as the geometry passes last made it.
-            if options.shadows || options.subsurface > 0, let shadowFrame, let shadowBuffer, let glassMap {
-                shade.viewToLight = shadowFrame.viewToLight
+            if options.shadows || options.subsurface > 0, let sunShadow {
+                shade.viewToLight = sunShadow.viewToLight
                 shade.shadowSize = UInt32(Renderer.shadowSize)
-                shade.shadowBias = shadowFrame.bias
+                shade.shadowBias = sunShadow.bias
                 shade.shadows = options.shadows ? 1 : 0
-                shade.glassDepthScale = effects.glassBelow > 0 ? shadowFrame.glassScale : 0
+                shade.glassDepthScale = effects.glassBelow > 0 ? sunShadow.glassScale : 0
                 shade.subsurface = options.subsurface
                 shade.subsurfaceDepth = options.subsurfaceDepth * sceneBounds(tight: true).radius
-                encoder.setBuffer(shadowBuffer, offset: 0, index: 1)
-                encoder.setBuffer(glassMap, offset: 0, index: 2)
+                encoder.setBuffer(sunShadow.shadow, offset: 0, index: 1)
+                encoder.setBuffer(sunShadow.glass, offset: 0, index: 2)
             } else {
                 encoder.setBuffer(rangeBuffer, offset: 0, index: 1)
                 encoder.setBuffer(rangeBuffer, offset: 0, index: 2)
@@ -1676,13 +1863,16 @@ final class Renderer {
             } else {
                 encoder.setBuffer(rangeBuffer, offset: 0, index: 3)
             }
-            if options.lampShadows, !lamps.isEmpty, let lampShadowFrame, let lampMoments {
-                (shade.lampShadows, shade.lampShadowSize) = (lampShadowFrame.casting, lampShadowFrame.side)
-                encoder.setBuffer(lampMoments, offset: 0, index: 4)
+            if options.lampShadows, !lamps.isEmpty, let lampShadow {
+                (shade.lampShadows, shade.lampShadowSize) = (lampShadow.casting, lampShadow.side)
+                encoder.setBuffer(lampShadow.moments, offset: 0, index: 4)
             } else {
                 encoder.setBuffer(rangeBuffer, offset: 0, index: 4)
             }
-            if options.bounce > 0, let bounceFrame, let probeBuffer {
+            if options.bounce > 0, triangles, let probes = triangleRasteriser?.bounce {
+                (shade.probeOrigin, shade.probeSide, shade.bounce) = (probes.origin, probes.side, options.bounce)
+                encoder.setBuffer(probes.probes, offset: 0, index: 5)
+            } else if options.bounce > 0, !triangles, let bounceFrame, let probeBuffer {
                 (shade.probeOrigin, shade.probeSide, shade.bounce) = (bounceFrame.origin, bounceFrame.side, options.bounce)
                 encoder.setBuffer(probeBuffer, offset: 0, index: 5)
             } else {
@@ -1790,13 +1980,13 @@ final class Renderer {
             finish.fogBands = effects.fogBands
             finish.scatter = effects.scatter
             finish.sceneRadius = radius
-            if effects.scatter > 0, let shadowFrame, let shadowBuffer, let glassMap {
-                finish.viewToLight = shadowFrame.viewToLight
+            if effects.scatter > 0, let sunShadow {
+                finish.viewToLight = sunShadow.viewToLight
                 finish.shadowSize = UInt32(Renderer.shadowSize)
-                finish.shadowBias = shadowFrame.bias
-                finish.glassDepthScale = shadowFrame.glassScale
-                encoder.setBuffer(shadowBuffer, offset: 0, index: 1)
-                encoder.setBuffer(glassMap, offset: 0, index: 2)
+                finish.shadowBias = sunShadow.bias
+                finish.glassDepthScale = sunShadow.glassScale
+                encoder.setBuffer(sunShadow.shadow, offset: 0, index: 1)
+                encoder.setBuffer(sunShadow.glass, offset: 0, index: 2)
             } else {
                 encoder.setBuffer(rangeBuffer, offset: 0, index: 1)
                 encoder.setBuffer(rangeBuffer, offset: 0, index: 2)
